@@ -418,7 +418,7 @@
                  `risks` 主动标风险，就是为了对冲"名单 = 推荐"的误读。 -->
           <div v-show="obsVisible('evt')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
-                    @click="evtOpen = !evtOpen; saveObs()">
+                    @click="toggleEvt()">
               <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="evtDot"></span>
               <span class="text-sm font-semibold shrink-0">事件落点</span>
               <span class="text-xs text-gray-300/80 truncate flex-1">{{ evtLine }}</span>
@@ -570,7 +570,7 @@
           <!-- ② 拥挤与关键位（AI 篮子在④） -->
           <div v-show="obsVisible('crowd')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
-                    @click="crowdOpen = !crowdOpen; saveObs()">
+                    @click="toggleCrowd()">
               <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="crowdDot"></span>
               <span class="text-sm font-semibold shrink-0">拥挤与关键位</span>
               <span class="text-xs text-gray-300/80 truncate flex-1">{{ crowdLine }}</span>
@@ -643,7 +643,7 @@
                ③ 数据缺失时给出可行动的原因（JIN10_X_TOKEN 过期是唯一需要人工处理的故障）。 -->
           <div v-show="obsVisible('jin10')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
-                    @click="jin10Open = !jin10Open; saveObs()">
+                    @click="toggleJin10()">
               <span class="w-1.5 h-1.5 rounded-full shrink-0"
                     :class="(jin10?.sections || []).length ? 'bg-sky-400' : 'bg-slate-500'"></span>
               <span class="text-sm font-semibold shrink-0">金十消息面</span>
@@ -780,7 +780,7 @@
                ⚠️ 纯观察器，不进决策链；日频（日批快照），收盘后才有当天值。 -->
           <div v-show="obsVisible('bd')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
-                    @click="bdOpen = !bdOpen; saveObs()">
+                    @click="toggleBd()">
               <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="bdDot"></span>
               <span class="text-sm font-semibold shrink-0">广度背离</span>
               <span class="text-xs text-gray-300/80 truncate flex-1">{{ bdLine }}</span>
@@ -822,7 +822,7 @@
           <!-- ③ 推演证伪 -->
           <div v-show="obsVisible('scen')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
-                    @click="scenOpen = !scenOpen; saveObs()">
+                    @click="toggleScen()">
               <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="scenDot"></span>
               <span class="text-sm font-semibold shrink-0">推演证伪</span>
               <span v-if="scen" class="shrink-0 px-1.5 py-0.5 rounded text-sm font-bold"
@@ -4776,6 +4776,8 @@ const pbwOpen = ref((() => {
 function togglePbw() {
   pbwOpen.value = !pbwOpen.value
   try { localStorage.setItem(PBW_KEY, pbwOpen.value ? '1' : '0') } catch { /* ignore */ }
+  // ★ 2026-11-29：关掉再打开时若数据已被清空/从未拉到，补一次（默认展开时首屏已拉过）
+  if (pbwOpen.value && !pbw.value) loadPolicyBottom()
 }
 const PBW_LABELS = {
   nation_team_ann: '国家队公告',
@@ -5588,7 +5590,12 @@ function jin10TagCls(tag) {
   if (tag === '汽车' || tag === '地产') return 'bg-orange-500/15 text-orange-300'
   return 'bg-border/40 text-muted'
 }
-async function loadRiskWatch(silent = false) {
+async function loadRiskWatch(silent = false, keys = null) {
+  // ★★ 2026-11-29（用户贴首屏 45 请求截图：10~20 秒一片）：**按块加载**。
+  //   原来本函数一口气拉 8 个接口（拥挤/关键位/AI篮子/金十/风格/广度/跨市场/
+  //   危险信号/铜裁决/事件落点），而这些观察器**默认全是收起的** ⇒ 首屏白拉。
+  //   `keys`：null=全部（兼容旧调用）；数组=只拉指定块，例如 ['crowd','style']。
+  const want = (k) => keys == null || keys.includes(k)
   // ★ 2026-11-10：`silent=true`（盘中轮询）时**不进 loading 态、不写错误**。
   //   模板里 `v-if="riskLoading"` 优先于数据渲染 ⇒ 若轮询也置 loading，
   //   每 5 分钟会把已展开的块刷成"加载中…"闪一下；失败时也应按铁律 11 静默保留上次值，
@@ -5607,10 +5614,12 @@ async function loadRiskWatch(silent = false) {
   //   ⚠️ 判定必须放在本函数：`loadRiskWatch` 是**唯一**入口，五个块共用一个 ticker。
   //   依据与清单见 `docs/工作台接口缓存策略_20261122.md`。
   const _rkDay = 'riskwatch_daily'
-  const fetchDaily = !_dayCached(_rkDay, selectedDate.value)
+  const fetchDaily = want('crowd') && !_dayCached(_rkDay, selectedDate.value)
   let dailyOk = false
   try {
-    if (fetchDaily) {
+    if (!want('crowd')) {
+      /* 拥挤/关键位块收起 ⇒ 不请求（展开时 toggleCrowd 会再调进来） */
+    } else if (fetchDaily) {
       const [c, k, a] = await Promise.all([
         getCrowdingWatch(selectedDate.value),
         getKeyLevelWatch(selectedDate.value),
@@ -5634,7 +5643,7 @@ async function loadRiskWatch(silent = false) {
   //   它的失败原因通常是 `JIN10_X_TOKEN` 过期（401）—— 属常态性运维问题，
   //   若塞进 Promise.all 会把整个"拥挤/关键位"块拖成加载失败。
   // ★ 2026-11-22：金十汇总也是**日批数据**（当天 28 个外呼抓一次即定稿）⇒ 同样走日缓存。
-  if (fetchDaily) {
+  if (want('jin10') && fetchDaily) {
     try {
       const t = await getJin10Tidy(selectedDate.value)
       jin10.value = t.data || null
@@ -5648,24 +5657,32 @@ async function loadRiskWatch(silent = false) {
   //   ⚠️ 数据是**日频**（日批回填，当日 15:40 后才含当日收盘）⇒ 盘中不变，
   //      **不进 5 分钟轮询**（轮询只会白烧请求），挂载/切日时拉一次即可。
   //   ⚠️ 失败静默保留上次值（铁律 11）：不能因为一块观察器挂了就清空。
-  if (!silent) {
+  if (!silent && (want('style') || want('bd'))) {
     // ★ 2026-11-22：风格分化 + 广度背离**并行**拉（两者同为日频，老库上串行会各等 1~3s）。
     //   allSettled ⇒ 一块失败不影响另一块（铁律 11：失败静默保留上次值）。
-    const [sr, br] = await Promise.allSettled([
-      getStyleSpread(5, 20),
-      getBreadthDivergence(),
-    ])
-    if (sr.status === 'fulfilled') {
-      styleSpread.value = sr.value.data || null
-      styleSpreadErr.value = ''
-    } else {
-      styleSpreadErr.value = '风格分化数据加载失败'
+    // ★ 2026-11-29：两块的开关相互独立 —— 只展开「风格分化」时不顺带拉广度背离。
+    const _jobs = []
+    if (want('style')) _jobs.push(getStyleSpread(5, 20))
+    if (want('bd')) _jobs.push(getBreadthDivergence())
+    const _res = await Promise.allSettled(_jobs)
+    let _i = 0
+    if (want('style')) {
+      const sr = _res[_i++]
+      if (sr && sr.status === 'fulfilled') {
+        styleSpread.value = sr.value.data || null
+        styleSpreadErr.value = ''
+      } else {
+        styleSpreadErr.value = '风格分化数据加载失败'
+      }
     }
-    if (br.status === 'fulfilled') {
-      bd.value = br.value.data || null
-      bdErr.value = ''
-    } else {
-      bdErr.value = '广度背离数据加载失败'
+    if (want('bd')) {
+      const br = _res[_i++]
+      if (br && br.status === 'fulfilled') {
+        bd.value = br.value.data || null
+        bdErr.value = ''
+      } else {
+        bdErr.value = '广度背离数据加载失败'
+      }
     }
   }
   // ★★ 2026-11-05：跨市场异动——同样**单独请求**（读宏观面板缓存，通常 <100ms；
@@ -5709,7 +5726,8 @@ async function loadRiskWatch(silent = false) {
     copperData.value = { ok: false, error: '仅当日实时可用（回放历史日不显示铜裁决）' }
   }
   // ★★ 2026-11-05：事件落点（读事实表，回放历史日也能用，会带 fallback 标记）
-  loadEventTargets()
+  // ★ 2026-11-29：收起时不拉（13s 级接口，展开才请求）
+  if (want('evt')) loadEventTargets()
   // ★ 2026-11-10：`silent=true`（轮询调用）时不触发金十外呼 —— 见本函数末尾。
   // ★★ 2026-11-04（用户："B + C，如果请求到今天了，就不要再定时刷新了"）：
   //   **惰性刷新**——打开观察器时看一眼库里有没有"今天"的数据：
@@ -5834,9 +5852,10 @@ const { obsAIOpen, obsAI, obsAISummary, loadObsAI, toggleObsAI } =
 watch(selectedDate, () => {
   wsSel.value = ''
   wsSeen.slots.clear()      // ★ 2026-11-02：换日期后"见过的档位"重来，否则新日期不自动选中
-  loadWorkbenchScan()
-  loadRiskWatch()
-  loadScenario()
+  // ★ 2026-11-29：切日期时只刷"已展开"的块（收起的不拉）
+  if (wsOpen.value) loadWorkbenchScan()
+  if (scenOpen.value) loadScenario()
+  loadRiskWatch(false, ['xmk', 'tell', 'copper'])
 })
 
 // ★ 2026-11-14（渐进拆分④）：磨底记分卡 + 事件信号抽到 composables/useScenarioEvents.js——
@@ -5845,6 +5864,45 @@ watch(selectedDate, () => {
 const { scen, scenErr, scenBadge, leanDot, scenVal, loadScenario,
         eventSignal, loadEvents, eventTitle } = useScenarioEvents(
   { selectedDate, obsAI, obsAIOpen, loadObsAI })
+// ★★ 2026-11-29（用户："首屏 45 个请求、10~20 秒一片，正常吗"）：观察器**展开才加载**。
+//   这些块默认全是收起的，原来首屏却把 8 个重接口全拉了一遍。
+//   模式与既有 `toggleRg` / `togglePpl` 一致：展开且没数据才请求，收起不发。
+function toggleCrowd() {
+  crowdOpen.value = !crowdOpen.value
+  saveObs()
+  if (crowdOpen.value && !crowd.value) loadRiskWatch(false, ['crowd'])
+}
+function toggleWs() {
+  wsOpen.value = !wsOpen.value
+  saveObs()
+  if (wsOpen.value && !(wsRows.value || []).length) loadWorkbenchScan()
+}
+function toggleStyle() {
+  styleOpen.value = !styleOpen.value
+  saveObs()
+  if (styleOpen.value && !styleSpread.value) loadRiskWatch(false, ['style'])
+}
+function toggleBd() {
+  bdOpen.value = !bdOpen.value
+  saveObs()
+  if (bdOpen.value && !bd.value) loadRiskWatch(false, ['bd'])
+}
+function toggleJin10() {
+  jin10Open.value = !jin10Open.value
+  saveObs()
+  if (jin10Open.value && !jin10.value) loadRiskWatch(false, ['jin10'])
+}
+function toggleScen() {
+  scenOpen.value = !scenOpen.value
+  saveObs()
+  if (scenOpen.value && !scen.value) loadScenario()
+}
+function toggleEvt() {
+  evtOpen.value = !evtOpen.value
+  saveObs()
+  if (evtOpen.value && !evt.value) loadEventTargets()
+}
+
 // ★ 2026-11-14：pbwLine 模板引用无 script 定义（Guardrails #8 死绑定，部署后渲染警告）——
 //   最小修复：从 pbw 清单数据派生摘要行（不新增接口/不进决策链）。
 const pbwLine = computed(() => pbw.value?.position_hint || '')
@@ -7040,8 +7098,14 @@ function startPolling() {
   //     零外部请求；`silent=true` 保证不触发金十那 28 个外呼请求。
   timers.push(setInterval(() => {
     if (!isLivePhase()) return
-    if (crowdOpen.value || xmkOpen.value || evtOpen.value || tellOpen.value
-        || copperOpen.value) loadRiskWatch(true)
+    // ★ 2026-11-29：轮询只刷**已展开**的块（与懒加载一致，收起的不该被轮询拉起来）
+    const _k = []
+    if (crowdOpen.value) _k.push('crowd')
+    if (xmkOpen.value) _k.push('xmk')
+    if (tellOpen.value) _k.push('tell')
+    if (copperOpen.value) _k.push('copper')
+    if (evtOpen.value) _k.push('evt')
+    if (_k.length) loadRiskWatch(true, _k)
   }, 300000))
   timers.push(setInterval(() => loadPush(todayStr), 120000))
   // ★ 2026-09-25（竞价段评估 #2）：竞价窗口只有 10 分钟（9:15-9:25），而主轮询是 120s
@@ -7161,7 +7225,13 @@ onMounted(async () => {
   //   首屏就不必为它付一次 `SELECT *`。
   // ★ 2026-11-14：`loadReviewSummary` 也进首屏 —— 右栏"复盘对账"摘要卡**常驻**显示
   //   （用户在企微看推送一滚就没，工作台必须随时能看到"今天说了什么、对了几条"）。
-  await Promise.all([loadOverview(), loadTemperature(), loadRegime(), loadEvents(), loadCoach(), loadRadar(), loadPush(todayStr), loadRealtimeUplimit(), loadCalendarAhead(), loadCalendarToday(), loadAmountRt(), loadPolicyBottom(), loadLiquidity(), loadWorkbenchScan(), loadRiskWatch(), loadScenario(), loadReviewSummary(todayStr), loadTTrade()])
+  // ★★★ 2026-11-29（用户贴首屏请求截图：45 个请求、10~20 秒一片）：
+  //   观察器**默认全是收起的**，却在这里全量拉 ⇒ 纯浪费。改成展开才拉：
+  //     · loadWorkbenchScan / loadScenario —— 移除（收起点开时各自 toggle 会拉）
+  //     · loadRiskWatch 只拉**轻量**三块（跨市场/危险信号/铜裁决，命中宏观缓存 50ms）
+  //     · 拥挤与关键位、金十、风格分化、广度背离、事件落点 ⇒ 全部延迟到展开时
+  //   `pbw`（市场底清单）默认展开 ⇒ 保留首屏加载。
+  await Promise.all([loadOverview(), loadTemperature(), loadRegime(), loadEvents(), loadCoach(), loadRadar(), loadPush(todayStr), loadRealtimeUplimit(), loadCalendarAhead(), loadCalendarToday(), loadAmountRt(), loadPolicyBottom(), loadLiquidity(), loadRiskWatch(false, ['xmk', 'tell', 'copper']), loadReviewSummary(todayStr), loadTTrade()])
   if (sideTab.value === 'lidx') ensureLidx()
   loadPhaseData(selectedPhase.value)
   startPolling()
