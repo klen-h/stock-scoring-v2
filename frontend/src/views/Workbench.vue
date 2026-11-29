@@ -535,10 +535,18 @@
                 <div v-else class="space-y-1.5 max-h-80 overflow-y-auto pr-1">
                   <div v-for="it in ppl.items" :key="it.id" class="pl-1.5 border-l border-border/40">
                     <div class="text-[11px] text-muted font-mono">{{ it.time }}</div>
+                    <!-- ★ 2026-11-29 关键词高亮：整句琥珀底（金十编辑已筛）+ 句内高频主体/动作词 mark -->
                     <div v-for="(k, i) in it.keys" :key="i"
-                         class="text-xs text-gray-200 leading-snug">· {{ k }}</div>
+                         class="text-xs text-gray-200 leading-snug rounded px-1 py-0.5 border-l-2 border-amber-500/60 bg-amber-500/[0.07]">
+                      <span class="text-amber-500/80 mr-0.5">·</span>
+                      <template v-for="(seg, si) in pplHighlight(k)" :key="si"><span v-if="seg.hit"
+                          class="px-0.5 rounded bg-amber-400/25 text-amber-200 font-semibold">{{ seg.text }}</span><span v-else>{{ seg.text }}</span></template>
+                    </div>
                     <div v-if="!(it.keys || []).length && it.excerpt"
-                         class="text-xs text-gray-400 leading-snug">{{ it.excerpt }}</div>
+                         class="text-xs text-gray-400 leading-snug">
+                      <template v-for="(seg, si) in pplHighlight(it.excerpt)" :key="si"><span v-if="seg.hit"
+                          class="px-0.5 rounded bg-amber-400/25 text-amber-200 font-semibold">{{ seg.text }}</span><span v-else>{{ seg.text }}</span></template>
+                    </div>
                   </div>
                 </div>
                 <div class="mt-1 pt-1 border-t border-border/40 text-[11px] text-muted leading-snug">
@@ -5454,6 +5462,34 @@ const pplDot = computed(() => {
   if (!d || !d.ok) return 'bg-slate-500'
   return (d.n || 0) > 0 ? 'bg-sky-400' : 'bg-slate-500'
 })
+// ★★ 2026-11-29（用户："人物立场的内容需要做关键词高亮"）：
+//   后端 `items[].keys` 是金十编辑标红/粗体筛出的**关键句**（不是词）。
+//   两层高亮：① 整句琥珀底（编辑已筛，本身就重要）② 句内高频主体/动作词加 mark。
+//   词典可扩充；不硬编码到后端，避免为了展示改接口。
+const PPL_KEYWORDS = [
+  '美联储', '利率', '降息', '加息', '通胀', '关税', '制裁', '协议', '停火', '侵略',
+  '英伟达', '黄仁勋', '普京', '特朗普', '鲍威尔', '乌克兰', '俄罗斯', '伊朗', '以色列',
+  '芯片', '出口管制', '通话', '调查', '董事会', '军事', '能源', '油价', '中国', '美国',
+]
+const _PPL_RE = new RegExp(
+  '(' + PPL_KEYWORDS.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'g')
+
+function pplHighlight(text) {
+  const s = String(text || '')
+  if (!s) return []
+  const out = []
+  let last = 0
+  let m
+  _PPL_RE.lastIndex = 0
+  while ((m = _PPL_RE.exec(s)) !== null) {
+    if (m.index > last) out.push({ text: s.slice(last, m.index), hit: false })
+    out.push({ text: m[0], hit: true })
+    last = m.index + m[0].length
+  }
+  if (last < s.length) out.push({ text: s.slice(last), hit: false })
+  return out
+}
+
 const pplLine = computed(() => {
   const d = ppl.value
   if (!d) return '展开加载'
