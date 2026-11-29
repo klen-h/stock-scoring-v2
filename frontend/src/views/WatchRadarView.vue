@@ -136,7 +136,7 @@
     <!-- ★ 2026-11-29：瀑布流（原生 CSS 多列，columns-2 + break-inside-avoid）——
          收起/展开卡片时下方自动补位；多列下 grid 的行对齐失效，间距改用卡片自身 mb-3 -->
     <div class="md:columns-2 gap-3">
-    <div v-for="t in (status.targets || [])" :key="t.code"
+    <div v-for="(t, ti) in (status.targets || [])" :key="t.code"
       class="bg-card border rounded-lg p-3 min-w-0 mb-3 break-inside-avoid"
       :class="hitKinds(t.code).length ? 'border-amber-500/50' : 'border-border'">
       <!-- 头部：名称（代码）+ 现价 + 移除 -->
@@ -356,7 +356,8 @@
         <div class="min-w-0">
           <MinuteChart :code="t.code"
             :resistance="toNum(t.resistance)" :support="toNum(t.support)"
-            :t-plan="tPlanOf(t.code)" :interval-ms="chartIntervalMs" :regime="tbRegimeLabel" @qt="onQt" />
+            :t-plan="tPlanOf(t.code)" :interval-ms="chartIntervalMs"
+            :delay-ms="chartDelay(ti)" :regime="tbRegimeLabel" @qt="onQt" />
         </div>
         <div v-if="snapOf(t.code) && (snapOf(t.code).asks || []).length" class="min-w-0 space-y-0.5">
           <div class="text-[10px] text-muted">卖盘 · 压单阈值 {{ fmtVol(snapOf(t.code).wall_thr) }} 手</div>
@@ -517,10 +518,20 @@ function toggleCard(code) {
   try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(collapsed.value)) } catch { /* 存不了就算了 */ }
 }
 
-// ★ 2026-11-29：分时刷新间隔随只数自适应 —— 限流看的是**频率**不是单次只数：
-//   每只每轮 1 个请求，压在 ~0.4 请求/秒以内（5只→15s / 10只→25s / 20只→50s）。
-const chartIntervalMs = computed(() =>
-  Math.max(15000, Math.min(60000, Math.round(((status.value.targets || []).length) * 2500))))
+// ★ 2026-11-29：分时刷新间隔随只数自适应 —— 限流看的是**频率**不是单次只数。
+//   ★★ 同日晚间修正（用户："能不能缩短间隔，不触发限流"）：
+//     腾讯分时接口**不支持批量**（实测逗号拼接返回空，单只才有 data）
+//     ⇒ 只能靠**错峰**把 N 个请求摊开；摊开后瞬时并发 = 1，总频率可提到 0.5 请求/秒
+//     （原 0.4/s、下限 15s）。5 只从 15s → 10s，20 只从 50s → 40s。
+const chartIntervalMs = computed(() => {
+  const n = Math.max(1, (status.value.targets || []).length)
+  return Math.max(10000, Math.min(60000, Math.round(n * 2000)))
+})
+// 第 i 张卡的启动延迟：把 N 个请求均匀摊在一个周期内（0 / T / 2T …）
+function chartDelay(ti) {
+  const n = Math.max(1, (status.value.targets || []).length)
+  return Math.round((Number(ti) || 0) * (chartIntervalMs.value / n))
+}
 
 // ★ 2026-11-29：LLM 盘面解析（按需点击，一次一只；观察器输出非投资建议）
 const reviews = ref({})          // {code: {text, at}}

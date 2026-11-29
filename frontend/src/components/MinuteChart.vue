@@ -24,7 +24,7 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts'
 import { txCode } from '../composables/displayMeta'
 
@@ -39,6 +39,11 @@ const props = defineProps({
   //   震荡=双向）—— 数据来自 WatchRadarView 的 /strategies/market/regime
   regime: { type: String, default: '—' },
   intervalMs: { type: Number, default: 15000 },  // 自动刷新间隔；低于 10s 不建议（分钟粒度数据 + 限流边缘）
+  // ★★ 2026-11-29：**错峰启动**。N 张卡同时挂载 ⇒ N 个 setInterval 同一时刻触发
+  //   ⇒ 瞬时并发 N 个请求（比均匀分布更容易触发上游限流）。
+  //   由父组件按卡片序号传入 0 / T / 2T …，把 N 个请求均匀摊在一个周期内，
+  //   瞬时并发降到 1，**总频率不变**。
+  delayMs: { type: Number, default: 0 },
 })
 const emit = defineEmits(['qt'])
 
@@ -56,6 +61,7 @@ const dataDate = ref('')
 const prevClose = ref(NaN)
 let chart = null
 let timer = null
+let startTimer = null
 let loading = false
 // 供 tooltip 按索引直接取值（两个 grid 共用一份分钟序列，dataIndex 对齐）
 let latest = null
@@ -647,11 +653,23 @@ function onResize() { chart?.resize() }
 onMounted(() => {
   chart = echarts.init(chartEl.value)
   window.addEventListener('resize', onResize)
-  load()
-  // 盘中按 intervalMs 自动刷新（收盘后数据不变，不白刷）
-  timer = setInterval(() => { if (inTrading()) load() }, props.intervalMs)
+  // ★★ 2026-11-29：错峰启动 —— 等 delayMs 再首拉 + 起定时器。
+  //   N 张卡同时挂载时，若立刻各自 setInterval，会在同一秒打出 N 个请求；
+  //   父组件按序号把 delay 摊开（0/T/2T…），瞬时并发降到 1，总频率不变。
+  startTimer = setTimeout(() => {
+    load()
+    // 盘中按 intervalMs 自动刷新（收盘后数据不变，不白刷）
+    timer = setInterval(() => { if (inTrading()) load() }, props.intervalMs)
+  }, Math.max(0, props.delayMs))
+})
+// 只数变化 ⇒ 父组件会改 intervalMs ⇒ 重建定时器（不必重新首拉）
+watch(() => props.intervalMs, (v) => {
+  if (!timer) return
+  clearInterval(timer)
+  timer = setInterval(() => { if (inTrading()) load() }, v)
 })
 onBeforeUnmount(() => {
+  if (startTimer) clearTimeout(startTimer)
   if (timer) clearInterval(timer)
   window.removeEventListener('resize', onResize)
   chart?.dispose()
