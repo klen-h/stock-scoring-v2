@@ -154,7 +154,7 @@
                     shadow-[0_24px_64px_-16px_rgba(0,0,0,0.9)]"
              @click.stop>
           <div class="flex items-center justify-between mb-1.5">
-            <div class="text-sm font-semibold">隔夜{{ overnightBaseLabel }}</div>
+            <div class="text-sm font-semibold">{{ overnightBaseLabel }}</div>
             <button type="button" class="text-muted hover:text-gray-200 px-1"
                     @click="overnightOpen = false">✕</button>
           </div>
@@ -336,6 +336,9 @@ const overnightOpen = ref(false)
 const fmtNum = (v) => (v == null ? '—' : Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 2 }))
 const topIndices = computed(() => (props.overview.indices || []).slice(0, 4)
   .map(ix => ({ ...ix, href: xqIndexUrl(ix.prefix, ix.code) })))
+// ★ 2026-11-29（用户："中国金龙、标普500、美元指数保留两位小数即可"）：
+//   只影响显示精度；涨跌幅仍用后端原始价格算，不因四舍五入漂移。
+const TOPBAR_TWO_DECIMAL = new Set(['cn_hxc', 'us_spx', 'dxy'])
 const globalsRow = computed(() => {
   // ★★ 2026-11-29（用户要求）：外盘按「亚洲 / 资源 / 美股」三组重排，组间插分割线。
   //   具体点名：离岸USDCNH→离岸人民币并放到 A50 前；中国金龙放 A50 后；
@@ -375,16 +378,17 @@ const globalsRow = computed(() => {
   return defs.map(({ key, label, href, divider }) => {
     if (divider) return { divider: true }
     const v = props.globals[key] || {}
-    const price = v.price
+    const raw = v.price
+    const price = (raw != null && TOPBAR_TWO_DECIMAL.has(key)) ? Number(raw).toFixed(2) : raw
     const prev = v.prev_close
-    const pct = (price && prev) ? (price / prev - 1) * 100 : null
+    const pct = (raw && prev) ? (raw / prev - 1) * 100 : null
     return { key, label, href: href || '', price: price ?? null, pct }
   })
 })
 const overnightItems = computed(() => (props.macroOvernight?.items || []))
 const overnightBaseLabel = computed(() => {
   const t = props.macroOvernight?.base_time
-  return t ? `（自 ${String(t).slice(5, 16).replace('T', ' ')}）` : ''
+  return t ? `从${String(t).slice(5, 16).replace('T', ' ')}` : ''
 })
 const overnightTitle = computed(() => {
   const it = overnightItems.value
