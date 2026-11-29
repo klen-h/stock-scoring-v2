@@ -583,8 +583,15 @@ const overview = ref({ stats: {}, style: null })
 const emotion = ref(null)
 const amountRt = ref(null)
 async function loadBrief() {
+  // ★★ 2026-11-29 修 bug（用户："盘面速览数据是空的，顶部指数也缺失"）：
+  //   原实现 `then(await fn())` 把 **axios response 整个** 赋给了 overview，
+  //   真实数据在 `response.data` 里 ⇒ `overview.stats` / `overview.indices` 全 undefined。
+  //   与工作台同款写法对齐：**先解构 `{ data }` 再交给 setter**。
   const safe = async (fn, then) => {
-    try { then(await fn()) } catch (e) { console.warn('[watch-radar] brief load failed:', e?.message || e) }
+    try {
+      const r = await fn()
+      then(r && r.data !== undefined ? r.data : r)
+    } catch (e) { console.warn('[watch-radar] brief load failed:', e?.message || e) }
   }
   safe(getMarketOverview, d => { overview.value = d || {} })
   safe(getMarketEmotion, d => { emotion.value = d || null })
