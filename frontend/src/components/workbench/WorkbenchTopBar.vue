@@ -74,7 +74,7 @@
       <!-- ★ 2026-11-04：外盘从 11 项增到 12 项（加了黄金）⇒ 间距收紧一档
            （`gap-3→gap-2`、每项 `px-1.5→px-1`），12 项仍能挤在一行，
            不会把右侧「情绪/市况」挤到下一行。 -->
-      <div class="flex-1 min-w-[420px] flex items-center justify-center gap-2 flex-wrap">
+      <div class="flex-1 min-w-[420px] flex items-center justify-center gap-1.5 flex-wrap">
         <!-- ★ 2026-09-28（用户："顶部的指数点击能像雪球一样跳转到详情页吗？"）：
              指数整块可点 → **雪球指数页**（新标签，与全站"外链一律新标签"惯例一致）。
              用 `<component :is>` 而非直接写 `<a>`：拿不到 `prefix` 时（老数据/降级）
