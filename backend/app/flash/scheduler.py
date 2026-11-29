@@ -117,27 +117,13 @@ def _notify_failure(task: str, err: str):
 async def _run_sync(fn, *args):
     """把同步阻塞工作丢线程池执行，异常吞掉（循环不能死）。
 
-    ★★ 2026-11-29：用完即关 —— 这才是 pool_size=15 反复打满的**真正根因**。
-      `asyncio.to_thread` 的 worker 线程长期复用，而 `database._get_pg_conn()`
-      是 thread-local 单例、只 commit 不 close ⇒ 每个 worker 线程各持一个连接，
-      线程数涨到 15 ⇒ 15 个 idle 连接把池子占死。
-
-      之前的 TTL + GC 关不掉它们：活跃线程每次操作都 `_touch_pg_conn()`
-      刷新时间戳，age 永远 < TTL。⇒ 任务结束就关，下次任务重建
-      （Supavisor 建连是本地往返，开销很小）。
+    ★ 2026-11-29 审查修正：原实现在 `finally` 里调 `db._reset_pg_conn()`，
+      但 `database.py` 已改为**共享单连接 + 进程内锁串行**（a4ff6988）。
+      共享连接下，调度器任务结束就 reset 会把**别的线程正在用的连接**关掉
+      ⇒ 并发事故。连接生命周期已由 database 自己管理，这里不要再碰。
     """
-    def _wrapped():
-        try:
-            return fn(*args)
-        finally:
-            try:
-                from app.database import db
-                db._reset_pg_conn()
-            except Exception as e:
-                print(f"[scheduler] close task conn failed: {str(e)[:60]}")  # ASCII
-
     try:
-        return await asyncio.to_thread(_wrapped)
+        return await asyncio.to_thread(fn, *args)
     except Exception as e:
         print(f"[scheduler] 任务异常 {fn.__name__}: {e}")
         return None

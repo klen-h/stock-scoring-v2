@@ -27,6 +27,11 @@ frontend/dist-build/
 _tmp_*
 tmp_*
 
+# Vite 运行时临时配置 / 单文件调试快照（2026-11-29 曾误提交，同类问题第三次）
+#   vite dev 会生成 vite.config.js.timestamp-*.mjs；MinuteChart 调试留下 _mc_snapshot.txt
+vite.config.js.timestamp-*.mjs
+_mc_snapshot.txt
+
 # 临时导出/调试日志（同上，只在本机有意义）
 *.err
 

@@ -103,10 +103,18 @@
                     :title="obsAllOpen ? '全部收起' : '全部展开'"
                     @click="toggleAllObs">{{ obsAllOpen ? '全部收起 ▴' : '全部展开 ▾' }}</button>
           </div>
+          <!-- ★★ 2026-11-29（用户："属于同一范畴可以合并"）：按范畴筛选，
+               不改数据、不改折叠状态，只收窄视野。点「全部」恢复平铺。 -->
+          <div class="flex items-center gap-1 flex-wrap mb-1">
+            <button v-for="g in OBS_GROUPS" :key="g.v" type="button"
+                    class="px-2 py-0.5 rounded text-[11px] transition-colors"
+                    :class="obsGroup === g.v ? 'bg-accent/15 text-accent' : 'text-muted hover:text-gray-200'"
+                    @click="obsGroup = g.v">{{ g.label }}</button>
+          </div>
 
           <div class="flex-1 min-h-0 overflow-y-auto pr-1">
           <!-- ① 盘中变化 -->
-          <div class="border-t border-border/40 py-1.5">
+          <div v-show="obsVisible('ws')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
                     :title="wsPick?.reasons?.map(x => x.text).join('；') || ''"
                     @click="wsOpen = !wsOpen; saveObs()">
@@ -170,7 +178,7 @@
                ★ 本卡**只陈述事实**（涨跌 + 方向关系），不解释成因、不改分数、不进闸门。
                  为什么刻意不进 `_external_panic`：那个结果会连锁改评分权重/闸门/模拟盘，
                  为一个新阈值让整批股票分数漂移，风险与收益不对等。 -->
-          <div class="border-t border-border/40 py-1.5">
+          <div v-show="obsVisible('xmk')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
                     @click="xmkOpen = !xmkOpen; saveObs()">
               <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="xmkDot"></span>
@@ -217,12 +225,14 @@
                              而黄金、人民币、美元**纹丝不动**；
                  系统性清仓 = 连"本该对冲"的也在异动 ⇒ 是流动性问题，不是风格切换。
                ★ 纯观察：不改分数、不进闸门、不喂 `_external_panic`（理由同跨市场异动）。 -->
-          <div class="border-t border-border/40 py-1.5">
+          <div v-show="obsVisible('tell')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
                     @click="tellOpen = !tellOpen; saveObs()">
               <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="tellDot"></span>
               <span class="text-sm font-semibold shrink-0">危险信号</span>
               <span class="text-xs text-gray-300/80 truncate flex-1">{{ tellLine }}</span>
+              <span v-if="tellBadge" class="px-1.5 py-0.5 rounded text-[10px] shrink-0"
+                    :class="tellBadge.cls">{{ tellBadge.text }}</span>
               <span class="text-xs text-muted shrink-0">{{ tellOpen ? '▾' : '▸' }}</span>
             </button>
             <div v-if="tellOpen" class="mt-1.5 rounded-md border border-border/60 bg-white/[0.06] p-2">
@@ -262,7 +272,7 @@
                油跌时市场在讲两个相反的故事：供给驱动（D1，铜企稳）还是需求驱动
                （D2，铜同步暴跌）—— **单看油价分不出来，分开它们的正是铜**。
                ★ 把 prompt 里只写给 LLM 的 D1/D2 判据显式化成确定性输出（纯观察）。 -->
-          <div class="border-t border-border/40 py-1.5">
+          <div v-show="obsVisible('copper')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
                     @click="copperOpen = !copperOpen; saveObs()">
               <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="copperDot"></span>
@@ -321,7 +331,7 @@
                **没有"这个跌幅在箱体什么位置"的坐标** —— 在区间下沿，−8% 可能只是
                日常试探，但规则眼里和"趋势破位"一模一样。本卡补的就是这个坐标。
                ★ 纯观察：不改评分、不进闸门、不碰模拟盘。 -->
-          <div class="border-t border-border/40 py-1.5">
+          <div v-show="obsVisible('rg')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
                     @click="toggleRg()">
               <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="rgDot"></span>
@@ -406,12 +416,15 @@
                缺的是最后一跳：从"伊朗缓和是利好"到"今天具体看哪只、它什么状态"。
                ★ 红线：**不给买卖建议**。每只票只列「评分/距高/主力5日/筹码位置」，
                  `risks` 主动标风险，就是为了对冲"名单 = 推荐"的误读。 -->
-          <div class="border-t border-border/40 py-1.5">
+          <div v-show="obsVisible('evt')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
                     @click="evtOpen = !evtOpen; saveObs()">
               <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="evtDot"></span>
               <span class="text-sm font-semibold shrink-0">事件落点</span>
               <span class="text-xs text-gray-300/80 truncate flex-1">{{ evtLine }}</span>
+              <!-- ★ 2026-11-29：折叠态直接给"能不能动手"，别等展开才看到约束 -->
+              <span v-if="evtBadge" class="px-1.5 py-0.5 rounded text-[10px] shrink-0"
+                    :class="evtBadge.cls">{{ evtBadge.text }}</span>
               <span class="text-xs text-muted shrink-0">{{ evtOpen ? '▾' : '▸' }}</span>
             </button>
             <div v-if="evtOpen" class="mt-1.5 rounded-md border border-border/60 bg-white/[0.06] p-2">
@@ -490,7 +503,7 @@
                单条快讯看不出序列，`flash_brief` 结构性地看不到。
                ★ 数据是编辑整理后发布（T+1），**不是实时**；当日实时看快讯。
                ★ 关键句直接取金十标红/粗体（编辑已筛过），不烧 LLM。 -->
-          <div class="border-t border-border/40 py-1.5">
+          <div v-show="obsVisible('ppl')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
                     @click="togglePpl()">
               <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="pplDot"></span>
@@ -537,7 +550,7 @@
           </div>
 
           <!-- ② 拥挤与关键位（AI 篮子在④） -->
-          <div class="border-t border-border/40 py-1.5">
+          <div v-show="obsVisible('crowd')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
                     @click="crowdOpen = !crowdOpen; saveObs()">
               <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="crowdDot"></span>
@@ -610,7 +623,7 @@
                   压成"利好海南"，丢掉"两类库容/LNG期货交割"这些可用细节）；
                ② 每天约 50~60 条，**整块折叠 + 每条点击展开正文**，不占版面；
                ③ 数据缺失时给出可行动的原因（JIN10_X_TOKEN 过期是唯一需要人工处理的故障）。 -->
-          <div class="border-t border-border/40 py-1.5">
+          <div v-show="obsVisible('jin10')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
                     @click="jin10Open = !jin10Open; saveObs()">
               <span class="w-1.5 h-1.5 rounded-full shrink-0"
@@ -697,7 +710,7 @@
                  共用 `app.style_spread` 同一份实现，数字必然一致。
                【口径】日频（日批回填，当日 15:40 后才含当日收盘）⇒ 必须显示 as_of，
                  不能让人以为这是盘中实时值。 -->
-          <div class="border-t border-border/40 py-1.5">
+          <div v-show="obsVisible('style')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
                     @click="styleOpen = !styleOpen; saveObs()">
               <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="styleDot"></span>
@@ -747,12 +760,14 @@
                11-20 实测：加权 -1.44% / 等权 -4.18% / 背离 2.74pp / 92% 在跌。
                【与风格分化的分工】那个答"钱在权重还是成长"，这个答"指数是否在骗人"。
                ⚠️ 纯观察器，不进决策链；日频（日批快照），收盘后才有当天值。 -->
-          <div class="border-t border-border/40 py-1.5">
+          <div v-show="obsVisible('bd')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
                     @click="bdOpen = !bdOpen; saveObs()">
               <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="bdDot"></span>
               <span class="text-sm font-semibold shrink-0">广度背离</span>
               <span class="text-xs text-gray-300/80 truncate flex-1">{{ bdLine }}</span>
+              <span v-if="bdBadge" class="px-1.5 py-0.5 rounded text-[10px] shrink-0"
+                    :class="bdBadge.cls">{{ bdBadge.text }}</span>
               <span class="text-xs text-muted shrink-0">{{ bdOpen ? '▾' : '▸' }}</span>
             </button>
             <div v-if="bdOpen" class="mt-1.5 rounded-md border border-border/60 bg-white/[0.06] p-2">
@@ -787,7 +802,7 @@
           </div>
 
           <!-- ③ 推演证伪 -->
-          <div class="border-t border-border/40 py-1.5">
+          <div v-show="obsVisible('scen')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
                     @click="scenOpen = !scenOpen; saveObs()">
               <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="scenDot"></span>
@@ -847,7 +862,7 @@
           </div>
 
           <!-- ④ AI 硬件篮子 -->
-          <div v-if="aiBasket && aiBasket.basket" class="border-t border-border/40 py-1.5">
+          <div v-show="obsVisible('aiBasket')" v-if="aiBasket && aiBasket.basket" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
                     @click="aiOpen = !aiOpen; saveObs()">
               <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="aiDot"></span>
@@ -878,7 +893,7 @@
           <!-- ★★ 2026-10-24（用户："观察器什么时候能加上 llm 分析？"）：⑤ AI 解读。
                默认收起、点开才请求（同步 LLM）；按日缓存 + 数据指纹，读数变了会自动重算。
                定位：**只做性质判断（反弹/反转）+ 推翻条件**，不给仓位/买卖建议。 -->
-          <div class="border-t border-border/40 py-1.5">
+          <div v-show="obsVisible('ai')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
                     @click="toggleObsAI"
                     :title="obsAIOpen ? '点击收起' : '点开让 AI 解读今天的观察器读数（首次会调用 LLM）'">
@@ -925,7 +940,7 @@
                与其余观察器块**同一时效档**（日频：收盘定稿 / 周线 / 每日宏观；
                只有①国家队可能盘中变 —— 人工打勾、公告、ETF 份额），
                ⇒ 轮询固定 **300s**（不进 60s 快组），异动时由 `onIntradayAlert` 立即重拉。 -->
-          <div class="border-t border-border/40 py-1.5">
+          <div v-show="obsVisible('pbw')" class="border-t border-border/40 py-1.5">
             <button type="button" class="w-full flex items-center gap-2 text-left"
                     @click="togglePbw()"
                     :title="pbwOpen ? '点击收起' : '点击展开（清单 6 条，达成 4 条视为确认）'">
@@ -934,6 +949,8 @@
                             : (pbw.n_checked >= (pbw.n_pass || 4) ? 'bg-rose-400' : 'bg-amber-400')"></span>
               <span class="text-sm font-semibold shrink-0">市场底确认清单</span>
               <span class="text-xs text-gray-300/80 truncate flex-1">{{ pbwLine }}</span>
+              <span v-if="pbwBadge" class="px-1.5 py-0.5 rounded text-[10px] shrink-0"
+                    :class="pbwBadge.cls">{{ pbwBadge.text }}</span>
               <span class="text-xs text-muted shrink-0">{{ pbwOpen ? '▾' : '▸' }}</span>
             </button>
             <div v-if="pbwOpen && pbw" class="mt-1.5 rounded-md border border-border/60 bg-white/[0.06] p-2">
@@ -2065,14 +2082,20 @@
                 </div>
               </div>
 
+              <!-- ★ 2026-11-29：缺口=「该补哪张卡」的行动信号，原来是全卡视觉最弱的一块，
+                   提亮成琥珀底 + 徽标，和上面政策/盯盘三块同级。 -->
               <div v-if="dc.protocols"
-                   class="mb-2 rounded border border-border bg-white/[0.02] px-2 py-1.5 text-[11px]">
+                   class="mb-2 rounded px-2 py-1.5 text-[11px]"
+                   :class="dc.protocols.n_gap
+                     ? 'border border-amber-500/35 bg-amber-500/[0.07]'
+                     : 'border border-border bg-white/[0.02]'">
                 <span class="text-gray-300 font-semibold">🃏 动作协议</span>
                 <span class="text-muted ml-2">
                   今日重要快讯 {{ dc.protocols.n_news }} 条 · 有卡 {{ dc.protocols.n_matched }}
                 </span>
-                <span v-if="dc.protocols.n_gap" class="text-amber-300 ml-1">
-                  · 缺口 {{ dc.protocols.n_gap }}（没卡可翻）
+                <span v-if="dc.protocols.n_gap"
+                      class="ml-2 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-semibold">
+                  缺口 {{ dc.protocols.n_gap }} · 没卡可翻
                 </span>
                 <div v-for="(u, i) in (dc.protocols.unmatched || [])" :key="i"
                      class="text-[11px] text-muted mt-0.5 truncate">
@@ -4929,6 +4952,28 @@ function wsPickNewest(list) {
 }
 
 // ★ 2026-10-23：观察器合并后，4 段折叠状态用 localStorage 记忆（默认全收起）
+// ★★ 2026-11-29（用户："同一范畴可以合并"）：15 个观察器平铺太长。
+//   加范畴筛选 tab —— 不改任何数据与折叠状态，只按组显示/隐藏。
+const OBS_GROUPS = [
+  { v: 'all', label: '全部' },
+  { v: 'market', label: '市场温度' },
+  { v: 'external', label: '外部风险' },
+  { v: 'news', label: '消息政策' },
+  { v: 'position', label: '个股持仓' },
+  { v: 'judge', label: '判断证伪' },
+]
+const obsGroup = ref('all')
+const OBS_GROUP_OF = {
+  ws: 'market', crowd: 'market', keyLv: 'market', style: 'market', bd: 'market',
+  xmk: 'external', tell: 'external', copper: 'external',
+  jin10: 'news', ppl: 'news', evt: 'news',
+  rg: 'position', pbw: 'position',
+  scen: 'judge', ai: 'judge', aiBasket: 'judge',
+}
+function obsVisible(key) {
+  return obsGroup.value === 'all' || OBS_GROUP_OF[key] === obsGroup.value
+}
+
 const OBS_KEY = 'wb_obs_open'
 const _obs = (() => {
   try { return JSON.parse(localStorage.getItem(OBS_KEY) || '{}') } catch { return {} }
@@ -5804,6 +5849,35 @@ const { scen, scenErr, scenBadge, leanDot, scenVal, loadScenario,
 // ★ 2026-11-14：pbwLine 模板引用无 script 定义（Guardrails #8 死绑定，部署后渲染警告）——
 //   最小修复：从 pbw 清单数据派生摘要行（不新增接口/不进决策链）。
 const pbwLine = computed(() => pbw.value?.position_hint || '')
+
+// ★★ 2026-11-29（用户："重要内容要高亮"）：折叠态关键结论徽标。
+//   只标 4 类**决定动作 / 防自欺**的读数，不做满屏彩色噪音。
+const tellBadge = computed(() => {
+  const d = tellData.value
+  if (!d || !d.ok || !d.level_label) return null
+  const hot = Number(d.lit || 0) > 0
+  return { text: d.level_label, cls: hot ? 'bg-fall/20 text-fall' : 'bg-white/5 text-muted' }
+})
+const evtBadge = computed(() => {
+  const s = String(evt.value?.constraint?.position_hint || '')
+  if (!s) return null
+  const blocked = /不|禁|暂停|观望|等/.test(s)
+  return { text: blocked ? '不可动手' : '可动手',
+           cls: blocked ? 'bg-amber-500/20 text-amber-300' : 'bg-rise/15 text-rise' }
+})
+const bdBadge = computed(() => {
+  const d = bd.value
+  if (!d || !d.ok || !d.level_label) return null
+  return { text: d.level_label,
+           cls: d.level === 'severe' ? 'bg-rise/20 text-rise' : 'bg-white/5 text-muted' }
+})
+const pbwBadge = computed(() => {
+  const s = String(pbw.value?.position_hint || '')
+  if (!s) return null
+  const blocked = /不|禁|观望|等/.test(s)
+  return { text: blocked ? '条件不足' : '条件就绪',
+           cls: blocked ? 'bg-amber-500/20 text-amber-300' : 'bg-rise/15 text-rise' }
+})
 // ══════════════════════════════════════════════════════════════════════════
 //  当日数据缓存（★ 2026-09-25 用户建议）
 // ══════════════════════════════════════════════════════════════════════════
