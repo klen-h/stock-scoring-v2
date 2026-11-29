@@ -438,7 +438,7 @@ import WorkbenchTopBar from '../components/workbench/WorkbenchTopBar.vue'
 import { pctClass as pctCls, signNum } from '../composables/displayMeta'
 import {
   getWatchRadar, addWatchTarget, removeWatchTarget, scanWatchRadar,
-  watchRadarLlmReview, getWatchRadarExtras,
+  watchRadarLlmReview, getWatchRadarExtras, getWatchQuotes,
   getMarketOverview, getMarketEmotion, getAmountRealtime,
   getMacroSnapshot, getMarketTemperature, getMarketRegime,
   } from '../api/modules/market'
@@ -464,6 +464,7 @@ const searchOpen = ref(false)
 const searching = ref(false)
 let searchTimer = null
 let timer = null
+let quoteTimer = null      // ★ 3 秒价格轮询（与 60 秒 scan 分开）
 
 // ★ 2026-11-29：分时走势内嵌卡片（MinuteChart 自绘 + 腾讯分时直连，阻力/支撑叠加在图上）
 function toNum(v) { const n = Number(v); return Number.isFinite(n) ? n : null }
@@ -518,15 +519,31 @@ function toggleCard(code) {
   try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(collapsed.value)) } catch { /* 存不了就算了 */ }
 }
 
-// ★ 2026-11-29：分时刷新间隔随只数自适应 —— 限流看的是**频率**不是单次只数。
-//   ★★ 同日晚间修正（用户："能不能缩短间隔，不触发限流"）：
-//     腾讯分时接口**不支持批量**（实测逗号拼接返回空，单只才有 data）
-//     ⇒ 只能靠**错峰**把 N 个请求摊开；摊开后瞬时并发 = 1，总频率可提到 0.5 请求/秒
-//     （原 0.4/s、下限 15s）。5 只从 15s → 10s，20 只从 50s → 40s。
+// ★ 2026-11-29（用户："腾讯做不到秒级吗"）—— 价格与曲线彻底分工：
+//   价格/五档 → `/watch-radar/quotes`（快照批量 1 请求，**3 秒级**，服务端共享缓存）
+//   分时曲线   → 腾讯分时接口（**单只**，实测不支持批量）⇒ 降到 30s 基准
+//   分时是分钟粒度，刷到 10s 也不会多出一个点，之前 10s 纯属浪费额度。
 const chartIntervalMs = computed(() => {
   const n = Math.max(1, (status.value.targets || []).length)
-  return Math.max(10000, Math.min(60000, Math.round(n * 2000)))
+  return Math.max(30000, Math.min(60000, Math.round(n * 3000)))
 })
+
+// ★★ 2026-11-29：3 秒轮询实时快照（仅盘中）。**merge 而不是替换** ——
+//   quotes 只回价格/五档/wall_thr，而 resistance/support/detail/kind 来自
+//   `scan`（60s 一次，要查关键位），直接覆盖会把关键位弄丢。
+async function pollQuotes() {
+  const codes = (status.value.targets || []).map(t => t.code)
+  if (!codes.length) return
+  try {
+    const { data: d } = await getWatchQuotes(codes)
+    if (!d || !d.ok) return
+    const cur = { ...snaps.value }
+    for (const [code, q] of Object.entries(d.quotes || {})) {
+      cur[code] = { ...(cur[code] || {}), ...q }
+    }
+    snaps.value = cur
+  } catch { /* 静默：价格轮询失败不打扰用户，等下一轮 */ }
+}
 // 第 i 张卡的启动延迟：把 N 个请求均匀摊在一个周期内（0 / T / 2T …）
 function chartDelay(ti) {
   const n = Math.max(1, (status.value.targets || []).length)
@@ -905,8 +922,10 @@ async function scan(silent = false) {
   try {
     const { data: d } = await scanWatchRadar(false)   // false = 不推企微（页面查看）
     if (d && d.ok) {
-      const m = {}
-      for (const s of (d.snapshots || [])) m[s.code] = s
+      // ★ 2026-11-29：merge 而非替换 —— snapshots 只带 base+五档，而 3 秒轮询
+      //   (`pollQuotes`) 补的 chg_pct/volume_ratio/turnover_rate/qt_ts 不能被抹掉。
+      const m = { ...snaps.value }
+      for (const s of (d.snapshots || [])) m[s.code] = { ...(m[s.code] || {}), ...s }
       snaps.value = m
       // 本次信号（后端 push=false 时不落库，这里本地留一份用于展示）
       liveSignals.value = (d.signals || []).map(s => ({
@@ -996,7 +1015,7 @@ onMounted(async () => {
   loadBrief()    // 盘面速览 aside（工作台同款三接口）：并行拉
   loadTopBar()   // 顶栏组件（宏观面板/情绪温度/市况）：并行拉
   loadTSummary() // 做T 执行状态 + 底仓（T 仓位 chip / 持仓行）：并行拉
-  if ((status.value.targets || []).length) await scan(true)
+  if ((status.value.targets || []).length) { await scan(true); pollQuotes() }
   // 页面开着时盘中每 60 秒自动扫一次（与后端 watch_radar_loop 同频）
   // ★ 2026-11-29：盘中 = 扫描+推送判定；非盘中 = 仅静默刷新清单 ——
   //   在页面之外（/docs、另一个标签）添加/移除的标的，最多 60s 自动出现/消失，
@@ -1005,6 +1024,13 @@ onMounted(async () => {
     if (inTrading()) scan(true)
     else reload(true)
   }, 60000)
+  // ★★ 2026-11-29：价格 3 秒轮询 —— **只更价格/五档**，不判信号（那是 60s 的 scan）。
+  //   盘中开；非盘中/周末关闭（收盘后价格不再变，白轮询没意义）。
+  quoteTimer = setInterval(() => { if (inTrading()) pollQuotes() }, 3000)
 })
-onBeforeUnmount(() => { if (timer) clearInterval(timer); clearTimeout(searchTimer) })
+onBeforeUnmount(() => {
+  if (timer) clearInterval(timer)
+  if (quoteTimer) clearInterval(quoteTimer)
+  clearTimeout(searchTimer)
+})
 </script>

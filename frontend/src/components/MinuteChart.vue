@@ -38,7 +38,9 @@ const props = defineProps({
   // ★ 2026-11-29（用户接受"顺势过滤"建议）：市况偏置（进攻=只认向上信号 / 防御·偏空=只认向下 /
   //   震荡=双向）—— 数据来自 WatchRadarView 的 /strategies/market/regime
   regime: { type: String, default: '—' },
-  intervalMs: { type: Number, default: 15000 },  // 自动刷新间隔；低于 10s 不建议（分钟粒度数据 + 限流边缘）
+  // ★ 2026-11-29：默认 15s → **30s**。价格已由 `/watch-radar/quotes`（3 秒级快照批量）
+  //   接管；分时是分钟粒度，10s 刷也不会多一个点，30s 足够且省额度。
+  intervalMs: { type: Number, default: 30000 },
   // ★★ 2026-11-29：**错峰启动**。N 张卡同时挂载 ⇒ N 个 setInterval 同一时刻触发
   //   ⇒ 瞬时并发 N 个请求（比均匀分布更容易触发上游限流）。
   //   由父组件按卡片序号传入 0 / T / 2T …，把 N 个请求均匀摊在一个周期内，

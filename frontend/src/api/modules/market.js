@@ -24,6 +24,15 @@ export const watchRadarLlmReview = (code) =>
 export const getWatchRadarExtras = (codes) =>
   http.get('/market/watch-radar/extras', { params: { codes: codes.join(',') }, timeout: 60000 })
 
+// ★★ 2026-11-29：盯盘实时快照（3 秒级）——只取价/五档，不判信号。
+//   腾讯快照接口一次可拼 ~100 只 ⇒ 20 只只占 1 个请求；服务端另有 3 秒共享缓存，
+//   多用户不会叠加请求。前端 3 秒轮询它，分时图反而降到 30 秒（分钟粒度没新点）。
+export const getWatchQuotes = (codes = []) =>
+  http.get('/market/watch-radar/quotes', {
+    params: codes.length ? { codes: codes.join(',') } : {},
+    timeout: 15000,
+  })
+
 // 政策脉冲（★ 2026-11-28）：政策快讯 → 受益板块。
 //   用户复盘 11-27："政策中午发文，午盘开盘猛拉，我当时不知所措" —— 13:24 政策到
 //   13:33 期货涨停只有 9 分钟，必须让系统**立刻说一句"这是政策级利好"**。

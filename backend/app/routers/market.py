@@ -3266,6 +3266,22 @@ def watch_radar_llm_review(code: str = Query(..., description="6 位代码"),
     return r
 
 
+@router.get("/watch-radar/quotes")
+def watch_radar_quotes(codes: str = Query(None, description="逗号分隔 6 位代码；缺省=盯盘清单")):
+    """盯盘**实时快照**（★ 2026-11-29，3 秒级）——只取价，不判信号。
+
+    与 `/watch-radar/scan` 的分工（用户："腾讯做不到秒级吗 / 一分钟更新一次吗"）：
+      · 本接口：`get_depth_batch` 1 请求拼 N 只（可到 ~100 只）+ 3 秒服务端共享缓存
+        ⇒ 20 只 = **0.33 请求/秒**，价格 **3 秒级**
+      · `scan`：判定突破/跌破/压单需要关键位（远程库往返），只能 60 秒级
+    ⚠️ 缓存是**多用户共享**的：开页面的人再多，上游请求仍恒为 0.33 请求/秒，
+       不会把服务器 IP 打进腾讯 WAF。
+    """
+    from app import watch_radar as wr
+    cs = [c.strip() for c in (codes or "").split(",") if c.strip()]
+    return wr.quotes(cs or None)
+
+
 @router.get("/watch-radar/extras")
 def watch_radar_extras(codes: str = Query(..., description="逗号分隔 6 位代码，最多 20 只")):
     """盯盘卡「情报行」批量数据（★ 2026-11-29）：消息面（新闻+情绪）+ 主力行为状态。

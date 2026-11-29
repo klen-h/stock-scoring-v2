@@ -707,17 +707,30 @@ def _refresh_all_stocks_inner(force: bool = False):
 _SPEED_CACHE = {}          # {code: [[ts, price], ...]}，每只最多 32 点（列表够用，免 import）
 _SPEED_KEEP_SEC = 6 * 60   # 序列保留 6 分钟（够算 5 分钟涨速）
 _SPEED_MIN_GAP_SEC = 20    # 两次采样最小间隔（防单票被高频轮询刷成密集噪声）
+_SPEED_MAX_POINTS = 32     # 每只保留点数（20s × 32 ≈ 10.6 分钟，内存 ~18MB@5000只）
 _SPEED_MIN_COVER = 0.6     # 窗口覆盖度下限：历史不足 60% 就判"算不出"
 
 
-def _record_speed(stocks: dict) -> None:
-    """把本轮刷新的全市场价格记进涨速序列（**仅盘中**；非交易时段不采样）。"""
+def _record_speed(stocks: dict, min_gap: float = None,
+                  max_points: int = None) -> None:
+    """把本轮刷新的价格记进涨速序列（**仅盘中**；非交易时段不采样）。
+
+    ★ 2026-11-29（用户："腾讯的接口做不到秒级吗"）：加 `min_gap` / `max_points` 参数。
+      原因：原全市场刷新 ~120s 一个点 ⇒ `speed_1min` 恒为 None（覆盖不足）。
+      盯盘页现在每 **3 秒**拉一次快照批量（`watch_radar.quotes()`），
+      那条路径传 `min_gap=3, max_points=120`（3s × 120 = 6 分钟，正好等于 _SPEED_KEEP_SEC）
+      ⇒ `speed_1min` 真正可算。
+      全市场路径**仍用默认 20s/32 点**：5000 只若都升到 120 点，列表内存会从
+      ~18MB 涨到 ~67MB，而涨速榜本来只要分钟级，不值这个代价。
+    """
     try:
         from app.flash import rules as _rules          # 局部 import：避免与 flash 循环依赖
         if not _rules.get_china_market_status().get("is_open"):
             return                                     # 收盘/午休：不采样，避免隔夜跳变
     except Exception:
         return                                         # 判不出是否盘中 ⇒ 宁可不采样
+    gap = _SPEED_MIN_GAP_SEC if min_gap is None else max(1.0, float(min_gap))
+    cap = _SPEED_MAX_POINTS if max_points is None else max(8, int(max_points))
     now = time.time()
     for code, s in (stocks or {}).items():
         price = float(s.get("price") or 0)
@@ -726,11 +739,11 @@ def _record_speed(stocks: dict) -> None:
         dq = _SPEED_CACHE.get(code)
         if dq is None:
             dq = _SPEED_CACHE[code] = []
-        if dq and now - dq[-1][0] < _SPEED_MIN_GAP_SEC:
-            continue                                   # 采样过密（同一分钟内被多次调用）
+        if dq and now - dq[-1][0] < gap:
+            continue                                   # 采样过密（同一窗口内被多次调用）
         dq.append([now, price])
-        if len(dq) > 32:
-            del dq[:-32]
+        if len(dq) > cap:
+            del dq[:-cap]
         while dq and now - dq[0][0] > _SPEED_KEEP_SEC:
             dq.pop(0)
 
@@ -1021,6 +1034,9 @@ def get_depth_batch(codes: list, timeout: int = 10) -> dict:
                 "limit_up": _f(a, 47), "limit_down": _f(a, 48),
                 "volume_ratio": _f(a, 49),
                 "bid_diff": _f(a, 50), "avg_price": _f(a, 51),
+                # ★ 2026-11-29：`a[30]` = 行情时间 `YYYYMMDDHHMMSS`（**精确到秒**）——
+                #   用户问"腾讯做不到秒级吗"时可自证：这个字段就是秒级时间戳。
+                "ts": a[30] if len(a) > 30 else "",
                 "bids": bids, "asks": asks,
             }
         except (IndexError, ValueError, TypeError):

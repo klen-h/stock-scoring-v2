@@ -53,6 +53,7 @@
 """
 import json
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
@@ -63,6 +64,10 @@ _T_LEVEL = "watch_level"
 _T_LOG = "watch_signal_log"
 _BJ = timezone(timedelta(hours=8))
 _READY = False
+# 清单短缓存（★ 2026-11-29）：`list_targets()` 要查两张表（远程库单次往返 0.3~0.9s），
+# 3 秒级价格轮询绝不能每次都查 ⇒ 10 秒兜底；增删时主动失效（见 add/remove_target）。
+_TARGET_CACHE = {"ts": 0.0, "data": []}
+_TARGET_TTL = 10.0
 
 MAX_CODES = max(1, min(20, int(os.environ.get("WATCH_MAX_CODES") or 20)))
 PUSH_ENABLED = (os.environ.get("WATCH_RADAR_PUSH") or "1").strip() != "0"
@@ -190,6 +195,7 @@ def add_target(code: str, name: str = "") -> Dict:
         db.insert(_T_TARGET, {"code": code, "name": name or "", "added_at": _now()})
     except Exception as e:
         return {"ok": False, "error": f"落库失败: {str(e)[:60]}"}
+    _TARGET_CACHE.update({"ts": 0.0, "data": []})   # ★ 清单变了 ⇒ 价格轮询立刻看到新标的
     return {"ok": True, "code": code, "n": len(cur) + 1,
             "note": "已加入盯盘清单（与持仓共存展示）"}
 
@@ -198,6 +204,7 @@ def remove_target(code: str) -> bool:
     ensure_tables()
     try:
         db.execute(f"DELETE FROM {_T_TARGET} WHERE code=%s", (str(code)[:6],))
+        _TARGET_CACHE.update({"ts": 0.0, "data": []})   # ★ 同上：清单变了立刻生效
         return True
     except Exception as e:
         print(f"[watch-radar] remove target failed: {str(e)[:80]}")
@@ -479,6 +486,100 @@ def status(day: str = None) -> Dict:
                 "wall_abs": WALL_ABS, "wall_ratio": WALL_RATIO,
                 "interval_sec": CHECK_INTERVAL,
             }}
+
+
+# ────────── 实时快照（★ 2026-11-29：价格做到 3 秒级，与分时解耦）──────────
+# 【用户问】"腾讯的接口做不到类似同花顺官方的秒级吗？一分钟更新一次吗？"
+# 【实测】腾讯 `qt.gtimg.cn` 的 `[30]` 字段 = `20261127161500`（**精确到秒**），
+#   本身就是 Level-1 三秒一刷 ⇒ **不是腾讯慢，是我们自己降频了**：
+#     · 分时接口单只 ⇒ 20 只 × 1 请求/10s = **2.0 请求/秒**
+#     · 快照接口可拼 ~100 只 ⇒ 20 只只需 **1 请求/3s = 0.33 请求/秒**
+#   ⇒ 价格走快照批量（3 秒），分时图降到 30s 只画线（分钟粒度，刷快也没新点）。
+# 【为什么之前没这么做】盯盘卡的价格原本搭在 `scan_once` 的 snapshots 上，
+#   而它是**信号判定**（要查关键位 = 远程库往返），只能 60 秒一次；
+#   把"取价"从"判信号"里拆出来，才可能 3 秒。
+# 【⚠️ 3 秒 TTL 必须多用户共享】否则 10 个人同时开页面 ⇒ 10×0.33 = 3.3 请求/秒，
+#   等于拿服务器 IP 去撞 WAF（本项目吃过 501 的亏）。缓存后用户数与上游请求解耦。
+_QUOTE_TTL = 3.0
+_QUOTE_CACHE = {"ts": 0.0, "key": "", "data": {}}
+
+
+def _cached_targets() -> List[Dict]:
+    now = time.time()
+    got = _TARGET_CACHE.get("data") or []
+    if got and (now - float(_TARGET_CACHE.get("ts") or 0) < _TARGET_TTL):
+        return got
+    t = list_targets()
+    _TARGET_CACHE.update({"ts": now, "data": t})
+    return t
+
+
+def quotes(codes: List[str] = None) -> Dict:
+    """盯盘清单**实时快照**（1 个 HTTP 请求，3 秒共享缓存）。
+
+    与 `scan_once` 的分工：
+      · `quotes()`  —— 只取价（无 SQL、无信号判定），3 秒级，供价格行/五档
+      · `scan_once` —— 判突破/跌破/压单（要关键位，必须查库），60 秒级
+    返回 `{code: {...}}`；字段与 `scan_once` 的 snapshots 同构（前端直接 merge），
+    但**不含 resistance/support**（静态关键位在前端 `status.targets` 里，保留原值）。
+    """
+    cs = [str(c) for c in (codes or []) if str(c)][:MAX_CODES]
+    if not cs:
+        cs = [str(t.get("code")) for t in _cached_targets()][:MAX_CODES]
+    if not cs:
+        return {"ok": True, "n": 0, "quotes": {}, "note": "盯盘清单为空"}
+
+    key = ",".join(cs)
+    now = time.time()
+    if (now - float(_QUOTE_CACHE.get("ts") or 0) < _QUOTE_TTL
+            and _QUOTE_CACHE.get("key") == key):
+        return {"ok": True, "n": len(cs), "quotes": _QUOTE_CACHE["data"],
+                "cached": True, "ttl": _QUOTE_TTL}
+
+    from app import tencent
+    depth = tencent.get_depth_batch(cs)
+    if not depth:
+        return {"ok": False, "n": len(cs), "quotes": {},
+                "error": "行情获取失败（上游空响应）"}
+
+    # ★ 搭车密集采样涨速：3 秒一个点 ⇒ speed_1min 才算得出来。
+    #   原来全市场刷新 ~120s 一个点，`speed_1min` 恒为 None（tencent.py 明写）。
+    try:
+        tencent._record_speed(
+            {c: {"price": (q or {}).get("price")} for c, q in depth.items()},
+            min_gap=3, max_points=120)
+    except Exception as e:
+        print(f"[watch-radar] speed sample failed: {str(e)[:60]}")   # ASCII（铁律⑥）
+
+    elapsed = _elapsed_trading_min()
+    out: Dict[str, Dict] = {}
+    for c in cs:
+        q = depth.get(c) or {}
+        price = q.get("price") or 0
+        if price <= 0:
+            continue
+        prev = q.get("prev_close") or 0
+        out[c] = {
+            "code": c, "name": q.get("name") or "",
+            "price": price, "prev_close": prev,
+            "chg_pct": round((price / prev - 1) * 100, 2) if prev else None,
+            "high": q.get("high"), "low": q.get("low"),
+            "open": q.get("open"),
+            "avg_price": q.get("avg_price"),
+            "limit_up": q.get("limit_up"), "limit_down": q.get("limit_down"),
+            "bid_diff": q.get("bid_diff"),
+            "volume": q.get("volume"), "amount": q.get("amount"),
+            # ★ 量比/换手也随快照下发（3 秒级），分时降到 30s 后这两项不再变慢
+            "volume_ratio": q.get("volume_ratio"),
+            "turnover_rate": q.get("turnover_rate"),
+            "asks": q.get("asks") or [], "bids": q.get("bids") or [],
+            "wall_thr": round(_wall_threshold(q.get("volume"), elapsed), 0),
+            # 行情时间戳（腾讯 `[30]`，精确到秒）——前端可显示"数据本身几点几秒"
+            "qt_ts": q.get("ts") or "",
+        }
+    _QUOTE_CACHE.update({"ts": now, "key": key, "data": out})
+    return {"ok": True, "n": len(out), "quotes": out, "ttl": _QUOTE_TTL,
+            "note": "仅取价（不判信号）；突破/压单见 /watch-radar/scan"}
 
 
 # ────────────────── LLM 盘面解析（★ 2026-11-29，按需触发，不走自动循环） ──────────────────
