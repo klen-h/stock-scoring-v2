@@ -26,19 +26,28 @@
           </p>
         </div>
         <div class="flex items-center gap-2 flex-wrap">
-          <input v-model="newCode" maxlength="6" placeholder="6 位代码"
-            @keyup.enter="add"
-            class="w-24 px-2 py-1.5 rounded text-xs bg-bg border border-border text-gray-200 placeholder:text-muted focus:border-accent/40 focus:outline-none font-mono" />
-          <input v-model="newName" placeholder="名称（可选）"
-            @keyup.enter="add"
-            class="w-28 px-2 py-1.5 rounded text-xs bg-bg border border-border text-gray-200 placeholder:text-muted focus:border-accent/40 focus:outline-none" />
-          <button @click="add" :disabled="adding"
-            class="px-3 py-1.5 rounded text-xs bg-accent/15 text-accent border border-accent/30 hover:bg-accent/25 transition-colors disabled:opacity-50">
-            {{ adding ? '…' : '＋ 添加' }}
-          </button>
-          <button @click="scan" :disabled="scanning"
+          <!-- ★ 2026-11-29（用户："搜索支持代码和名称搜索，结果是带代码和名称的"）：
+               统一搜索框（后端 /stock/search 走腾讯内存缓存，秒回）；结果带代码+名称，
+               点选即加入盯盘清单（名称一并落库）；Enter=加第一个结果 -->
+          <div class="relative">
+            <input v-model="searchQ" @input="onSearchInput"
+              @keyup.enter="searchResults.length ? pickResult(searchResults[0]) : null"
+              @focus="searchOpen = searchResults.length > 0"
+              placeholder="代码 / 名称 搜索添加"
+              class="w-44 px-2 py-1.5 rounded text-xs bg-bg border border-border text-gray-200 placeholder:text-muted focus:border-accent/40 focus:outline-none" />
+            <div v-if="searchOpen && (searchResults.length || searching)"
+              class="absolute left-0 top-full mt-1 z-50 w-56 bg-card border border-border rounded-lg shadow-xl overflow-hidden">
+              <button v-for="r in searchResults" :key="r.code" @mousedown.prevent="pickResult(r)"
+                class="w-full flex items-center gap-2 px-2 py-1.5 text-xs hover:bg-white/5 text-left transition-colors">
+                <span class="font-mono text-accent">{{ r.code }}</span>
+                <span class="text-gray-200 truncate">{{ r.name }}</span>
+              </button>
+              <div v-if="searching" class="px-2 py-1.5 text-[10px] text-muted">搜索中…</div>
+            </div>
+          </div>
+          <button @click="scan" :disabled="scanning || loading"
             class="px-3 py-1.5 rounded text-xs border border-border text-muted hover:text-gray-200 transition-colors disabled:opacity-50">
-            {{ scanning ? '扫描中…' : '↻ 扫描' }}
+            {{ loading ? '加载中…' : (scanning ? '扫描中…' : '↻ 扫描') }}
           </button>
         </div>
       </div>
@@ -55,11 +64,74 @@
       </span>
     </div>
 
+    <!-- ★★ 2026-11-29：布局 = 左盘面速览 aside（竖排长条，xl 粘性）+ 右盯盘卡流；
+         TopBar 粘性钉在搜索卡下方（top-12，即 48px 导航之下）。窄屏（<xl）aside 掉到卡片上方、取消粘性。 -->
+    <WorkbenchTopBar
+      class="sticky top-12 z-30"
+      v-model:selected-date="tbSelectedDate" :show-date="false"
+      :overview="overview" :globals="tbGlobals" :macro-overnight="tbMacroOvernight"
+      :macro="tbMacro" :temperature="tbTemperature" :regime-label="tbRegimeLabel" />
+    <!-- ★★ 盘面速览：竖向长条 **fixed 定位**（2026-11-29 用户："fixed定位，不要占用个股的空间"）——
+         左侧贴边、上下贯通，卡片流不为其预留任何宽度；内容超长走内部滚动。 -->
+    <div v-if="!briefCollapsed" class="fixed left-3 top-[7rem] w-[150px] z-40">
+      <div class="bg-card border border-border rounded-lg p-2 shadow-xl">
+        <div class="flex items-center justify-between mb-1">
+          <span class="text-xs font-semibold">盘面速览</span>
+          <button @click="toggleBrief()" title="收起"
+            class="text-muted hover:text-gray-200 leading-none px-1 text-sm">×</button>
+          <span class="text-[10px] font-mono flex items-center gap-1"
+            :class="ovStyle?.from_snapshot ? 'text-amber-400/80' : 'text-muted'"
+            :title="ovStyle?.from_snapshot ? '行情缓存来自收盘快照 ⇒ 数据是上一交易日收盘，不是今天的' : '后端内存缓存，盘中每 2~3 分钟刷新'">
+            {{ ovStyle?.from_snapshot ? `快照 ${String(ovStyle?.as_of || '').slice(5, 16)}` : `实时 ${String(ovStyle?.as_of || '').slice(11, 16)}` }}
+            <button @click="loadBrief()" class="text-accent hover:underline" title="重新拉取">↻</button>
+          </span>
+        </div>
+        <div class="space-y-1 text-xs py-1">
+          <div class="flex items-center justify-between"><span class="text-muted">上涨</span><b class="font-mono text-red-400">{{ overview.stats?.up_count ?? '—' }}</b></div>
+          <div class="flex items-center justify-between"><span class="text-muted">下跌</span><b class="font-mono text-emerald-400">{{ overview.stats?.down_count ?? '—' }}</b></div>
+          <div class="flex items-center justify-between"><span class="text-muted">涨停</span><b class="font-mono text-red-400">{{ overview.stats?.limit_up ?? '—' }}</b></div>
+          <div class="flex items-center justify-between"><span class="text-muted">跌停</span><b class="font-mono text-emerald-400">{{ overview.stats?.limit_down ?? '—' }}</b></div>
+          <div class="flex items-center justify-between"><span class="text-muted">成交</span><b class="font-mono text-gray-200">{{ amountText }}</b></div>
+          <div v-if="amountRt?.available && amountRt.show_ratio" class="flex items-center justify-between"><span class="text-muted">环比</span><b class="font-mono"
+            :class="amountRt.verdict === '放量' ? 'text-red-400' : amountRt.verdict === '缩量' ? 'text-emerald-400' : 'text-gray-400'">{{ amountRt.verdict }} {{ signNum(amountRt.ratio_pct) }}%</b></div>
+          <div class="flex items-center justify-between"><span class="text-muted">情绪判读</span><b class="font-bold" :class="briefEmotionCls">{{ emotion?.verdict || '—' }}</b></div>
+        </div>
+        <div v-if="ovStyle?.available" class="text-xs py-1 border-t border-border/40 mt-1 space-y-1">
+          <div class="flex items-center justify-between">
+            <span class="text-muted">风格</span>
+            <b class="cursor-help" :class="briefStyleCls" :title="briefStyleTitle">{{ ovStyle.label }}</b>
+          </div>
+          <div class="flex items-center justify-between font-mono text-[11px] text-muted"><span>大/中/小</span><span>{{ fmt1(ovBig?.avg) }}/{{ fmt1(ovMid?.avg) }}/{{ fmt1(ovSmall?.avg) }}%</span></div>
+          <div class="flex items-center justify-between font-mono text-[11px] text-muted cursor-help"
+            title="背离 = 市值加权涨幅 − 等权涨幅；正=权重强于个股（做个股偏逆风），负=个股强于权重"><span>背离</span><span>{{ fmt1(ovStyle.spread) }}%</span></div>
+        </div>
+        <div v-if="emotion" class="text-xs py-1 border-t border-border/40 mt-1 space-y-1 text-muted">
+          <div class="flex items-center justify-between"><span class="text-muted">{{ prevLimitLabel() }}涨停</span><b class="font-mono text-gray-200">{{ emotion.prev_limit_count ?? '—' }} 只</b></div>
+          <div class="flex items-center justify-between"><span class="text-muted">赚钱效应</span><b :class="pctCls(emotion.prev_limit_today_pct)">{{ emotion.prev_limit_today_pct != null ? signNum(emotion.prev_limit_today_pct) + '%' : '—' }}</b></div>
+          <div class="flex items-center justify-between"><span class="text-muted">连板</span><span class="text-gray-200 text-right">{{ emotion.max_streak ?? '—' }}<template
+            v-if="emotion.leader_name || emotion.leader">（{{ emotion.leader_name || emotion.leader }}）</template></span></div>
+          <div class="text-right cursor-help opacity-70"
+            :title="emotion.note || '涨跌停/连板按板幅判定：ST 5% / 主板 10% / 创业板·科创 20% / 北交所 30%'">口径 ⓘ</div>
+          <div v-if="emotion?.leap?.ok && emotion.leap.level !== 'normal'"
+            class="cursor-help leading-tight" :class="emotion.leap.level === 'leap' ? 'text-red-400/90' : 'text-emerald-400/90'"
+            :title="emotion.leap.note || '情绪跃迁观察：观察项，不是信号'">
+            跃迁 <b class="font-mono">{{ emotion.leap.today_limit_up }}/{{ emotion.leap.prev_limit_up }}</b>
+            {{ emotion.leap.ratio }}x<span class="text-[10px] opacity-60">（n={{ emotion.leap.hist?.n }}，对照 {{ emotion.leap.hist?.baseline?.up_rate_pct }}%）</span></div>
+        </div>
+        <div class="text-[10px] text-muted mt-1 pt-1 border-t border-border/40">数据与工作台「盘面速览」同源</div>
+      </div>
+    </div>
+    <button v-else @click="toggleBrief()"
+      class="fixed left-3 top-[7rem] z-40 px-2 py-1 rounded border border-border bg-card text-[10px] text-muted hover:text-accent hover:border-accent/40 shadow-lg">
+      📊 盘面速览
+    </button>
     <!-- ③ 盯盘卡：★ 2026-11-28 两只股票**左右并排**（最多 5 只自动换行）。
          原来每张卡占满整行，2 只要滚两屏；现在一行两张，盘口卖/买仍并排、高度不变。 -->
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+    <!-- ★ 2026-11-29：瀑布流（原生 CSS 多列，columns-2 + break-inside-avoid）——
+         收起/展开卡片时下方自动补位；多列下 grid 的行对齐失效，间距改用卡片自身 mb-3 -->
+    <div class="md:columns-2 gap-3">
     <div v-for="t in (status.targets || [])" :key="t.code"
-      class="bg-card border rounded-lg p-3 min-w-0"
+      class="bg-card border rounded-lg p-3 min-w-0 mb-3 break-inside-avoid"
       :class="hitKinds(t.code).length ? 'border-amber-500/50' : 'border-border'">
       <!-- 头部：名称（代码）+ 现价 + 移除 -->
       <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
@@ -90,6 +162,25 @@
             移除
           </button>
           <span v-else class="text-[10px] text-muted">来自持仓</span>
+          <!-- ★ AI 解析上移到头部（2026-11-29 用户："为了节省高度，AI解析按钮放在顶部"）：
+               点击生成/重新解析（结果缓存于页面对象 reviews，重新解析即替换）；hover 看已有结果 -->
+          <div class="relative group flex items-center gap-1">
+            <button @click="review(t.code)" :disabled="reviewing[t.code]"
+              class="text-[10px] leading-none px-1.5 py-1 rounded border transition-colors disabled:opacity-50"
+              :class="reviews[t.code] ? 'bg-accent/10 text-accent border-accent/30'
+                : 'border-border text-muted hover:text-accent hover:border-accent/40'">
+              {{ reviewing[t.code] ? '解析中…' : (reviews[t.code] ? '🤖 解析↻' : '🤖 AI') }}
+            </button>
+            <div class="hidden group-hover:block absolute right-0 top-full mt-1 z-30 w-80 bg-card border border-border rounded-lg shadow-xl p-2">
+              <div class="text-[10px] text-muted mb-1">
+                LLM 盘面解析（观察器输出，非投资建议）<template v-if="reviews[t.code]"> · {{ reviews[t.code].at }}</template>
+              </div>
+              <div v-if="reviews[t.code]"
+                class="text-[11px] text-gray-300 leading-relaxed whitespace-pre-wrap">{{ reviews[t.code].text }}</div>
+              <div v-else-if="reviewing[t.code]" class="text-[11px] text-muted py-2">正在解析…（LLM 链路约 10~30s）</div>
+              <div v-else class="text-[11px] text-muted py-2">点击「AI」生成盘面解析；结果缓存在页面里，重新解析即替换</div>
+            </div>
+          </div>
           <button @click="toggleCard(t.code)" :title="collapsed[t.code] ? '展开' : '收起'"
             class="text-[10px] px-1.5 py-0.5 rounded border border-border text-muted hover:text-accent hover:border-accent/40 transition-colors">
             {{ collapsed[t.code] ? '▸ 展开' : '▾ 收起' }}
@@ -104,10 +195,15 @@
         <span class="text-muted">阻力
           <b class="font-mono text-rise">{{ fmtP(t.resistance) }}</b>
           <span class="text-[10px]">（{{ t.r_src || '—' }}）</span>
+          <!-- ★ 现价越过关键位的状态标注（关键位是当日静态参考，跌破/突破要显式说） -->
+          <span v-if="Number(t.resistance) > 0 && snapOf(t.code) && snapOf(t.code).price > Number(t.resistance)"
+            class="text-[10px] text-rise font-semibold">已突破</span>
         </span>
         <span class="text-muted">支撑
           <b class="font-mono text-fall">{{ fmtP(t.support) }}</b>
           <span class="text-[10px]">（{{ t.s_src || '—' }}）</span>
+          <span v-if="Number(t.support) > 0 && snapOf(t.code) && snapOf(t.code).price < Number(t.support)"
+            class="text-[10px] text-fall font-semibold">已跌破</span>
         </span>
         <span v-if="snapOf(t.code)" class="text-muted">
           委差 <b class="font-mono" :class="(snapOf(t.code).bid_diff || 0) >= 0 ? 'text-rise' : 'text-fall'">
@@ -179,33 +275,35 @@
             </div>
           </div>
         </div>
-        <!-- 主力行为：mainforce_state 日批（阶段/信号/资金/筹码），hover 看明细。
+        <!-- 主力行为：mainforce_state 日批（阶段/信号/资金/筹码），语义高亮（红=流入/涨、绿=流出/跌）。
              extras 正常但该股无日批数据 ⇒ 显示 —（明确"没数据"，而不是整个 chip 消失） -->
         <div v-if="extraOf(t.code)" class="relative group">
-          <span class="inline-block cursor-default px-1.5 py-0.5 rounded border border-border bg-white/5 text-muted group-hover:text-gray-200 group-hover:border-accent/40 transition-colors">
-            🧠 主力 <b class="text-gray-200">{{ mfOf(t.code).phase_cn || '—' }}</b><template v-if="mfOf(t.code).signal_cn">·{{ mfOf(t.code).signal_cn }}</template>
+          <span class="inline-block cursor-default px-1.5 py-0.5 rounded font-semibold transition-colors"
+            :class="mfChipCls(t.code)">
+            🧠 主力 {{ mfOf(t.code).phase_cn || '—' }}<template v-if="mfOf(t.code).signal_cn">·{{ mfOf(t.code).signal_cn }}</template>
           </span>
           <div class="hidden group-hover:block absolute left-0 top-full mt-1 z-30 w-80 bg-card border border-border rounded-lg shadow-xl p-2">
             <div class="text-[10px] text-muted mb-1">主力行为（日批 {{ mfOf(t.code).date || '—' }}）</div>
-            <!-- 一行一指标的栅格布局：标签左、值右，窄浮层里不换行错乱 -->
+            <!-- 一行一指标的栅格布局：标签左、值右，值语义高亮 -->
             <div class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 text-[10px]">
               <span class="text-muted">阶段</span>
-              <span class="text-gray-300 text-right"><b>{{ mfOf(t.code).phase_cn || '—' }}</b><template v-if="mfOf(t.code).signal_cn"> · {{ mfOf(t.code).signal_cn }}</template></span>
+              <span class="text-right font-semibold" :class="mfPhaseCls(t.code)">{{ mfOf(t.code).phase_cn || '—' }}<template v-if="mfOf(t.code).signal_cn"> · {{ mfOf(t.code).signal_cn }}</template></span>
               <span class="text-muted">连续净流入</span>
-              <span class="text-gray-300 text-right">{{ mfOf(t.code).flow_consec_cn || '—' }}</span>
+              <span class="text-gray-100 text-right">{{ mfOf(t.code).flow_consec_cn || '—' }}</span>
               <span class="text-muted">5日净流入</span>
-              <span class="text-gray-300 text-right font-mono">{{ fmtVolSigned(mfOf(t.code).flow5_amt_yuan) }}元</span>
+              <span class="text-right font-mono font-semibold" :class="(mfOf(t.code).flow5_amt_yuan || 0) >= 0 ? 'text-rise' : 'text-fall'">{{ fmtVolSigned(mfOf(t.code).flow5_amt_yuan) }}元</span>
               <span class="text-muted">占额累计</span>
-              <span class="text-gray-300 text-right font-mono">{{ fmtSigned(mfOf(t.code).flow5_amt) }}%<span class="text-muted">（>20% 极端流入陷阱区）</span></span>
+              <span class="text-right font-mono font-semibold" :class="mfAmtCls(t.code)">{{ fmtSigned(mfOf(t.code).flow5_amt) }}%</span>
               <span class="text-muted">获利盘</span>
-              <span class="text-gray-300 text-right font-mono">{{ fmtN((mfOf(t.code).winner_ratio || 0) * 100, 0) }}%</span>
+              <span class="text-gray-100 text-right font-mono">{{ fmtN((mfOf(t.code).winner_ratio || 0) * 100, 0) }}%</span>
               <span class="text-muted">筹码位置</span>
-              <span class="text-gray-300 text-right font-mono">{{ fmtN((mfOf(t.code).price_pos || 0) * 100, 0) }}%</span>
+              <span class="text-gray-100 text-right font-mono">{{ fmtN((mfOf(t.code).price_pos || 0) * 100, 0) }}%</span>
               <span class="text-muted">筹码集中度</span>
-              <span class="text-gray-300 text-right font-mono">{{ fmtN(mfOf(t.code).concentration) }}</span>
+              <span class="text-gray-100 text-right font-mono">{{ fmtN(mfOf(t.code).concentration) }}</span>
               <span class="text-muted">相对成本</span>
-              <span class="text-right font-mono" :class="(mfOf(t.code).cost_bias || 0) >= 0 ? 'text-rise' : 'text-fall'">{{ fmtSigned(mfOf(t.code).cost_bias) }}%</span>
+              <span class="text-right font-mono font-semibold" :class="(mfOf(t.code).cost_bias || 0) >= 0 ? 'text-rise' : 'text-fall'">{{ fmtSigned(mfOf(t.code).cost_bias) }}%</span>
             </div>
+            <div class="text-[10px] text-muted mt-1">占额累计 >5% 过峰值区、>20% 极端流入陷阱区（ScoreRank 同口径）；集中度越小越控盘</div>
           </div>
         </div>
         <!-- 距关键位空间（现价 → 阻力/支撑，盯盘口径） -->
@@ -217,7 +315,7 @@
 
       <!-- ★ 2026-11-29：分时图（含 MACD 副图）+ 五档盘口移到图右侧（交易终端式竖排：
            卖5..卖1 / 买1..买5 一条竖列，卖1买1 相邻；lg 以下盘口掉到图下方堆叠） -->
-      <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_192px] gap-x-3 gap-y-2 items-start pt-2 mt-2 border-t border-border/30">
+      <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_192px] gap-x-3 gap-y-2 items-start border-t border-border/30">
         <div class="min-w-0">
           <MinuteChart :code="t.code"
             :resistance="toNum(t.resistance)" :support="toNum(t.support)"
@@ -273,21 +371,6 @@
           {{ s.detail }}
         </div>
       </div>
-
-      <!-- ★ 2026-11-29：LLM 盘面解析（按需点击；观察器输出，非投资建议） -->
-      <div class="mt-3 pt-2 border-t border-border/30">
-        <div class="flex items-center gap-2 flex-wrap">
-          <button @click="review(t.code)" :disabled="reviewing[t.code]"
-            class="text-[10px] px-2 py-0.5 rounded border border-border text-muted hover:text-accent hover:border-accent/40 transition-colors disabled:opacity-50">
-            {{ reviewing[t.code] ? '解析中…' : (reviews[t.code] ? '↻ 重新解析' : '🤖 AI 解析') }}
-          </button>
-          <span v-if="reviews[t.code]" class="text-[10px] text-muted">
-            {{ reviews[t.code].at }} · 盘面解析（观察器输出，非投资建议）
-          </span>
-        </div>
-        <div v-if="reviews[t.code]"
-          class="mt-1.5 text-[11px] text-gray-300 leading-relaxed whitespace-pre-wrap">{{ reviews[t.code].text }}</div>
-      </div>
       </div>
     </div>
     </div>
@@ -312,12 +395,16 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import StockName from '../components/StockName.vue'
 import MinuteChart from '../components/MinuteChart.vue'
+import WorkbenchTopBar from '../components/workbench/WorkbenchTopBar.vue'
 // displayMeta 导出的是 pctClass（TopicRotation 里的 pctCls 是它自己的本地函数）
-import { pctClass as pctCls } from '../composables/displayMeta'
+import { pctClass as pctCls, signNum } from '../composables/displayMeta'
 import {
   getWatchRadar, addWatchTarget, removeWatchTarget, scanWatchRadar,
   watchRadarLlmReview, getWatchRadarExtras,
-} from '../api/modules/market'
+  getMarketOverview, getMarketEmotion, getAmountRealtime,
+  getMacroSnapshot, getMarketTemperature, getMarketRegime,
+  } from '../api/modules/market'
+import { searchStock } from '../api/modules/stock'
 
 const KIND_CN = {
   breakout: '▲ 突破', breakdown: '▼ 跌破',
@@ -331,8 +418,12 @@ const scanning = ref(false)
 const adding = ref(false)
 const err = ref('')
 const scanMsg = ref('')
-const newCode = ref('')
-const newName = ref('')
+// ★ 2026-11-29：搜索添加（代码/名称统一；后端 /stock/search 走腾讯内存缓存秒回）
+const searchQ = ref('')
+const searchResults = ref([])
+const searchOpen = ref(false)
+const searching = ref(false)
+let searchTimer = null
 let timer = null
 
 // ★ 2026-11-29：分时走势内嵌卡片（MinuteChart 自绘 + 腾讯分时直连，阻力/支撑叠加在图上）
@@ -360,6 +451,11 @@ function fmtCapYi(v) {
   const x = Number(v)
   if (!Number.isFinite(x)) return '—'
   return x >= 1e4 ? (x / 1e4).toFixed(2) + '万亿' : x.toFixed(0) + '亿'
+}
+function fmt1(v) {
+  const x = Number(v)
+  if (!Number.isFinite(x)) return '—'
+  return (x > 0 ? '+' : '') + x.toFixed(1)
 }
 function fmtSigned(v, n = 2) {
   const x = Number(v)
@@ -432,8 +528,130 @@ async function loadExtras() {
   }
 }
 function extraOf(code) { return extras.value[String(code)] || null }
+
+// ★★ 2026-11-29：盘面速览 aside —— 数据源与工作台同款三接口（零新增后端）：
+//   /market/overview（涨跌/涨停跌停/成交额/大小盘风格·背离）+ /market/emotion（情绪/
+//   昨日涨停效应/连板/跃迁）+ /market/amount-realtime（实时成交额环比）。
+//   收盘快照态显式标注（休市日数据不是实时的）。
+// 收起状态记 localStorage（fixed 覆盖卡片左缘，收起是必要的逃生口）
+const briefCollapsed = ref((() => {
+  try { return localStorage.getItem('radar_brief_collapsed') === '1' } catch { return false }
+})())
+function toggleBrief() {
+  briefCollapsed.value = !briefCollapsed.value
+  try { localStorage.setItem('radar_brief_collapsed', briefCollapsed.value ? '1' : '0') } catch { /* 存不了就算了 */ }
+}
+const overview = ref({ stats: {}, style: null })
+const emotion = ref(null)
+const amountRt = ref(null)
+async function loadBrief() {
+  const safe = async (fn, then) => {
+    try { then(await fn()) } catch (e) { console.warn('[watch-radar] brief load failed:', e?.message || e) }
+  }
+  safe(getMarketOverview, d => { overview.value = d || {} })
+  safe(getMarketEmotion, d => { emotion.value = d || null })
+  safe(getAmountRealtime, d => { amountRt.value = d?.available ? d : null })
+}
+const ovStyle = computed(() => overview.value?.style || null)
+const ovGrp = k => (ovStyle.value?.groups || []).find(g => g.key === k) || null
+const ovBig = computed(() => ovGrp('big'))
+const ovMid = computed(() => ovGrp('mid'))
+const ovSmall = computed(() => ovGrp('small'))
+// 配色语义与工作台一致：权重护盘=琥珀（陷阱型红盘）、小盘活跃=红、均衡=灰
+const briefStyleCls = computed(() => (ovStyle.value?.verdict === 'small_active' ? 'text-red-400'
+  : ovStyle.value?.verdict === 'weight_support' ? 'text-amber-300' : 'text-gray-300'))
+const briefEmotionCls = computed(() => (emotion.value?.verdict === '亢奋' ? 'text-red-400'
+  : emotion.value?.verdict === '冰点' ? 'text-emerald-400' : 'text-amber-300'))
+const briefStyleTitle = computed(() => {
+  const s = ovStyle.value
+  if (!s?.available) return ''
+  const gs = (s.groups || []).map(g =>
+    `${g.label} ${g.n}只 等权${signNum(g.avg)}%（上涨占比 ${g.up_ratio}%）`).join('\n')
+  return `白线（流通市值加权） ${signNum(s.weighted)}%\n`
+    + `黄线（等权） ${signNum(s.equal)}%\n`
+    + `背离（加权−等权） ${signNum(s.spread)}%（正=权重强于个股）\n`
+    + `真实上证指数 ${signNum(s.index_pct)}%（对照）\n\n${gs}\n\n`
+    + `数据 ${(s.from_snapshot && s.data_date) ? `${s.data_date} 收盘` : (s.as_of || '—')}`
+    + `${s.from_snapshot ? '（收盘快照，非实时）' : ''}\n${s.note || ''}`
+})
+const amountText = computed(() => {
+  if (amountRt.value?.available) return fmtCapYi(amountRt.value.cum_yi)
+  const ta = overview.value?.stats?.total_amount
+  return ta ? fmtCapYi(ta / 1e8) : '—'
+})
+function mmdd(s) { return String(s || '').slice(5, 10) }
+function prevLimitLabel() {
+  const a = emotion.value?.prev_limit_date
+  const b = emotion.value?.price_date
+  const n = new Date()
+  const tz = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`
+  if (String(b || '') !== tz) return mmdd(a)          // 数据不是今天 ⇒ 相对词一律不用
+  const ta = Date.parse(String(a || '').slice(0, 10))
+  const tb = Date.parse(String(b || '').slice(0, 10))
+  const adjacent = Number.isFinite(ta) && Number.isFinite(tb)
+    && Math.round((tb - ta) / 86400000) === 1
+  return adjacent ? '昨日' : mmdd(a)
+}
+
+// ★★ 2026-11-29：顶栏组件数据 —— 宏观面板一次拿齐 globals/overnight/direction/sentiment/futures_basis，
+//   情绪温度 + 市况各一端点（与工作台 loadGlobals/loadTemperature/loadRegime 同口径）。
+//   日期/系统状态列不适用本页 ⇒ show-date=false 隐藏；事件信号（useScenarioEvents DI 链复杂）不接 ⇒ 隐藏。
+const tbSelectedDate = ref('')
+const tbGlobals = ref({})
+const tbMacroOvernight = ref(null)
+const tbMacro = ref(null)
+const tbTemperature = ref(null)
+const tbRegimeLabel = ref('—')
+async function loadTopBar() {
+  const safe = async (fn, then) => {
+    try { then(await fn()) } catch (e) { console.warn('[watch-radar] topbar load failed:', e?.message || e) }
+  }
+  safe(getMacroSnapshot, ({ data }) => {
+    tbGlobals.value = (data && data.panel) || {}
+    tbMacroOvernight.value = (data && data.overnight) || null
+    // 摘要形态（与工作台 loadGlobals 的兜底分支同构）：方向 + 多空标签，供顶栏宏观 chip / MacroEnvCard
+    tbMacro.value = {
+      direction: (data && data.direction) || null,
+      tags_bull: (data && data.tags_bull) || [],
+      tags_bear: (data && data.tags_bear) || [],
+      generated_at: (data && (data.data_time || data.generated_at)) || null,
+      locked: false,
+    }
+  })
+  safe(getMarketTemperature, ({ data }) => { tbTemperature.value = data || null })
+  safe(getMarketRegime, ({ data }) => {
+    // 响应体是 {data: {regime}} 双层包装（工作台 loadRegime 同款兼容）
+    const r = (data && data.data) || data || {}
+    tbRegimeLabel.value = ({ offensive: '进攻', neutral: '震荡', neutral_bearish: '震荡偏空（阴跌）', defensive: '防御' })[r.regime] || (r.regime || '—')
+  })
+}
 // 主力行为字段统一入口：extras 正常但该股无日批数据时返回 {}（chip 显示 —，不静默消失）
 function mfOf(code) { return extraOf(code)?.mainforce || {} }
+
+// ★ 2026-11-29：主力行为语义高亮（A股口径：红=流入/涨/好，绿=流出/跌/差）
+function mfChipCls(code) {
+  const mf = mfOf(code)
+  const s = String(mf.signal_cn || ''), ph = String(mf.phase_cn || ''), fc = String(mf.flow_consec_cn || '')
+  if (s.includes('吸筹') || ph.includes('吸筹') || ph.includes('拉升') || fc.includes('净流入')) {
+    return 'bg-rise/15 text-rise border border-rise/40'
+  }
+  if (s.includes('出货') || ph.includes('出货') || ph.includes('下跌')) {
+    return 'bg-fall/15 text-fall border border-fall/40'
+  }
+  return 'bg-accent/10 text-accent border border-accent/30'
+}
+function mfPhaseCls(code) {
+  const ph = String(mfOf(code).phase_cn || '')
+  if (ph.includes('吸筹') || ph.includes('拉升')) return 'text-rise'
+  if (ph.includes('出货') || ph.includes('下跌')) return 'text-fall'
+  return 'text-gray-100'
+}
+function mfAmtCls(code) {
+  const v = Math.abs(Number(mfOf(code).flow5_amt) || 0)
+  if (v > 20) return 'text-amber-300'      // 极端流入·陷阱区（ScoreRank 同口径）
+  if (v > 5) return 'text-accent'          // 过峰值区
+  return 'text-gray-100'
+}
 
 // ★ 2026-11-29：盘口点位贴关键位标识（±0.2%，与做T触发贴价口径一致）—— 标签放价格前面。
 //   优先级 T阻力 > T支撑 > 阻力 > 支撑（T 口径是可执行的做T位）。
@@ -564,15 +782,13 @@ async function scan(silent = false) {
   }
 }
 
-async function add() {
-  const code = newCode.value.trim()
+async function add(codeArg = '', nameArg = '') {
+  const code = String(codeArg || '').trim()
   if (!/^\d{6}$/.test(code)) { err.value = '请输入 6 位数字代码'; return }
   adding.value = true
   err.value = ''
   try {
-    await addWatchTarget(code, newName.value.trim())
-    newCode.value = ''
-    newName.value = ''
+    await addWatchTarget(code, String(nameArg || '').trim())
     await reload()
     await scan(true)
   } catch (e) {
@@ -580,6 +796,32 @@ async function add() {
   } finally {
     adding.value = false
   }
+}
+
+// ★ 2026-11-29：搜索（300ms 防抖；结果带代码+名称，点选即添加）
+function onSearchInput() {
+  clearTimeout(searchTimer)
+  const q = searchQ.value.trim()
+  if (!q) { searchResults.value = []; searchOpen.value = false; return }
+  searchTimer = setTimeout(async () => {
+    searching.value = true
+    try {
+      const { data } = await searchStock(q)
+      searchResults.value = (data || []).slice(0, 8)
+      searchOpen.value = searchResults.value.length > 0
+    } catch {
+      searchResults.value = []
+      searchOpen.value = false
+    } finally {
+      searching.value = false
+    }
+  }, 300)
+}
+async function pickResult(r) {
+  searchOpen.value = false
+  searchQ.value = ''
+  searchResults.value = []
+  await add(r.code, r.name)
 }
 
 async function remove(code) {
@@ -604,9 +846,11 @@ function inTrading() {
 onMounted(async () => {
   await reload()
   loadExtras()   // 情报行（消息面/主力行为/做T预案）：并行拉
+  loadBrief()    // 盘面速览 aside（工作台同款三接口）：并行拉
+  loadTopBar()   // 顶栏组件（宏观面板/情绪温度/市况）：并行拉
   if ((status.value.targets || []).length) await scan(true)
   // 页面开着时盘中每 60 秒自动扫一次（与后端 watch_radar_loop 同频）
   timer = setInterval(() => { if (inTrading()) scan(true) }, 60000)
 })
-onBeforeUnmount(() => { if (timer) clearInterval(timer) })
+onBeforeUnmount(() => { if (timer) clearInterval(timer); clearTimeout(searchTimer) })
 </script>

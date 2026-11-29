@@ -106,22 +106,38 @@ function calcMacd(closes) {
 
 // ★ 做T 买卖点：触发口径**对齐 t_trade.check_trigger 的开仓判定**（贴价容差 0.2%）——
 //   买点 = 现价触及 T 支撑（≤ sup×1.002，正T 低吸位）；卖点 = 现价触及 T 阻力（≥ res×0.998，反T 高抛位）。
-//   只标「进入触发区」的那一根分钟，离开区间后再次进入才再标 —— 不然连续几分钟糊满箭头没法看。
+//   ★ 2026-11-29（用户贴图：价格贴着 T支撑 横走时「买买买」糊成一片）加两道防刷屏：
+//     ① 滞回带 —— 进入用 tol(0.2%)，离开要走出 exit(0.5%)：贴线抖动不算"离开"，不再反复触发；
+//     ② 同类标记最小间隔 30 分钟 —— 触发区反复进出的第二、三次毛刺不标。
 function calcTPoints(prices, plan) {
   const sup = Number(plan?.support), res = Number(plan?.resistance)
   if (!Number.isFinite(sup) && !Number.isFinite(res)) return []
-  const tol = 0.002
+  const tol = 0.002          // 进入触发区（对齐 check_trigger）
+  const exit = 0.005         // 离开触发区的滞回带（比进入宽，防贴线抖动）
+  const minGap = 30          // 同类标记最小间隔（分钟）
   const pts = []
   let inBuy = false, inSell = false
+  let lastBuy = -minGap, lastSell = -minGap
   for (let i = 0; i < prices.length; i++) {
     const p = prices[i]
     if (!Number.isFinite(p) || p <= 0) continue
-    const buyZone = Number.isFinite(sup) && p <= sup * (1 + tol)
-    const sellZone = Number.isFinite(res) && p >= res * (1 - tol)
-    if (buyZone && !inBuy) pts.push({ i, price: p, kind: 'buy' })
-    if (sellZone && !inSell) pts.push({ i, price: p, kind: 'sell' })
-    inBuy = buyZone
-    inSell = sellZone
+    const wasInBuy = inBuy, wasInSell = inSell
+    if (Number.isFinite(sup)) {
+      if (p <= sup * (1 + tol)) inBuy = true
+      else if (p > sup * (1 + exit)) inBuy = false    // 走出滞回带才算离开
+    }
+    if (Number.isFinite(res)) {
+      if (p >= res * (1 - tol)) inSell = true
+      else if (p < res * (1 - exit)) inSell = false
+    }
+    if (inBuy && !wasInBuy && i - lastBuy >= minGap) {
+      pts.push({ i, price: p, kind: 'buy' })
+      lastBuy = i
+    }
+    if (inSell && !wasInSell && i - lastSell >= minGap) {
+      pts.push({ i, price: p, kind: 'sell' })
+      lastSell = i
+    }
   }
   return pts
 }
@@ -262,9 +278,10 @@ function buildOption(times, prices, avgs, vols, macd, tPts) {
       },
     },
     // 主图（价格/量）在上，MACD 副图在下（容器 h-56 = 224px：主 118 + 副 50 + 间隙/刻度）
+    // ★ right 16：末位时间标签（14:59）居中于最后一个刻度，8px 会裁掉一半（2026-11-29 用户反馈）
     grid: [
-      { left: 46, right: 8, top: 20, height: 118 },
-      { left: 46, right: 8, top: 152, height: 50 },
+      { left: 46, right: 16, top: 20, height: 118 },
+      { left: 46, right: 16, top: 152, height: 50 },
     ],
     xAxis: [
       {
@@ -289,7 +306,8 @@ function buildOption(times, prices, avgs, vols, macd, tPts) {
         axisLabel: { color: C.muted, fontSize: 10, formatter: v => Number(v).toFixed(2) },
         splitLine: { lineStyle: { color: C.grid } },
       },
-      { type: 'value', gridIndex: 0, min: 0, max: volMax * 3.5, show: false },
+      // ★ 量柱高度：volMax×5 ⇒ 柱顶最多到主图 ~20% 高度（2026-11-29 用户："成交量太靠上了，往下一点"）
+      { type: 'value', gridIndex: 0, min: 0, max: volMax * 5, show: false },
       {
         type: 'value', gridIndex: 1, scale: true,
         axisLabel: { color: C.muted, fontSize: 9, formatter: v => Number(v).toFixed(3) },

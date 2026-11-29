@@ -1966,6 +1966,32 @@ def _t_trade_watch_codes() -> set:
     return TX.watch_codes()
 
 
+def _t_live_price(code: str) -> float:
+    """单只标的的**实时价**（qt.gtimg.cn 单请求，GBK 编码）——做T 开/平仓的决策价。
+
+    ★★ 2026-11-29 修真 bug：决策价原来取 `_cache["stocks"]` 全市场快照，而它由
+      flash_brief / portfolio_radar 等任务驱动刷新 —— 盘中没人开页面时可停在几小时前。
+      实测 2026-11-27 尾盘强平：002568 按 15.65 平（真实 14:51 = 16.20，收 16.22）、
+      002166 按 5.48 平（真实 5.66）—— 明明上涨的交易日被记成亏损。
+      现在每笔开/平仓决策前对该**单只**发 1 次请求（一天几笔，开销可忽略）。
+      失败返回 0（调用方跳过本轮/退回缓存），绝不用过期价交易。
+    """
+    try:
+        from app import tencent as _t
+        c = str(code)
+        pfx = _t._CODE_TO_PREFIX.get(c, "sz" if c[:1] in ("0", "3") else "sh")
+        r = _t._session.get(f"https://qt.gtimg.cn/q={pfx}{c}", timeout=5)
+        try:
+            r.encoding = "gbk"      # 腾讯返回 GBK，不显式设会中文乱码（价格不受影响，仍显式设）
+        except Exception:  # noqa: except_pass  编码设置失败不影响价格解析
+            pass
+        fields = (r.text or "").split("~")
+        return float(fields[3]) if len(fields) > 3 and fields[3] else 0.0
+    except Exception as e:
+        print(f"[t-trade] live price {code} failed: {str(e)[:70]}")
+        return 0.0
+
+
 def _t_trade_tick(TT, TX, stocks: dict, now, t_min: int) -> None:
     """一次做T 检查（拆出来便于单测；`TT`=t_trade, `TX`=t_trade_exec）。"""
     from app.flash.wechat import notify
@@ -1973,8 +1999,11 @@ def _t_trade_tick(TT, TX, stocks: dict, now, t_min: int) -> None:
 
     # ── ① 已开的T：盯平仓（含尾盘强制平） ──
     for tr in TX.open_trades(day):
-        q = stocks.get(str(tr.get("code") or "")) or {}
-        price = float(q.get("price") or 0)
+        code = str(tr.get("code") or "")
+        q = stocks.get(code) or {}
+        # ★★ 2026-11-29：平仓价必须用**实时价** —— `stocks` 快照可能停在几小时前
+        #   （实测亏单即此根因，见 _t_live_price docstring）；每笔在手的 T 只 1 次请求。
+        price = _t_live_price(code) or float(q.get("price") or 0)
         if price <= 0:
             continue
         plan = TX.plan_for_trading(tr["code"], day) or {}
@@ -1984,7 +2013,8 @@ def _t_trade_tick(TT, TX, stocks: dict, now, t_min: int) -> None:
             continue
         kind = (sig or {}).get("kind") or "close"
         status = "stopped" if kind == "stop" else "closed"
-        why = (sig or {}).get("text_why") or "尾盘 %.0f 分钟线未平，按现价平掉" % t_min
+        why = (sig or {}).get("text_why") or (
+            "尾盘 %02d:%02d 强制平仓（不留隔夜）" % (t_min // 60, t_min % 60))
         r = TX.close_trade(tr["id"], price, status=status, note=why)
         if not r:
             continue
@@ -2022,6 +2052,16 @@ def _t_trade_tick(TT, TX, stocks: dict, now, t_min: int) -> None:
         sig = TT.check_trigger(p, price)
         if not sig:
             continue
+        # ★★ 2026-11-29：触发后必须用**实时价**确认再开仓 —— `stocks` 快照可能停在
+        #   几小时前，在过期价上"触发"的信号不算数（2026-11-27 尾盘强平亏单同根因）。
+        #   实时价拿不到 ⇒ 本轮放弃，60s 后重来；换实时价后信号不再成立 ⇒ 假触发丢弃。
+        fresh = _t_live_price(code)
+        if fresh <= 0:
+            continue
+        sig = TT.check_trigger(p, fresh)
+        if not sig:
+            continue
+        price = fresh
         direction = sig["direction"]
         base = float((holds.get(code) or {}).get("shares") or 0)
         if direction not in TT.resolve_direction(base > 0, cash > 0):
