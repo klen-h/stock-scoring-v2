@@ -217,9 +217,9 @@ def _risks(x: Dict) -> List[str]:
     cp = _f(x.get("chip_price_pos"))
     if cp is not None and cp > RISK_CHIP_HIGH:
         out.append(f"筹码位置 {cp:.2f}（获利盘重）")
-    ph = str(x.get("phase") or "")
-    if ph in RISK_PHASE:
-        out.append(f"主力阶段={_PHASE_CN.get(ph, ph)}")
+    # ★ 2026-11-29（用户："删掉 ⚠ 主力阶段=下跌，本身就有下跌标签"）：
+    #   阶段已由 `phase_cn` 字段单独返回并渲染成标签，再进 `risks` 就是重复提醒
+    #   ⇒ 不再追加。`RISK_PHASE` 常量保留（口径文档 + 未来可能用于筛选），只是不产生文案。
     return out
 
 

@@ -465,26 +465,33 @@
                     <div v-if="!(g.targets || []).length" class="text-[11px] text-muted/60">
                       {{ g.empty_reason }}
                     </div>
-                    <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                    <!-- ★ 2026-11-29（用户："样式还是不够直观，高度太长，要清晰简约"）：
+                         固定两行 —— ① 名称+评分 ② 距高·资金·阶段（+风险接在末尾，超出省略悬停看）。
+                         数值不再各自成徽标，改成评分排行榜那种浅底单标签 + 中点分隔，
+                         单卡高度从 3~4 行压到 2 行。 -->
+                    <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-1">
                       <div v-for="x in g.targets" :key="x.code"
-                           class="rounded border border-border/50 bg-white/[0.03] p-1.5 min-w-0">
-                        <div class="flex items-center gap-2 flex-wrap text-xs">
+                           class="rounded border border-border/50 bg-white/[0.03] px-2 py-1 min-w-0">
+                        <div class="flex items-center gap-2 text-xs leading-tight">
                           <span class="truncate min-w-0"><StockName :code="x.code" :name="x.name" /></span>
-                          <span class="ml-auto px-1 py-0.5 rounded text-[10px] font-mono font-semibold"
+                          <span class="ml-auto shrink-0 px-1.5 py-0.5 rounded bg-white/5
+                                       text-[10px] font-mono font-semibold"
                                 :class="evtScoreCls(x.score)">
                             {{ x.score == null ? '—' : x.score.toFixed(1) }}</span>
                         </div>
-                        <div class="flex items-center gap-1 mt-1 flex-wrap text-[10px] font-mono">
-                          <span class="px-1 py-0.5 rounded bg-white/5 text-gray-300"
-                                title="距 60 日高点">距高 {{ evtNum(x.dist_high, 1, '%') }}</span>
-                          <span class="px-1 py-0.5 rounded bg-white/5"
+                        <div class="flex items-center gap-1 mt-0.5 text-[10px] font-mono text-muted
+                                    leading-tight min-w-0">
+                          <span class="shrink-0" title="距 60 日高点">{{ evtNum(x.dist_high, 1, '%') }}</span>
+                          <span class="opacity-30 shrink-0">·</span>
+                          <span class="shrink-0"
                                 :class="(x.flow5 || 0) < 0 ? 'text-emerald-400' : 'text-rose-400'"
-                                title="主力 5 日净流入"> {{ evtNum(x.flow5, 2) }}亿</span>
-                          <span class="px-1 py-0.5 rounded bg-white/5 text-muted">{{ x.phase_cn }}</span>
-                        </div>
-                        <div v-if="(x.risks || []).length"
-                             class="mt-1 text-[10px] text-amber-400/90 leading-snug">
-                          ⚠ {{ x.risks.join('；') }}
+                                title="主力 5 日净流入">{{ evtNum(x.flow5, 2) }}亿</span>
+                          <span class="opacity-30 shrink-0">·</span>
+                          <span class="shrink-0">{{ x.phase_cn || '—' }}</span>
+                          <!-- ★ 后端已不再把"主力阶段=下跌"塞进 risks（与上面阶段标签重复），
+                               这里再过滤一次防旧缓存；剩余风险接在行尾，省略号 + 悬停看全文 -->
+                          <span v-if="evtRisksOf(x).length" class="text-amber-400/90 truncate min-w-0"
+                                :title="evtRisksOf(x).join('；')">· {{ evtRisksOf(x).join('；') }}</span>
                         </div>
                       </div>
                     </div>
@@ -5400,6 +5407,11 @@ const evtLine = computed(() => {
 function evtNum(v, digits = 1, suffix = '') {
   if (v == null) return '—'
   return (v >= 0 && suffix === '%' ? '+' : '') + v.toFixed(digits) + suffix
+}
+// ★ 2026-11-29（用户："删掉 ⚠ 主力阶段=下跌，本身就有下跌标签"）：
+//   后端已不再生成该项；这里再过滤一次，防旧缓存 / 老后端返回的历史 payload。
+function evtRisksOf(x) {
+  return (x?.risks || []).filter(t => !String(t).startsWith('主力阶段'))
 }
 function evtScoreCls(s) {
   if (s == null) return 'text-muted'
