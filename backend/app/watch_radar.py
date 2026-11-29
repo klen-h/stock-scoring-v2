@@ -45,6 +45,8 @@
      不关只数，别限制最多5个"）从 5 放开到 20：扫描盘口是 **1 个请求拼 N 个 code**
      （`get_depth_batch`），60 秒一轮的请求数不随 N 增长；前端分时每只 1 请求/轮、
      间隔已随只数自适应。20 只是防呆上限（防手滑登记几百只），不是性能边界。
+  · ★ 同日（用户："自定义清单和持仓是可以共存的"）：清单语义改为**手动 ∪ 持仓**
+    （合并去重、手动优先、总数 ≤ MAX_CODES），替代 11-28 的"手动非空只盯手动"。
   · 单次扫描 = **1 个 HTTP 请求**（多 code 拼一个 `q=`），60 秒一次
   · 关键位每天只算一次并落库；盘中只读表 + 内存比对
 ================================================================================
@@ -151,18 +153,20 @@ def _portfolio_targets(limit: int = None) -> List[Dict]:
 
 
 def list_targets() -> List[Dict]:
-    """盯盘清单。**手动清单为空时默认回退到持仓**（最多 5 只）。
+    """盯盘清单 = **手动清单 ∪ 持仓**（两者共存，手动去重后持仓补位；总数 ≤ MAX_CODES）。
 
-    语义（用户："默认取我的持仓"）：
-      · 表里有手动项  → 只盯手动项（用户一旦自定义就以他为准）
-      · 表里一条没有  → 盯持仓前 5 只（不落库，实时反映持仓变化）
+    ★ 2026-11-29（用户："自定义清单和持仓是可以共存的"）：替代 11-28 的
+      "手动非空只盯手动" 语义 —— 手动项是"额外重点关注的"，不该把持仓挤出盯盘。
+      · 合并去重：同一只票手动清单优先（source=manual）
+      · 总数超 MAX_CODES 时**手动项排前**（显式意图优先），持仓按 created_at 补位
+      · 手动清单为空 ⇒ 纯持仓（原兜底行为不变）
     """
-    rows = _manual_targets()
-    if rows:
-        for r in rows:
-            r["source"] = "manual"
-        return rows
-    return _portfolio_targets()
+    manual = _manual_targets()
+    for r in manual:
+        r["source"] = "manual"
+    seen = {str(r.get("code")) for r in manual}
+    port = [p for p in _portfolio_targets() if str(p.get("code")) not in seen]
+    return (manual + port)[:MAX_CODES]
 
 
 def add_target(code: str, name: str = "") -> Dict:
@@ -187,7 +191,7 @@ def add_target(code: str, name: str = "") -> Dict:
     except Exception as e:
         return {"ok": False, "error": f"落库失败: {str(e)[:60]}"}
     return {"ok": True, "code": code, "n": len(cur) + 1,
-            "note": "已加入自定义清单（此后不再自动跟随持仓）"}
+            "note": "已加入盯盘清单（与持仓共存展示）"}
 
 
 def remove_target(code: str) -> bool:
@@ -460,7 +464,11 @@ def status(day: str = None) -> Dict:
     # ★ 2026-11-28：告诉前端当前清单是"自定义"还是"持仓默认"（用户："默认取持仓"）
     # ★ 2026-11-29：改从 list_targets 结果里数 —— 原来重复查一次表（多一次远程往返）
     _n_manual = sum(1 for t in targets if t.get("source") == "manual")
-    _mode = "manual" if _n_manual else ("portfolio" if out else "empty")
+    _n_port = sum(1 for t in targets if t.get("source") == "portfolio")
+    # ★ 2026-11-29（共存语义）：手动+持仓并存 ⇒ mixed；纯手动/纯持仓/空 各自单列
+    _mode = ("mixed" if (_n_manual and _n_port)
+             else "manual" if _n_manual
+             else "portfolio" if out else "empty")
     return {"ok": True, "date": d, "max_codes": MAX_CODES, "mode": _mode,
             "n_manual": _n_manual,
             "n": len(out), "targets": out, "signals": logs,

@@ -29,6 +29,7 @@ const routes = [
   { path: '/capital', name: 'Capital', component: () => import('../views/CapitalView.vue') },
   // ★ 2026-09-25：龙虎榜（数据层早已完备，此前无入口）
   { path: '/lhb', name: 'Lhb', component: () => import('../views/LhbView.vue') },
+  { path: '/limit-up', name: 'LimitUp', component: () => import('../views/LimitUpView.vue') },
   { path: '/report', name: 'DailyReport', component: () => import('../views/DailyReport.vue') },
   { path: '/contradictions', name: 'Contradictions', component: () => import('../views/ContradictionsView.vue') },
   // ★ 2026-11-22：推演登记 + 逐日对照（P1 前端，后端 API 已于 11-22 上线）

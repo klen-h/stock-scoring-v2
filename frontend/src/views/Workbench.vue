@@ -2523,11 +2523,15 @@
                   <template v-if="limitReview.as_of">· 数据 <b class="font-mono">{{ limitReview.as_of }}</b></template>
                   <span v-if="limitReview.stale" class="text-amber-400">· 上一交易日（今日快照未生成）</span>）</span>
               </div>
-              <!-- ★ 2026-09-27（用户："涨停梯队与清单的右上角加个详情按钮"）：
-                   外站（quant.zizizaizai.com 复盘页，新开标签）；与「主线板块 Top5」标题行
-                   同款布局（`flex items-center justify-between` + 右侧 `text-xs text-accent`）。 -->
+              <!-- ★ 2026-09-27（用户："涨停梯队与清单的右上角加个详情按钮"）。
+                   ★ 2026-11-29（用户："涨停梯队与清单详情是跳转到zzshare官网，
+                   现在我们页面也需要一个单独的页面"）：详情改为**站内复盘页** /limit-up
+                   （梯队分层/全量清单/炸板/晋级 + 与盯盘/详情/雪球/题材环环相扣）；
+                   zzshare 外站保留为次选入口（对照官方口径用）。 -->
+              <router-link to="/limit-up"
+                 class="text-xs text-accent hover:underline shrink-0 ml-2">详情</router-link>
               <a href="https://quant.zizizaizai.com/review/uplimit" target="_blank" rel="noopener"
-                 class="text-xs text-accent hover:underline shrink-0 ml-2">详情</a>
+                 class="text-[10px] text-muted hover:text-accent hover:underline shrink-0">zzshare↗</a>
             </div>
             <!-- ★★ 2026-09-29（P1）：盘中实时涨停/炸板（rt_k 全市场精确口径）。
                  与下面「连板梯队 / 炸板率」是**两个时点、两个覆盖**，刻意并列、各自标注：

@@ -136,6 +136,8 @@ const navGroups = [
     { path: '/rotation', label: '题材轮动' },
     { path: '/capital', label: '资金流向' },
     { path: '/lhb', label: '龙虎榜' },
+    // ★ 2026-11-29：涨停复盘（梯队/清单/炸板/晋级独立页，替代 zzshare 外站跳转）
+    { path: '/limit-up', label: '涨停复盘' },
     { path: '/monitor', label: '快讯监控' },
     { path: '/calendar', label: '财经日历' },
   ]},

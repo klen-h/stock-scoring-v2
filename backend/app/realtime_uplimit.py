@@ -276,6 +276,14 @@ def snapshot(force: bool = False) -> Dict:
         #   （3 批 rt_k × 2 处 × 120s 循环 ⇒ 翻倍 token，撞 20 次/分上限）。
         cls = classify(rows)
         val.update(compute(rows, cls))
+        # ★★ 2026-11-29（涨停复盘页 LimitUpView）：逐票清单 —— 曾触板（封住+炸板）的
+        #   **全市场精确口径全量清单**（zzshare 明细表只覆盖部分、且盘后才有；
+        #   这里是此刻动态态，收盘定稿后即权威）。~50-100 行 × 10 字段，payload 增量可忽略；
+        #   与 compute/promotion 同一次分类 ⇒ 零新增外部请求。pct = 现价涨跌幅。
+        _recs = [dict(r, pct=round((r["close"] / r["pre_close"] - 1) * 100, 2))
+                 for r in cls["recs"] if r["sealed"] or r["broken"]]
+        _recs.sort(key=lambda r: (not r["sealed"], -r["pct"]))
+        val["recs"] = _recs
         # 晋级率块（失败静默：无昨日名单/快照缺失 ⇒ available=False，不影响主统计）
         val["promotion"] = _safe_promotion(cls, data_date)
         if not val["is_intraday"]:

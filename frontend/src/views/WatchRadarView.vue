@@ -6,10 +6,16 @@
         <div>
           <div class="flex items-center gap-2 flex-wrap">
             <h1 class="text-lg font-bold text-gray-100">个股盯盘</h1>
-            <!-- ★ 2026-11-28：默认跟随持仓（清单为空时自动取持仓前 5 只） -->
+            <!-- ★ 2026-11-28：默认跟随持仓（清单为空时自动取持仓前 5 只）
+                 ★ 2026-11-29（用户："自定义清单和持仓是可以共存的"）：新增 mixed 徽标 -->
             <span v-if="status.mode === 'portfolio'"
               class="px-1.5 py-0.5 rounded text-[10px] bg-sky-500/15 text-sky-300 border border-sky-500/30">
               默认跟随持仓
+            </span>
+            <span v-else-if="status.mode === 'mixed'"
+              class="px-1.5 py-0.5 rounded text-[10px] bg-sky-500/15 text-sky-300 border border-sky-500/30"
+              title="自定义清单与持仓共存：两边的标的都在盯盘">
+              清单 {{ status.n_manual }} + 持仓
             </span>
             <span v-else-if="status.mode === 'manual'"
               class="px-1.5 py-0.5 rounded text-[10px] bg-white/5 text-muted border border-border">
@@ -21,8 +27,8 @@
             阻力=昨收 · 支撑=min(昨收, 近5日最低) · 盘中 60 秒一刷 ·
             突破/跌破/大额压单推企微
           </p>
-          <p v-if="status.mode === 'portfolio'" class="text-[10px] text-muted mt-0.5">
-            清单为空时自动盯你的持仓（最多 5 只）；添加任意一只后转为自定义清单。
+          <p v-if="status.mode === 'portfolio' || status.mode === 'mixed'" class="text-[10px] text-muted mt-0.5">
+            清单与持仓共存：手动标的 + 持仓合并盯盘（最多 {{ status.max_codes || 20 }} 只）。
           </p>
         </div>
         <div class="flex items-center gap-2 flex-wrap">
@@ -60,7 +66,7 @@
       class="bg-card border border-border rounded-lg p-8 text-center text-xs text-muted">
       没有持仓，也没有自定义清单<br />
       <span class="text-[10px] mt-1 inline-block">
-        输入 6 位代码后回车添加（最多 {{ status.max_codes || 20 }} 只）；有持仓时会自动跟随持仓
+        搜索代码 / 名称添加（最多 {{ status.max_codes || 20 }} 只）；清单与持仓自动合并展示
       </span>
     </div>
 
@@ -142,6 +148,29 @@
             class="px-1.5 py-0.5 rounded text-[10px] bg-fuchsia-500/15 text-fuchsia-300 border border-fuchsia-500/30">
             可做T
           </span>
+          <!-- ★★ 2026-11-29（用户："对用户持仓做t有帮助的功能也加到个股盯盘页"）：
+               今日 T 仓位 chip —— 有未平 T 时显眼标注（正T/反T · 浮盈%），hover 看开仓明细 +
+               今日已平笔数/净利。浮盈随扫描现价实时重算（正T=(现价−开仓)×股数，反T 反向）。 -->
+          <div v-if="(tOpenByCode[t.code] || []).length" class="relative group">
+            <span class="inline-block cursor-help px-1.5 py-0.5 rounded text-[10px] font-semibold border"
+              :class="tFloatCls(t.code)"
+              :title="tOpenTitle(t.code)">
+              🔄 {{ tDirLabel(t.code) }}未平 {{ fmtSigned(tFloatPct(t.code)) }}%
+            </span>
+            <div class="hidden group-hover:block absolute left-0 top-full mt-1 z-30 w-80 bg-card border border-border rounded-lg shadow-xl p-2 space-y-0.5">
+              <div class="text-[10px] text-muted mb-1">今日做T 执行（模拟盘口径，盈亏含费用）</div>
+              <div v-for="(t, i) in tOpenByCode[t.code]" :key="i" class="flex items-center justify-between text-[11px] text-gray-300">
+                <span>{{ t.direction === 'long_t' ? '正T' : '反T' }} {{ t.shares }}股</span>
+                <span class="font-mono">开 {{ Number(t.open_price)?.toFixed?.(2) ?? t.open_price }}
+                  → 浮盈 <b :class="(tFloatPct(t.code) ?? 0) >= 0 ? 'text-rise' : 'text-fall'">{{ fmtSigned(tFloatOne(t, snapOf(t.code)?.price)) }}%</b></span>
+              </div>
+              <div v-if="(tClosedByCode[t.code] || []).length" class="flex items-center justify-between text-[11px] text-muted pt-0.5 border-t border-border/30">
+                <span>今日已平 {{ tClosedByCode[t.code].length }} 笔</span>
+                <span class="font-mono" :class="(tClosedPnl(t.code) || 0) >= 0 ? 'text-rise' : 'text-fall'">{{ fmtSigned(tClosedPnl(t.code)) }}元</span>
+              </div>
+              <div class="text-[9px] text-muted mt-0.5">开平仓由 t_trade_loop 自动执行（尾盘 14:50 强平不留隔夜）</div>
+            </div>
+          </div>
           <template v-if="snapOf(t.code)">
             <span class="text-sm font-mono text-gray-100">{{ fmtP(snapOf(t.code).price) }}</span>
             <span class="text-xs font-mono" :class="pctCls(chgOf(t.code))">{{ fmtPct(chgOf(t.code)) }}</span>
@@ -306,6 +335,14 @@
             <div class="text-[10px] text-muted mt-1">占额累计 >5% 过峰值区、>20% 极端流入陷阱区（ScoreRank 同口径）；集中度越小越控盘</div>
           </div>
         </div>
+        <!-- ★★ 2026-11-29：底仓 + 浮盈（做T 的底仓参照；数据 = /t-trade/summary 的 holdings，
+             真实持仓优先于模拟底仓，模拟仓显式标注） -->
+        <span v-if="holdingsOf(t.code)" class="inline-block px-1.5 py-0.5 rounded border border-border bg-white/5 text-muted">
+          💰 持仓 <b class="font-mono text-gray-200">{{ fmtVol(Math.abs(Number(holdingsOf(t.code).shares) || 0)) }}股</b>
+          · 成本 <b class="font-mono text-gray-200">{{ fmtP(holdingsOf(t.code).cost) }}</b>
+          · 浮盈 <b class="font-mono font-semibold" :class="holdPctCls(t.code)">{{ fmtSigned(holdPct(t.code)) }}%</b>
+          <span v-if="holdingsOf(t.code).sim" class="text-amber-400/80">模拟</span>
+        </span>
         <!-- 距关键位空间（现价 → 阻力/支撑，盯盘口径） -->
         <span v-if="snapOf(t.code)" class="inline-block px-1.5 py-0.5 rounded border border-border bg-white/5 text-muted">
           📐 距阻力 <b class="font-mono text-rise">{{ fmtSigned(distPct(t.resistance, snapOf(t.code).price)) }}%</b>
@@ -315,11 +352,11 @@
 
       <!-- ★ 2026-11-29：分时图（含 MACD 副图）+ 五档盘口移到图右侧（交易终端式竖排：
            卖5..卖1 / 买1..买5 一条竖列，卖1买1 相邻；lg 以下盘口掉到图下方堆叠） -->
-      <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_192px] gap-x-3 gap-y-2 items-start border-t border-border/30">
+      <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_192px] gap-x-3 gap-y-2 items-start border-t border-border/30 mt-2">
         <div class="min-w-0">
           <MinuteChart :code="t.code"
             :resistance="toNum(t.resistance)" :support="toNum(t.support)"
-            :t-plan="tPlanOf(t.code)" :interval-ms="chartIntervalMs" @qt="onQt" />
+            :t-plan="tPlanOf(t.code)" :interval-ms="chartIntervalMs" :regime="tbRegimeLabel" @qt="onQt" />
         </div>
         <div v-if="snapOf(t.code) && (snapOf(t.code).asks || []).length" class="min-w-0 space-y-0.5">
           <div class="text-[10px] text-muted">卖盘 · 压单阈值 {{ fmtVol(snapOf(t.code).wall_thr) }} 手</div>
@@ -405,6 +442,7 @@ import {
   getMacroSnapshot, getMarketTemperature, getMarketRegime,
   } from '../api/modules/market'
 import { searchStock } from '../api/modules/stock'
+import { getTTradeSummary } from '../api/modules/system'
 
 const KIND_CN = {
   breakout: '▲ 突破', breakdown: '▼ 跌破',
@@ -625,6 +663,96 @@ async function loadTopBar() {
     tbRegimeLabel.value = ({ offensive: '进攻', neutral: '震荡', neutral_bearish: '震荡偏空（阴跌）', defensive: '防御' })[r.regime] || (r.regime || '—')
   })
 }
+
+// ★★ 2026-11-29：做T 执行状态 + 底仓（/t-trade/summary 一请求拿齐 open/closed/holdings）——
+//   每卡：🔄 T 仓位 chip（未平浮盈随扫描现价实时重算）+ 💰 持仓 chip（股数/成本/浮盈）。
+//   浮盈口径：正T=(现价−开仓)×股数、反T=(开仓−现价)×股数；已平笔的 pnl 为后端净利（含费用）。
+//   刷新节奏：页面加载 + 每轮扫描（盘中 60s，与 t_trade_loop 的开平仓节奏对齐）。
+const tSummary = ref(null)
+async function loadTSummary() {
+  try {
+    const { data } = await getTTradeSummary()
+    tSummary.value = data || null
+  } catch (e) {
+    console.warn('[watch-radar] t-trade summary failed:', e?.message || e)
+  }
+}
+const tOpenByCode = computed(() => {
+  const m = {}
+  for (const t of (tSummary.value?.open || [])) {
+    const c = String(t.code || '').slice(-6)
+    ;(m[c] = m[c] || []).push(t)
+  }
+  return m
+})
+const tClosedByCode = computed(() => {
+  const m = {}
+  for (const t of (tSummary.value?.closed || [])) {
+    const c = String(t.code || '').slice(-6)
+    ;(m[c] = m[c] || []).push(t)
+  }
+  return m
+})
+function holdingsOf(code) {
+  return (tSummary.value?.holdings || {})[String(code).slice(-6)] || null
+}
+function tFloatOne(t, price) {
+  const op = Number(t?.open_price), sh = Number(t?.shares) || 0, p = Number(price)
+  if (!Number.isFinite(op) || !Number.isFinite(p) || p <= 0 || sh <= 0) return null
+  const pnl = t?.direction === 'short_t' ? (op - p) * sh : (p - op) * sh
+  return pnl / (op * sh) * 100
+}
+function tFloatPct(code) {
+  const ts = tOpenByCode.value[String(code).slice(-6)] || []
+  const price = snapOf(code)?.price
+  let pnl = 0, base = 0
+  for (const t of ts) {
+    const op = Number(t.open_price), sh = Number(t.shares) || 0, p = Number(price)
+    if (!Number.isFinite(op) || sh <= 0 || !Number.isFinite(p) || p <= 0) continue
+    pnl += t.direction === 'short_t' ? (op - p) * sh : (p - op) * sh
+    base += op * sh
+  }
+  return base > 0 ? pnl / base * 100 : null
+}
+function tFloatCls(code) {
+  const v = tFloatPct(code)
+  if (v == null) return 'bg-white/5 text-muted border-border'
+  return v >= 0 ? 'bg-rise/15 text-rise border-rise/40' : 'bg-fall/15 text-fall border-fall/40'
+}
+function tDirLabel(code) {
+  const ts = tOpenByCode.value[String(code).slice(-6)] || []
+  if (!ts.length) return ''
+  const dirs = new Set(ts.map(t => t.direction))
+  if (dirs.size > 1) return `T×${ts.length}`
+  return ts[0].direction === 'long_t' ? '正T' : '反T'
+}
+function tClosedPnl(code) {
+  const cs = tClosedByCode.value[String(code).slice(-6)] || []
+  return cs.length ? cs.reduce((a, t) => a + (Number(t.pnl) || 0), 0) : null
+}
+function tOpenTitle(code) {
+  const ts = tOpenByCode.value[String(code).slice(-6)] || []
+  const price = snapOf(code)?.price
+  const lines = ts.map(t => {
+    const fl = tFloatOne(t, price)
+    return `${t.direction === 'long_t' ? '正T' : '反T'} ${t.shares}股 @ ${Number(t.open_price)?.toFixed?.(2) ?? t.open_price} → 浮盈 ${fl != null ? fl.toFixed(2) + '%' : '—'}`
+  })
+  const cs = tClosedByCode.value[String(code).slice(-6)] || []
+  if (cs.length) lines.push(`今日已平 ${cs.length} 笔 · 净利 ${fmtSigned(tClosedPnl(code))} 元`)
+  return lines.join('\n') || '无'
+}
+function holdPct(code) {
+  const h = holdingsOf(code)
+  const price = Number(snapOf(code)?.price)
+  const cost = Number(h?.cost)
+  if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(cost) || cost <= 0) return null
+  return (price / cost - 1) * 100
+}
+function holdPctCls(code) {
+  const v = holdPct(code)
+  if (v == null) return 'text-gray-200'
+  return v >= 0 ? 'text-rise' : 'text-fall'
+}
 // 主力行为字段统一入口：extras 正常但该股无日批数据时返回 {}（chip 显示 —，不静默消失）
 function mfOf(code) { return extraOf(code)?.mainforce || {} }
 
@@ -736,16 +864,17 @@ function hitKinds(code) {
   return [...new Set(sigOf(code).map(s => s.kind))]
 }
 
-async function reload() {
-  loading.value = true
+async function reload(quiet = false) {
+  // quiet（定时器用）：不触发 loading 态 —— 否则每 60s 按钮闪一次"加载中…"
+  if (!quiet) loading.value = true
   err.value = ''
   try {
     const { data: d } = await getWatchRadar()
     status.value = (d && d.ok) ? d : {}
   } catch (e) {
-    err.value = e?.response?.data?.detail || e.message || '加载失败'
+    if (!quiet) err.value = e?.response?.data?.detail || e.message || '加载失败'
   } finally {
-    loading.value = false
+    if (!quiet) loading.value = false
   }
 }
 
@@ -848,9 +977,16 @@ onMounted(async () => {
   loadExtras()   // 情报行（消息面/主力行为/做T预案）：并行拉
   loadBrief()    // 盘面速览 aside（工作台同款三接口）：并行拉
   loadTopBar()   // 顶栏组件（宏观面板/情绪温度/市况）：并行拉
+  loadTSummary() // 做T 执行状态 + 底仓（T 仓位 chip / 持仓行）：并行拉
   if ((status.value.targets || []).length) await scan(true)
   // 页面开着时盘中每 60 秒自动扫一次（与后端 watch_radar_loop 同频）
-  timer = setInterval(() => { if (inTrading()) scan(true) }, 60000)
+  // ★ 2026-11-29：盘中 = 扫描+推送判定；非盘中 = 仅静默刷新清单 ——
+  //   在页面之外（/docs、另一个标签）添加/移除的标的，最多 60s 自动出现/消失，
+  //   不再需要 F5（2026-11-29 用户两次"添加了但不显示"的同款根因）。
+  timer = setInterval(() => {
+    if (inTrading()) scan(true)
+    else reload(true)
+  }, 60000)
 })
 onBeforeUnmount(() => { if (timer) clearInterval(timer); clearTimeout(searchTimer) })
 </script>

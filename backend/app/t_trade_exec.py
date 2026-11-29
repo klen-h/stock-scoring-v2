@@ -1287,6 +1287,10 @@ def daily_summary(day: str = None) -> Dict:
             "win_rate_pct": round(win / len(closed) * 100, 1) if closed else None,
             "pnl": pnl,
         },
+        # ★ 2026-11-29（用户："对用户持仓做t有帮助的功能也加到个股盯盘页"）：
+        #   底仓（真实持仓 + 模拟底仓，真实优先）—— 个股盯盘页的持仓/浮盈行与做T 卡要用。
+        #   同一份 holdings() 供 calc_shares 用 ⇒ 口径唯一，零新增外部请求。
+        "holdings": holdings(),
     }
 
 

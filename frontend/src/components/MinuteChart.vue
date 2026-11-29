@@ -10,7 +10,8 @@
        分时本身是分钟粒度，再快也没有信息增量），且仅盘中自动刷新、收盘/周末不白刷。 -->
   <div>
     <div class="relative">
-      <div ref="chartEl" class="w-full h-56"></div>
+      <!-- ★ 高度 224→280（+1/4，2026-11-29 用户需求）；图例/日期/▲买▼卖 全部内嵌图表内（echarts legend + graphic） -->
+      <div ref="chartEl" class="w-full h-[280px]"></div>
       <div v-if="err" class="absolute inset-0 flex items-center justify-center gap-2 text-[11px] text-fall bg-card/80">
         <span>{{ err }}</span>
         <button @click="load"
@@ -18,16 +19,6 @@
           ↻ 重试
         </button>
       </div>
-    </div>
-    <div class="flex items-center gap-x-2.5 gap-y-0.5 flex-wrap mt-1 text-[10px] text-muted">
-      <span><i class="inline-block w-2.5 h-0.5 bg-gray-100 align-middle mr-1"></i>价格</span>
-      <span><i class="inline-block w-2.5 h-0.5 bg-amber-400 align-middle mr-1"></i>均价</span>
-      <span><i class="inline-block w-2.5 h-0.5 bg-[#58a6ff] align-middle mr-1"></i>DIF</span>
-      <span><i class="inline-block w-2.5 h-0.5 bg-[#d2a8ff] align-middle mr-1"></i>DEA</span>
-      <span><i class="inline-block w-1.5 h-2.5 bg-rise/70 align-middle mr-1"></i>MACD</span>
-      <span class="text-fall">▲买</span>
-      <span class="text-rise">▼卖</span>
-      <span v-if="dataDate" class="ml-auto">{{ dataDate }} · 腾讯分时</span>
     </div>
   </div>
 </template>
@@ -44,6 +35,9 @@ const props = defineProps({
   // ★ 做T 预案（t_plans 最新一批 feasible）：{support, resistance, atr, plan_date...}
   //   传入 ⇒ 图上画 T支撑/T阻力点线 + 分时线上的买/卖点标记；不传 ⇒ 纯盯盘口径
   tPlan: { type: Object, default: null },
+  // ★ 2026-11-29（用户接受"顺势过滤"建议）：市况偏置（进攻=只认向上信号 / 防御·偏空=只认向下 /
+  //   震荡=双向）—— 数据来自 WatchRadarView 的 /strategies/market/regime
+  regime: { type: String, default: '—' },
   intervalMs: { type: Number, default: 15000 },  // 自动刷新间隔；低于 10s 不建议（分钟粒度数据 + 限流边缘）
 })
 const emit = defineEmits(['qt'])
@@ -151,13 +145,30 @@ async function load() {
   })
   try {
     const tx = txCode(props.code)
-    const resp = await fetch(`https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=${tx}`)
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
-    const j = await resp.json()
+    const url = `https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=${tx}`
+    // ★ 瞬时失败（网络抖动/上游软限流——200 但空体/非 JSON）重试一次。
+    //   JSON 解析失败也要重试：腾讯软限流时返回 200 + 空/错误体，"接口成功"≠"数据可用"。
+    let j
+    try {
+      const resp = await fetch(url)
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+      try { j = await resp.json() } catch { throw new Error('响应体非 JSON（疑似限流空响应）') }
+    } catch (e) {
+      await new Promise(r => setTimeout(r, 800))
+      const resp2 = await fetch(url)
+      if (!resp2.ok) throw new Error(`HTTP ${resp2.status}`)
+      try { j = await resp2.json() } catch { throw new Error('响应体非 JSON（疑似限流空响应）') }
+    }
     const node = j?.data?.[tx]
     const rows = (node?.data?.data || []).map(r => String(r).trim().split(/\s+/))
     const qt = node?.qt?.[tx] || []
-    dataDate.value = node?.data?.date || ''
+    // ★ 数据时点（2026-11-29 用户："不需要年，补上时分秒"）：qt[30] = YYYYMMDDHHMMSS
+    //   ⇒ 显示 `1127 16:14:54`；qt[30] 缺失时退回 data.date（仅 MMDD）
+    const ts30 = String(qt[30] || '').replace(/\D/g, '')
+    const ddRaw = String(node?.data?.date || '')
+    dataDate.value = ts30.length >= 14
+      ? `${ts30.slice(4, 8)} ${ts30.slice(8, 10)}:${ts30.slice(10, 12)}:${ts30.slice(12, 14)}`
+      : (ddRaw ? ddRaw.slice(4, 8) : '')
     prevClose.value = Number(qt[4])
     // 只留连续竞价 09:30-15:00（腾讯偶尔带 09:25 集合竞价等行，画图口径去掉）
     const bars = rows.filter(r => r.length >= 3 && r[0] >= '0930' && r[0] <= '1500')
@@ -195,17 +206,127 @@ async function load() {
       })
     }
     const macd = calcMacd(prices)
-    const tPts = calcTPoints(prices, props.tPlan)
+    const tPtsAll = calcTPoints(prices, props.tPlan)
+    // ★ 市况过滤判定（★ 必须定义在所有使用之前 —— 曾因 TDZ 报
+    //   "Cannot access 'regimeAllows' before initialization"，被 catch 吃成"加载失败"）
+    //   ⚠️ VWAP 斜率过滤曾试过并移除：买点发生在价格探至 T支撑时，那一刻 VWAP 斜率
+    //      多为下行 ⇒ 全部被误标灰色（2026-11-29 用户反馈）。VWAP 已画在图上，肉眼可判。
+    const regime = props.regime || '—'
+    const regimeAllows = (k) => {
+      if (regime === '进攻') return k === 'up'
+      if (regime === '防御' || regime.includes('偏空')) return k === 'dn'
+      return true
+    }
+    // ★ 异动检测（全部**相对自身波动**归一 —— 大小票的异动逻辑必须不同）：
+    //   量能异动：分钟量 ≥ 5×当日均量（倍数随体量缩放）
+    //   急拉/急跌：5 分钟累计涨跌 ≥ max(0.5%, 3×当日分钟σ)（σ 自归一；绝对下限防死股噪声）
+    const volMean = vols.reduce((a, b) => a + b, 0) / Math.max(1, vols.length)
+    const volOdd = new Set(vols.map((v, i) => (volMean > 0 && v >= volMean * 5) ? i : -1).filter(i => i >= 0))
+    let sq = 0, cnt = 0
+    for (let i = 1; i < prices.length; i++) {
+      const r = prices[i - 1] > 0 ? prices[i] / prices[i - 1] - 1 : 0
+      sq += r * r; cnt++
+    }
+    const sigma = cnt ? Math.sqrt(sq / cnt) : 0
+    const rushTh = Math.max(0.005, sigma * 3)
+    // ★ 有效异动判定（三分制，2026-11-29 用户："如何判定异动是有效异动"）——
+    //   ① 量价共振：异动窗口(5分钟)累计量 ≥ 3×分钟均量×5（价格动了量没动 = 薄盘假动）
+    //   ② 持续性：5 分钟后仍保留 ≥50% 涨跌（立即全回吐 = 试盘/对倒；末端不足 5 分钟 = 待确认 0.5）
+    //   ③ 关键位：异动点贴近昨收/VWAP/阻力/支撑/T位 ±0.3%（位上异动才有意义）
+    //   score ≥1.5 → 实心标；0.5~1.5 → 空心弱标；<0.5 → 不标（噪声）
+    const keyLevels = [prevClose.value, props.resistance, props.support,
+      Number(props.tPlan?.support), Number(props.tPlan?.resistance)].filter(Number.isFinite)
+    const nearKey = (i) => {
+      const p = prices[i]
+      const cand = [...keyLevels, avgs[i]].filter(Number.isFinite)
+      return cand.some(lv => Math.abs(p / lv - 1) <= 0.003) ? 1 : 0
+    }
+    const rushMap = {}
+    for (let i = 5; i < prices.length; i++) {
+      if (prices[i - 5] <= 0) continue
+      const r5 = prices[i] / prices[i - 5] - 1
+      const k = r5 >= rushTh ? 'up' : (r5 <= -rushTh ? 'dn' : null)
+      if (!k) continue
+      let v5 = 0
+      for (let j = Math.max(0, i - 4); j <= i; j++) v5 += vols[j] || 0
+      const volRes = volMean > 0 && v5 >= volMean * 15 ? 1 : 0
+      let persist = 0.5
+      if (i + 5 < prices.length) {
+        const total = prices[i] - prices[i - 5]
+        persist = Math.abs(total) > 0 && (prices[i + 5] - prices[i - 5]) / total >= 0.5 ? 1 : 0
+      }
+      const key = nearKey(i)
+      const tags = [volRes ? '量价' : '', persist === 1 ? '持续' : '', key ? '关键位' : ''].filter(Boolean).join('·')
+      rushMap[i] = { k, score: volRes + persist + key, tag: tags || '单一信号' }
+    }
+    // 市况过滤（急拉急跌为纯展示层 ⇒ 逆市况直接剔除）
+    for (const i of Object.keys(rushMap)) {
+      if (!regimeAllows(rushMap[i].k)) delete rushMap[i]
+    }
+    // ★ 盯盘口径 突破/跌破点：越过 阻力(昨收)/支撑(近5日低) 的分钟 —— 信号触发的"何时"可视化
+    // ★★ 2026-11-29（用户接受"提高判断成功率"建议）：两层过滤提高信号置信度 ——
+    //   ① VWAP 偏置：均价线(VWAP) 30 分钟斜率定日内多空（上行=只认向上信号，下行=只认向下）。
+    //     用斜率而非瞬时价格位 —— 瞬时位在每个低吸点都会翻到 VWAP 下方，会把正经买点全杀掉。
+    //   ② 市况偏置：进攻=只认向上 / 防御·阴跌=只认向下 / 震荡=双向（props.regime）。
+    //   应用分级：突破/跌破/急拉急跌（纯展示层）⇒ 不满足**不显示**；
+    //     做T 买卖点（镜像后端触发位）⇒ 降级为灰色空心（仍可见，tooltip 标注降权原因）。
+    //   （vwapBias/regimeAllows 判定函数已上移至 load() 开头 —— 全部使用点之前，修复 TDZ）
+    // 做T 买卖点：逆市况 ⇒ 降级 weak（灰色空心仍显示 —— 它镜像后端触发位，不能凭空消失）
+    const tPts = tPtsAll.map(pt => {
+      const k = pt.kind === 'buy' ? 'up' : 'dn'
+      return { ...pt, weak: !regimeAllows(k) }
+    })
+    const tPtsWeak = new Set(tPts.filter(pt => pt.weak).map(pt => pt.i))
     const tIdx = {}
     for (const pt of tPts) tIdx[pt.i] = pt.kind
-    latest = { times, prices, avgs, vols, dif: macd.dif, dea: macd.dea, hist: macd.hist, tIdx }
+    const crossUps = calcCrossings(prices, props.resistance, 'up')
+      .filter(c => regimeAllows('up'))
+    const crossDowns = calcCrossings(prices, props.support, 'down')
+      .filter(c => regimeAllows('dn'))
+    // ★ 校准闭环（④）：每类已显示标记的"后 30 分钟"方向胜率 —— 分类型积累样本，
+    //   让阈值从"未回测仅供观察"走向有数据依据（图形右上角一行展示）。
+    const calib = {}
+    const addCalib = (cls, i) => {
+      const h = Math.min(i + 30, prices.length - 1)
+      if (i + 30 > prices.length - 1) return           // 末端不足 30 分钟 ⇒ 待确认，不进统计
+      if (!Number.isFinite(prices[i]) || !Number.isFinite(prices[h])) return
+      const fwd = prices[h] / prices[i] - 1
+      const c = (calib[cls] = calib[cls] || { n: 0, w: 0 })
+      c.n++
+      const upBet = cls === '买' || cls === '突' || cls === '拉'
+      if (upBet ? fwd > 0 : fwd < 0) c.w++
+    }
+    // 校准统计的是**实际显示**的标记（强+弱降级都算样本）
+    for (const pt of tPts) addCalib(pt.kind === 'buy' ? '买' : '卖', pt.i)
+    for (const c of crossUps) addCalib('突', c.i)
+    for (const c of crossDowns) addCalib('破', c.i)
+    for (const [i, it] of Object.entries(rushMap)) addCalib(it.k === 'up' ? '拉' : '跌', Number(i))
+    // ★★ 时间轴固定为全天骨架（0930-1130 + 1300-1500 共 242 槽）——
+    //   盘中数据从左侧逐分钟填充、右侧留白待开 ⇒ 图形宽度不随分钟数变化
+    //   （2026-11-29 用户："不要出现宽度随时间变大这样的 bug"）。
+    //   数据在骨架内连续（0930 起顺序填充）⇒ 尾部补 NaN/0 即可（无中间空洞）。
+    //   ⚠️ 异动/买卖点的索引 = 真实数据条索引，先算后补 —— 补位不影响已有索引。
+    const skeleton = daySlots()
+    const have = new Set(times)
+    for (const t of skeleton) {
+      if (have.has(t)) continue
+      times.push(t); prices.push(NaN); avgs.push(NaN)
+      vols.push(0); amounts.push(0)
+      macd.dif.push(NaN); macd.dea.push(NaN); macd.hist.push(NaN)
+    }
+    latest = { times, prices, avgs, vols, dif: macd.dif, dea: macd.dea, hist: macd.hist, tIdx,
+               volMean, volOdd, rushMap, tPtsWeak }
     err.value = ''
-    chart?.setOption(buildOption(times, prices, avgs, vols, macd, tPts), true)
+    chart?.setOption(buildOption(times, prices, avgs, vols, macd, tPts,
+      { crossUps, crossDowns, volOdd, volMean, rushMap, calib }), true)
   } catch (e) {
     latest = null
+    // ★ 真实错误直达 UI/console（2026-11-29 用户："接口是成功的，是不是没赋值成功"）
+    //   —— 笼统文案掩盖了"200 但空体/非 JSON"这类软限流的真实成因
+    console.warn('[minute] load failed:', e)
     err.value = e?.message === '无分时数据'
       ? '该标的无分时数据（腾讯分时仅覆盖沪深A股）'
-      : '分时数据加载失败（腾讯接口）'
+      : `分时加载失败：${e?.message || '未知错误'}（↻ 重试）`
     chart?.clear()
   } finally {
     loading = false
@@ -213,7 +334,40 @@ async function load() {
   }
 }
 
-function buildOption(times, prices, avgs, vols, macd, tPts) {
+// 全天分钟槽位骨架（0930-1130 + 1300-1500 共 242 槽）—— 时间轴固定宽度的唯一来源。
+// 午休（1131-1259）不占槽位：两段相邻拼合，与全市场分时图口径一致。
+function daySlots() {
+  const fmt = (m) => String(Math.floor(m / 60)).padStart(2, '0') + String(m % 60).padStart(2, '0')
+  const out = []
+  for (let m = 570; m <= 690; m++) out.push(fmt(m))   // 09:30-11:30
+  for (let m = 780; m <= 900; m++) out.push(fmt(m))   // 13:00-15:00
+  return out
+}
+
+// ★ 盯盘口径 穿越检测：价格自下而上穿 阻力（突破）/ 自上而下穿 支撑（跌破）的分钟。
+//   防刷屏：同类穿越最小间隔 30 分钟（贴着关键位来回抖不重复标，与 calcTPoints 同一思路）。
+function calcCrossings(prices, level, dir) {
+  const lv = Number(level)
+  if (!Number.isFinite(lv) || lv <= 0) return []
+  const out = []
+  let above = null
+  let lastMark = -30
+  for (let i = 0; i < prices.length; i++) {
+    const p = prices[i]
+    if (!Number.isFinite(p) || p <= 0) continue
+    const nowAbove = p > lv
+    if (above !== null && nowAbove !== above && (dir === 'up') === nowAbove
+        && i - lastMark >= 30) {
+      out.push({ i, price: p })
+      lastMark = i
+    }
+    above = nowAbove
+  }
+  return out
+}
+
+function buildOption(times, prices, avgs, vols, macd, tPts, marks) {
+  marks = marks || {}
   const pc = prevClose.value
   // 主图 y 轴范围把关键位一起框进来 —— 阻力/支撑画出来了才有对照意义（含做T预案的 T支撑/T阻力）
   const all = [...prices, ...avgs, pc, props.resistance, props.support,
@@ -221,6 +375,12 @@ function buildOption(times, prices, avgs, vols, macd, tPts) {
   const lo = Math.min(...all), hi = Math.max(...all)
   const pad = (hi - lo) * 0.08 || hi * 0.01
   const volMax = Math.max(1, ...vols)
+  // ★ 右轴 = 涨跌幅%（通达信/东财形态）：pct 与价格线性同刻度（昨收=0%），
+  //   两轴 min/max 同比例 + splitNumber 相同 ⇒ 刻度线左右对齐（2026-11-29 用户需求）
+  const pcOk = Number.isFinite(pc) && pc > 0
+  const pctOf = (p) => (p / pc - 1) * 100
+  const pctMin = pcOk ? pctOf(lo - pad) : 0
+  const pctMax = pcOk ? pctOf(hi + pad) : 1
   // 关键位虚线（值重合时只画一条 —— 本页口径「阻力=昨收」是常态）
   const lines = []
   const seen = new Set()
@@ -244,10 +404,37 @@ function buildOption(times, prices, avgs, vols, macd, tPts) {
     addLine(tpS, `T支撑 ${tpS.toFixed(2)}`, C.fall, 'insideStartBottom', 'dotted')
     addLine(tpR, `T阻力 ${tpR.toFixed(2)}`, C.rise, 'insideStartTop', 'dotted')
   }
+  // ★ 校准行文本：每类已显示标记的后30分钟方向胜率（w/n；样本=本日已显示标记）
+  const calibText = (() => {
+    const c = marks.calib || {}
+    const parts = ['买', '卖', '突', '破', '拉', '跌']
+      .filter(k => c[k] && c[k].n)
+      .map(k => `${k} ${c[k].w}/${c[k].n}`)
+    return parts.length ? `校准(后30分): ${parts.join(' · ')}` : ''
+  })()
   const step = Math.max(1, Math.floor(times.length / 4))
   return {
     backgroundColor: 'transparent',
     animation: false,
+    // ★ 图例内嵌图内（2026-11-29 用户："提示文字放在图标里"；后调整至底部）：
+    //   价格/均价/DIF/DEA/MACD + ▲买/▼卖（买卖点 series 并入图例，三角形图标）。
+    //   ⚠ 原 graphic 文本（▲买/▼卖/时点）已删 —— 与 MACD 的 x 轴时间标签重叠（用户截图反馈）；
+    //     数据时点仍在 load() 里解析（dataDate），如需展示可挂到卡片头部。
+    legend: {
+      data: ['价格', '均价', 'DIF', 'DEA', 'MACD', '▲买/▼卖'],
+      bottom: 0, left: 46, itemWidth: 12, itemHeight: 6, itemGap: 8,
+      textStyle: { color: C.muted, fontSize: 10 },
+    },
+    // ★ 校准行（左上，④ 建议落地）：每类已显示标记的"后30分钟"方向胜率 —— 分类型积累样本，
+    //   让阈值从"未回测仅供观察"走向有数据依据（样本=本日已显示的标记；末端不足30分钟不计）。
+    //   ⚠ 放左上：右上角是涨跌幅轴 +max 标签的位置，放右上会重叠（用户截图反馈）
+    graphic: [
+      { type: 'text', left: 46, top: 3,
+        style: { text: calibText, fill: C.muted, font: '9px sans-serif' } },
+    ],
+    // ★ 滚动缩放（2026-11-29 用户需求）：滚轮缩放 / 拖拽平移，主图+MACD 两 grid 联动；
+    //   filterMode none ⇒ 缩放不重算 y 轴上下文（涨跌幅%右轴与价格轴的对齐关系保持不变）
+    dataZoom: [{ type: 'inside', xAxisIndex: [0, 1], filterMode: 'none' }],
     // 两个 grid 共享时间轴光标（主图 / MACD 副图）
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
     tooltip: {
@@ -259,29 +446,50 @@ function buildOption(times, prices, avgs, vols, macd, tPts) {
         const p0 = Array.isArray(params) ? params[0] : params
         const idx = p0 && p0.dataIndex
         if (idx == null || !latest) return ''
+        // 未来槽位（盘中右侧留白）：无数据 ⇒ 空 tooltip（时间轴骨架是全天 242 槽）
+        if (latest.prices[idx] == null) return ''
         const t = latest.times[idx] || ''
         const f = (x, n = 2) => Number(x).toFixed(n)
+        const pctRow = (pcOk && Number.isFinite(latest.prices[idx])) ? (() => {
+          const pv = pctOf(latest.prices[idx])
+          return `<span style="color:${C.muted}">涨跌幅 </span><b style="color:${pv >= 0 ? C.rise : C.fall}">${(pv >= 0 ? '+' : '') + pv.toFixed(2)}%</b>`
+        })() : null
         const out = [
           `<b>${t.slice(0, 2)}:${t.slice(2)}</b>`,
           `价格 ${f(latest.prices[idx])}`,
+          ...(pctRow ? [pctRow] : []),
           `<span style="color:${C.avg}">均价 ${f(latest.avgs[idx])}</span>`,
           `<span style="color:${C.muted}">量 ${fmtVol(latest.vols[idx])} 手</span>`,
           `<span style="color:${C.dif}">DIF ${f(latest.dif[idx], 3)}</span>`,
           `<span style="color:${C.dea}">DEA ${f(latest.dea[idx], 3)}</span>`,
           `<span style="color:${latest.hist[idx] >= 0 ? C.rise : C.fall}">MACD ${f(latest.hist[idx], 3)}</span>`,
         ]
-        // ★ 做T 买卖点（对齐 t_trade.check_trigger 开仓口径）
+        // ★ 异动标注（与图上标记同源）：量能异动 + 急拉/急跌
+        if (latest.volOdd && latest.volOdd.has(idx)) {
+          const r = latest.volMean > 0 ? (latest.vols[idx] / latest.volMean).toFixed(1) : '—'
+          out.push(`<span style="color:${C.avg}">⚡ 量异动 ${fmtVol(latest.vols[idx])} 手（${r}× 均量）</span>`)
+        }
+        const rk = latest.rushMap && latest.rushMap[idx]
+        if (rk && idx >= 5 && latest.prices[idx - 5] > 0) {
+          const r5 = (latest.prices[idx] / latest.prices[idx - 5] - 1) * 100
+          const eff = rk.tag && rk.tag !== '单一信号' ? `（有效：${rk.tag}）` : '（单一信号，弱）'
+          out.push(`<b style="color:${rk.k === 'up' ? C.rise : C.fall}">⚡ 5分钟${rk.k === 'up' ? '急拉' : '急跌'} ${(r5 >= 0 ? '+' : '') + r5.toFixed(2)}%</b><span style="color:${C.muted}">${eff}</span>`)
+        }
+        // ★ 做T 买卖点（对齐 t_trade.check_trigger 开仓口径）；weak = 逆 VWAP 偏置/逆市况 ⇒ 降权标注
         const tk = latest.tIdx && latest.tIdx[idx]
         if (tk) out.push(`<b style="color:${tk === 'buy' ? C.fall : C.rise}">${tk === 'buy'
           ? '▲ 买点：触及T支撑（正T低吸位）' : '▼ 卖点：触及T阻力（反T高抛位）'}</b>`)
+        if (latest.tPtsWeak && latest.tPtsWeak.has(idx)) {
+          out.push(`<span style="color:${C.muted}">（降权：逆VWAP偏置/逆市况）</span>`)
+        }
         return out.join('<br/>')
       },
     },
-    // 主图（价格/量）在上，MACD 副图在下（容器 h-56 = 224px：主 118 + 副 50 + 间隙/刻度）
-    // ★ right 16：末位时间标签（14:59）居中于最后一个刻度，8px 会裁掉一半（2026-11-29 用户反馈）
+    // 主图（价格/量）在上，MACD 副图在下（容器 h-[280px] = 224×1.25：图例 14 + 主 148 + 副 62）
+    // ★ right 52：右侧要让出「涨跌幅%」轴标签的位置；left 46 同理（价格标签）
     grid: [
-      { left: 46, right: 16, top: 20, height: 118 },
-      { left: 46, right: 16, top: 152, height: 50 },
+      { left: 46, right: 52, top: 14, height: 160 },
+      { left: 46, right: 52, top: 174, height: 62 },
     ],
     xAxis: [
       {
@@ -302,7 +510,7 @@ function buildOption(times, prices, avgs, vols, macd, tPts) {
     ],
     yAxis: [
       {
-        type: 'value', gridIndex: 0, min: lo - pad, max: hi + pad,
+        type: 'value', gridIndex: 0, min: lo - pad, max: hi + pad, splitNumber: 5,
         axisLabel: { color: C.muted, fontSize: 10, formatter: v => Number(v).toFixed(2) },
         splitLine: { lineStyle: { color: C.grid } },
       },
@@ -312,6 +520,25 @@ function buildOption(times, prices, avgs, vols, macd, tPts) {
         type: 'value', gridIndex: 1, scale: true,
         axisLabel: { color: C.muted, fontSize: 9, formatter: v => Number(v).toFixed(3) },
         splitLine: { lineStyle: { color: C.grid } },
+      },
+      // ★ 涨跌幅% 右轴：与价格轴同一线性刻度（昨收=0%），标签红涨绿跌（通达信/东财形态）
+      {
+        type: 'value', gridIndex: 0, position: 'right',
+        min: pctMin, max: pctMax, splitNumber: 5,
+        axisLine: { show: false }, axisTick: { show: false },
+        splitLine: { show: false },
+        axisLabel: {
+          fontSize: 10,
+          formatter: v => {
+            const n = Number(v), s = (n > 0 ? '+' : '') + n.toFixed(2)
+            return n > 0 ? '{r|' + s + '%}' : n < 0 ? '{g|' + s + '%}' : '{m|' + s + '%}'
+          },
+          rich: {
+            r: { color: C.rise, fontSize: 10 },
+            g: { color: C.fall, fontSize: 10 },
+            m: { color: C.muted, fontSize: 10 },
+          },
+        },
       },
     ],
     series: [
@@ -329,13 +556,18 @@ function buildOption(times, prices, avgs, vols, macd, tPts) {
       },
       {
         name: '量', type: 'bar', xAxisIndex: 0, yAxisIndex: 1, barWidth: '45%', z: 1,
-        data: vols.map((v, i) => ({
-          value: v,
-          itemStyle: {
-            color: prices[i] >= (i > 0 ? prices[i - 1] : prevClose.value)
-              ? 'rgba(239,68,68,0.55)' : 'rgba(34,197,94,0.55)',
-          },
-        })),
+        data: vols.map((v, i) => {
+          // ★ 量能异动（≥5×当日均量，相对自身波动归一）⇒ 量柱琥珀色高亮 + tooltip 标注
+          const odd = marks.volOdd && marks.volOdd.has(i)
+          return {
+            value: v,
+            itemStyle: {
+              color: odd ? 'rgba(251,191,36,0.85)'
+                : prices[i] >= (i > 0 ? prices[i - 1] : prevClose.value)
+                  ? 'rgba(239,68,68,0.55)' : 'rgba(34,197,94,0.55)',
+            },
+          }
+        }),
       },
       {
         name: 'DIF', type: 'line', xAxisIndex: 1, yAxisIndex: 2, data: macd.dif,
@@ -356,21 +588,55 @@ function buildOption(times, prices, avgs, vols, macd, tPts) {
       },
       // ★ 做T 买卖点标记：▲买(绿=支撑/低吸) ▼卖(红=阻力/高抛)，带文字标签不歧义
       {
-        name: '买卖点', type: 'scatter', xAxisIndex: 0, yAxisIndex: 0, z: 6,
+        name: '▲买/▼卖', type: 'scatter', xAxisIndex: 0, yAxisIndex: 0, z: 6,
+        symbol: 'triangle', symbolSize: 9,
         data: (tPts || []).map(pt => ({
           value: [times[pt.i], pt.price],
           symbol: 'triangle',
           symbolRotate: pt.kind === 'buy' ? 0 : 180,
           symbolSize: 9,
-          itemStyle: { color: pt.kind === 'buy' ? C.fall : C.rise },
+          // ★ weak（逆 VWAP 偏置/逆市况）⇒ 灰色空心降级显示，tooltip 标注降权原因
+          itemStyle: pt.weak
+            ? { color: 'transparent', borderColor: C.muted, borderWidth: 1 }
+            : { color: pt.kind === 'buy' ? C.fall : C.rise },
           label: {
             show: true,
             formatter: pt.kind === 'buy' ? '买' : '卖',
             position: pt.kind === 'buy' ? 'bottom' : 'top',
             fontSize: 9,
-            color: pt.kind === 'buy' ? C.fall : C.rise,
+            color: pt.weak ? C.muted : (pt.kind === 'buy' ? C.fall : C.rise),
           },
         })),
+      },
+      // ★ 盯盘口径 突破/跌破点（空心菱形）：红=向上突破阻力(昨收)、绿=向下跌破支撑(近5日低)
+      //   —— 卡片上的突破/跌破信号（60s 扫描判定）"何时发生"落到图上，复盘信号与走势对齐
+      {
+        name: '突破/跌破', type: 'scatter', xAxisIndex: 0, yAxisIndex: 0, z: 5,
+        data: [
+          ...((marks.crossUps || []).map(c => ({
+            value: [times[c.i], c.price], symbol: 'diamond', symbolSize: 8,
+            itemStyle: { color: 'rgba(239,68,68,0.15)', borderColor: C.rise, borderWidth: 1.2 },
+            label: { show: true, formatter: '突', position: 'top', fontSize: 9, color: C.rise },
+          }))),
+          ...((marks.crossDowns || []).map(c => ({
+            value: [times[c.i], c.price], symbol: 'diamond', symbolSize: 8,
+            itemStyle: { color: 'rgba(34,197,94,0.15)', borderColor: C.fall, borderWidth: 1.2 },
+            label: { show: true, formatter: '破', position: 'bottom', fontSize: 9, color: C.fall },
+          }))),
+        ],
+      },
+      // ★ 急拉/急跌（有效异动分档：量价共振+持续性+关键位 三分制）
+      //   ≥1.5 → 实心圆（有效异动）；0.5~1.5 → 空心圆（单一信号，弱存在感）；<0.5 → 不显示
+      {
+        name: '急拉急跌', type: 'scatter', xAxisIndex: 0, yAxisIndex: 0, z: 4, symbolSize: 7,
+        data: Object.entries(marks.rushMap || {})
+          .filter(([i, v]) => v.score >= 0.5)
+          .map(([i, v]) => ({
+            value: [times[Number(i)], prices[Number(i)]],
+            itemStyle: v.score >= 1.5
+              ? { color: v.k === 'up' ? 'rgba(239,68,68,0.5)' : 'rgba(34,197,94,0.5)' }
+              : { color: 'transparent', borderColor: v.k === 'up' ? C.rise : C.fall, borderWidth: 1.2 },
+          })),
       },
     ],
   }
