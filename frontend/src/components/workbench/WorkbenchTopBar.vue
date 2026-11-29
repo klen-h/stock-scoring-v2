@@ -48,7 +48,9 @@
           <span v-else>系统状态</span>
           <span v-if="statusBrief.dbPct != null">· {{ Math.round(statusBrief.dbPct) }}%</span>
           <span v-if="memWarn" class="text-amber-400">· {{ statusBrief.memMb }}MB</span>
-          <span v-if="statusTime">· {{ statusTime }}</span>
+          <!-- ★ 2026-11-29（用户："顶部的时间收在详情内容里"）：
+               政策脉冲/事件提示出现后，顶栏这一行会被挤到换行 ⇒ 时间移进点击后的浮层。
+               悬浮 title 与浮层 HTML 都保留时间，信息一点没丢。 -->
           <span class="text-[9px] opacity-70">▾</span>
         </button>
         <!-- ★ 2026-09-29：与「宏观」浮层同款处理 —— 遮罩**压暗**（原来完全透明 ⇒ 没有层次线索），

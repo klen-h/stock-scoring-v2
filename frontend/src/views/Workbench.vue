@@ -451,40 +451,43 @@
                     {{ t.theme }}<span class="opacity-60 ml-0.5">{{ t.news_count }}</span>
                   </button>
                 </div>
+                <!-- ★ 2026-11-29（用户："事件落点样式参考评分排行榜"）：
+                     主题/数值改成 ScoreRank 同款徽标，个股从固定宽表格行改成两列小卡
+                     （窄屏自动单列）。字段一个不少，仍不给买卖建议。 -->
                 <div v-for="th in evt.themes" :key="th.theme" class="mb-2 last:mb-0">
-                  <div class="text-[11px] font-medium text-gray-300 mb-0.5">
-                    {{ th.theme }}
-                    <span class="text-muted font-normal">{{ th.news_count }} 条</span>
+                  <div class="flex items-center gap-1.5 mb-1">
+                    <span class="px-1.5 py-0.5 rounded border border-sky-500/30 bg-sky-500/15
+                                 text-sky-300 text-[11px] font-medium">{{ th.theme }}</span>
+                    <span class="text-[10px] text-muted">{{ th.news_count }} 条</span>
                   </div>
-                  <div v-for="g in th.groups" :key="g.industry"
-                       class="pl-1.5 border-l border-border/40 mb-1">
-                    <div class="text-[11px] text-muted">{{ g.industry }}</div>
+                  <div v-for="g in th.groups" :key="g.industry" class="mb-1.5">
+                    <div class="text-[10px] text-muted mb-1">{{ g.industry }}</div>
                     <div v-if="!(g.targets || []).length" class="text-[11px] text-muted/60">
                       {{ g.empty_reason }}
                     </div>
-                    <template v-for="x in g.targets" :key="x.code">
-                      <div class="flex items-center gap-1.5 text-xs leading-snug">
-                        <!-- ★ 2026-11-09（用户要求）：名称→个股详情页，代码→雪球（全站口径） -->
-                        <a :href="xqUrl(x.code)" target="_blank" rel="noopener"
-                           class="font-mono text-muted shrink-0 w-[44px] hover:text-accent"
-                           title="雪球">{{ x.code }}</a>
-                        <a :href="stockHref(x.code)" target="_blank"
-                           class="text-gray-200 shrink-0 w-[60px] truncate hover:text-accent"
-                           :title="x.name">{{ x.name }}</a>
-                        <span class="font-mono shrink-0 w-[34px] text-right" :class="evtScoreCls(x.score)">
-                          {{ x.score == null ? '—' : x.score.toFixed(1) }}</span>
-                        <span class="font-mono text-muted shrink-0 w-[52px] text-right">
-                          {{ evtNum(x.dist_high, 1, '%') }}</span>
-                        <span class="font-mono shrink-0 w-[54px] text-right"
-                              :class="(x.flow5 || 0) < 0 ? 'text-emerald-400' : 'text-rose-400'">
-                          {{ evtNum(x.flow5, 2) }}亿</span>
-                        <span class="text-[11px] text-muted shrink-0 w-[26px]">{{ x.phase_cn }}</span>
+                    <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                      <div v-for="x in g.targets" :key="x.code"
+                           class="rounded border border-border/50 bg-white/[0.03] p-1.5 min-w-0">
+                        <div class="flex items-center gap-2 flex-wrap text-xs">
+                          <span class="truncate min-w-0"><StockName :code="x.code" :name="x.name" /></span>
+                          <span class="ml-auto px-1 py-0.5 rounded text-[10px] font-mono font-semibold"
+                                :class="evtScoreCls(x.score)">
+                            {{ x.score == null ? '—' : x.score.toFixed(1) }}</span>
+                        </div>
+                        <div class="flex items-center gap-1 mt-1 flex-wrap text-[10px] font-mono">
+                          <span class="px-1 py-0.5 rounded bg-white/5 text-gray-300"
+                                title="距 60 日高点">距高 {{ evtNum(x.dist_high, 1, '%') }}</span>
+                          <span class="px-1 py-0.5 rounded bg-white/5"
+                                :class="(x.flow5 || 0) < 0 ? 'text-emerald-400' : 'text-rose-400'"
+                                title="主力 5 日净流入"> {{ evtNum(x.flow5, 2) }}亿</span>
+                          <span class="px-1 py-0.5 rounded bg-white/5 text-muted">{{ x.phase_cn }}</span>
+                        </div>
+                        <div v-if="(x.risks || []).length"
+                             class="mt-1 text-[10px] text-amber-400/90 leading-snug">
+                          ⚠ {{ x.risks.join('；') }}
+                        </div>
                       </div>
-                      <div v-if="(x.risks || []).length"
-                           class="pl-[44px] text-[11px] text-amber-400/80 leading-snug">
-                        ⚠ {{ x.risks.join('；') }}
-                      </div>
-                    </template>
+                    </div>
                   </div>
                   <div v-if="(th.verify || []).length" class="text-[11px] text-muted leading-snug">
                     验证：{{ th.verify.join(' / ') }}
@@ -2809,9 +2812,6 @@
               观察池 {{ gwErr ? '失败' : (gwItems.length ? '✓' : '空（正常）') }}<template
                 v-if="gwMeta.data_date">（{{ gwMeta.data_date }}<template
                 v-if="gwMeta.source === 'snapshot'"> 日批快照</template>）</template></span>
-            <span :class="todayExecErr ? 'text-red-400' : todayExec ? 'text-emerald-400' : 'text-amber-400'">
-              今日执行 {{ todayExecErr ? '失败' : (todayExec ? '✓' : '加载中') }}<template
-                v-if="todayExec && !todayExec.pushed_total">（今日无推送）</template></span>
             <span :class="sectorTop.length ? 'text-emerald-400' : 'text-muted'">
               板块 Top5 {{ sectorTop.length ? '✓' : '未返回（外部接口可能受限）' }}</span>
             <!-- ★ 2026-09-26（用户："这个文字改为鼠标经过显示此说明"）：
@@ -2970,58 +2970,9 @@
               </div>
             </div>
           </div>
-          <!-- ★★ 2026-09-25（盘后补强 · 缺口2）「**今日执行**」——
-               15:00 该回答"今天系统推了几条、我做了几条"。此前只有右栏"未决策待办"（存量）
-               与复盘里的**窗口统计**（近 N 天），**唯独缺"今天"这一天**。
-               后端 `/coach/consistency` 本次新增 `day` 参数（按日精确）。
-               ⚠️ 口径（后端定义）：分母 = **已决策**，"未响应"单列不进分母 ——
-                  "没看见"与"看见了但放弃"是两回事，混算会虚高执行率。 -->
-          <div class="bg-card border border-border rounded-lg p-4">
-            <div class="flex items-center justify-between mb-2 flex-wrap gap-2">
-              <div class="text-sm font-semibold">今日执行（教练卡）
-                <span class="text-[10px] text-muted font-normal">（{{ todayStr }} · 只统计今日**已推送**）</span></div>
-              <router-link target="_blank" to="/coach" class="text-xs text-accent hover:underline">教练页</router-link>
-            </div>
-            <div v-if="todayExecErr" class="text-muted text-xs">—（加载失败：{{ todayExecErr }}）</div>
-            <template v-else-if="todayExec">
-              <div v-if="!todayExec.pushed_total" class="text-muted text-xs">
-                —（今天没有推送的教练卡）。没有推送通常意味着**今天没有触发纪律条件**，属正常。
-              </div>
-              <template v-else>
-                <div class="flex items-center gap-6 flex-wrap text-xs">
-                  <div>
-                    <div class="text-2xl font-bold font-mono"
-                         :class="(todayExec.exec_rate_pct || 0) >= 60 ? 'text-emerald-400' : 'text-amber-300'">
-                      {{ todayExec.exec_rate_pct ?? '—' }}%</div>
-                    <div class="text-[11px] text-muted">执行率（分母=已决策）</div>
-                  </div>
-                  <div class="space-y-0.5">
-                    <div>今日推送 <b class="font-mono text-gray-200">{{ todayExec.pushed_total }}</b> 条</div>
-                    <div>已执行 <b class="text-emerald-400 font-mono">{{ todayExec.executed }}</b> ·
-                      已放弃 <b class="text-amber-300 font-mono">{{ todayExec.abandoned }}</b> ·
-                      未响应 <b class="text-muted font-mono">{{ todayExec.ignored }}</b></div>
-                  </div>
-                </div>
-                <!-- 今日清单（与上方数字同口径：只列已推送的） -->
-                <div v-if="todayPushedCards.length" class="mt-2 pt-2 border-t border-border/40 space-y-1 text-xs">
-                  <div v-for="a in todayPushedCards" :key="a.id" class="flex items-center gap-2 flex-wrap">
-                    <!-- ★ 2026-09-28：这处原本用 `.slice(11,16)`（依赖 ISO 格式才碰巧对）⇒
-                         统一走 hhmm()，与教练卡/回放卡历史同口径。 -->
-                    <span class="text-muted font-mono">{{ hhmm(a.alert_time) }}</span>
-                    <span class="font-semibold text-gray-200">{{ a.label || a.rule_id }}</span>
-                    <a :href="stockHref(a.code)" target="_blank"
-                       class="hover:text-accent">{{ a.name || a.code }}</a>
-                    <span class="ml-auto"
-                          :class="a.executed === 'yes' ? 'text-emerald-400'
-                                  : a.executed === 'no' ? 'text-amber-300' : 'text-muted'">
-                      {{ a.executed === 'yes' ? '已执行' : a.executed === 'no' ? '已放弃' : '未响应' }}</span>
-                  </div>
-                </div>
-                <div class="text-[10px] text-muted mt-1">{{ todayExec.note }}</div>
-              </template>
-            </template>
-            <div v-else class="text-muted text-xs">—（加载中…）</div>
-          </div>
+          <!-- ★ 2026-11-29（用户："今日执行（教练卡）不需要显示了，右栏固定内容
+               已经有教练卡常驻，保留这个即可"）：整块撤下。
+               数据仍由 `todayExec` 加载（自证行/别处可能引用），只去掉这一份重复渲染。 -->
           <!-- ★ 2026-09-25 用户："评分榜 Top10 和观察池（买入闸门候选）左右卡片布局"
                ⇒ 两卡**并排**（都是"清单"性质、各自不长；并排后盘后首屏更紧凑）。
                ⚠️ 断点 **xl**(1280)：主区被常驻右栏占掉 320px；窄屏回退单列（信息不丢）。
@@ -6902,6 +6853,8 @@ async function loadStatus() {
       tradingDayFlag.value = data.trading_day
     }
     brief.summary = data?.summary || ''
+    // ★ 2026-11-29：时间从顶栏折叠态移进浮层（折叠态给政策脉冲/事件提示腾宽度）
+    if (statusTime.value) html += `<div class="text-muted mb-1">状态截至 ${statusTime.value}</div>`
     const src = data?.sources
     if (Array.isArray(src)) {
       const rows = src.slice(0, 12).map(v => {
