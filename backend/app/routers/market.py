@@ -3251,6 +3251,31 @@ def watch_radar_scan(push: bool = Query(False, description="是否真推企微�
     return wr.scan_once(push=push)
 
 
+@router.post("/watch-radar/llm-review")
+def watch_radar_llm_review(code: str = Query(..., description="6 位代码"),
+                           day: str = Query(None, description="YYYY-MM-DD，缺省=今天")):
+    """LLM 解析该标的今日盘面（★ 2026-11-29，**按需触发**：点一次调一次、一次一只）。
+
+    数据底座全现成：盘口（1 请求）+ 分时（1 请求）+ 盯盘关键位 + 做T预案 + 当日信号。
+    输出为观察器文本，非投资建议；LLM 未配置/调用失败时返回 400 + 原因。
+    """
+    from app import watch_radar as wr
+    r = wr.llm_review(code, day)
+    if not r.get("ok"):
+        raise HTTPException(400, r.get("error") or "解析失败")
+    return r
+
+
+@router.get("/watch-radar/extras")
+def watch_radar_extras(codes: str = Query(..., description="逗号分隔 6 位代码，最多 20 只")):
+    """盯盘卡「情报行」批量数据（★ 2026-11-29）：消息面（新闻+情绪）+ 主力行为状态。
+
+    纯读、逐块降级；主力走日批表（30min 缓存），新闻模块内 300s/只 缓存。
+    """
+    from app import watch_radar as wr
+    return wr.extras([c for c in codes.split(",") if c.strip()])
+
+
 # ══════════════════════════════════════════════════════════════════════════
 #  政策脉冲（★ 2026-11-28，用户复盘 11-27："政策中午发文，午盘开盘猛拉，
 #            我当时不知所措" —— 12:23 通稿 → 13:00 开盘猛拉 → 13:33 期货涨停）

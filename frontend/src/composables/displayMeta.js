@@ -182,6 +182,16 @@ export function xqUrl(code) {
   return `https://xueqiu.com/S/${pfx}${c}`
 }
 
+/** 个股 → 腾讯行情接口代码（如 sh601398）。前缀口径与 xqUrl 完全一致（6/9→SH、4/8→BJ、其余 SZ），
+ *  腾讯要求小写。★ 2026-11-29：分时弹窗（MinuteChartModal）直连腾讯分时接口用。 */
+export function txCode(code) {
+  const c = String(code || '').replace(/\D/g, '').slice(0, 6)
+  if (!c) return ''
+  const pfx = c.startsWith('6') || c.startsWith('9') ? 'sh'
+    : (c.startsWith('4') || c.startsWith('8') ? 'bj' : 'sz')
+  return pfx + c
+}
+
 /**
  * **指数** → 雪球（必须显式给市场前缀，如 `('sh', '000001')`）。
  *

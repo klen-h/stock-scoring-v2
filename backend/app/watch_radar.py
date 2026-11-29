@@ -41,7 +41,10 @@
      幌骗（spoofing），不设这一条会天天误报。
 
 【低资源约束】
-  · 硬上限 5 只（`WATCH_MAX_CODES`，超出拒绝登记）
+  · 硬上限 20 只（`WATCH_MAX_CODES`，超出拒绝登记）—— ★ 2026-11-29（用户："腾讯限流
+     不关只数，别限制最多5个"）从 5 放开到 20：扫描盘口是 **1 个请求拼 N 个 code**
+     （`get_depth_batch`），60 秒一轮的请求数不随 N 增长；前端分时每只 1 请求/轮、
+     间隔已随只数自适应。20 只是防呆上限（防手滑登记几百只），不是性能边界。
   · 单次扫描 = **1 个 HTTP 请求**（多 code 拼一个 `q=`），60 秒一次
   · 关键位每天只算一次并落库；盘中只读表 + 内存比对
 ================================================================================
@@ -59,7 +62,7 @@ _T_LOG = "watch_signal_log"
 _BJ = timezone(timedelta(hours=8))
 _READY = False
 
-MAX_CODES = max(1, min(5, int(os.environ.get("WATCH_MAX_CODES") or 5)))
+MAX_CODES = max(1, min(20, int(os.environ.get("WATCH_MAX_CODES") or 20)))
 PUSH_ENABLED = (os.environ.get("WATCH_RADAR_PUSH") or "1").strip() != "0"
 CHECK_INTERVAL = max(30, int(os.environ.get("WATCH_RADAR_INTERVAL_SEC") or 60))
 
@@ -305,7 +308,10 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
 
         base = {"code": code, "name": q.get("name") or "",
                 "price": price, "prev_close": prev,
-                "resistance": R, "support": S}
+                "resistance": R, "support": S,
+                # ★ 2026-11-29（情报行）：均价/涨跌停一并下发，前端「关键价位」悬浮卡用
+                "avg_price": q.get("avg_price"),
+                "limit_up": q.get("limit_up"), "limit_down": q.get("limit_down")}
 
         # ① 突破阻力
         if R and price >= R * (1 + BREAK_PCT):
@@ -444,3 +450,193 @@ def status(day: str = None) -> Dict:
                 "wall_abs": WALL_ABS, "wall_ratio": WALL_RATIO,
                 "interval_sec": CHECK_INTERVAL,
             }}
+
+
+# ────────────────── LLM 盘面解析（★ 2026-11-29，按需触发，不走自动循环） ──────────────────
+#  用户："同时加上llm解析功能" —— 盯盘卡上点一次调一次，一次一只；低资源约束不破。
+#  数据底座全部现成：盘口（1 请求）+ 分时（1 请求）+ 盯盘关键位 + 做T预案 + 当日信号，
+#  拼成紧凑 JSON 喂给 flash.llm.call_llm（免费站→主力站 链路 + 日调用上限全继承）。
+_LLM_REVIEW_SYSTEM = (
+    "你是中国A股盘面的客观解说员。根据用户给出的【当日客观数据】输出一段不超过250字的盘面解析，"
+    "短句、分四段（**每段一行，段与段之间不留空行**）、段首用【盘面】【关键位】【做T】【风险】标注："
+    "【盘面】现价相对昨收/VWAP 的位置与量能特征（量比/换手/前30分钟量能占比）；"
+    "【关键位】盯盘阻力/支撑（口径=昨收、近5日低）与做T预案支撑/阻力的得失；"
+    "【做T】若给了预案：价格相对 T支撑/T阻力 的触发情况与剩余空间，没有预案就写「无做T预案，仅盯盘口径」；"
+    "【风险】尾盘动量、距涨跌停空间、五档大单等数据可见的客观风险。"
+    "硬规则：只陈述数据里可见的事实，禁止预测涨跌、禁止给出任何买卖指令或仓位建议；"
+    "结尾固定写一句：⚠️ 观察器输出，非投资建议。"
+)
+
+
+def _minute_stats(code: str) -> Dict:
+    """腾讯分时 → 盘面统计（VWAP/高低/尾盘30分钟动量/前30分钟量能占比）。失败返回 {}。
+
+    `intraday_path._fetch` 返回 [HHMM, price, cum_vol(手), cum_amount(元)]，**累计口径**：
+      · VWAP = 最后一根 cum_amount / (cum_vol × 100)
+      · 前30分钟量能占比 = 第30根的累计量 / 最后一根的累计量
+    """
+    try:
+        from app import intraday_path
+        pfx = "sh" if code.startswith(("6", "9")) else ("bj" if code.startswith(("4", "8")) else "sz")
+        rows = intraday_path._fetch(pfx + code)
+        bars = [r for r in rows if "0930" <= str(r[0]) <= "1500" and r[1] > 0]
+        if not bars:
+            return {}
+        prices = [r[1] for r in bars]
+        vols = [r[2] for r in bars]
+        amts = [r[3] for r in bars]
+        n = len(bars)
+        last_vol, last_amt = vols[-1], amts[-1]
+        vwap = round(last_amt / (last_vol * 100), 3) if last_vol > 0 else None
+        tail_n = min(30, n)
+        tail_mom = round((prices[-1] / prices[-tail_n] - 1) * 100, 2) if prices[-tail_n] > 0 else None
+        early_vol_pct = round(vols[min(30, n) - 1] / last_vol * 100, 1) if last_vol > 0 else None
+        return {"bars": n, "vwap": vwap,
+                "high": max(prices), "low": min(prices),
+                "tail30m_chg_pct": tail_mom, "early30m_vol_pct": early_vol_pct}
+    except Exception as e:
+        print(f"[watch-radar] llm_review minute failed: {str(e)[:70]}")
+        return {}
+
+
+def llm_review(code: str, day: str = None) -> Dict:
+    """LLM 解析一只盯盘标的的今日盘面（**按需触发**；观察器，非投资建议）。
+
+    任一数据块失败都**降级为缺省**（标 unknown），不因单项缺失让解析整体失败；
+    只有 LLM 本身没配置/调用失败才返回 ok=False。
+    """
+    code = str(code or "").strip()[:6]
+    if not code:
+        return {"ok": False, "error": "code 必填"}
+    d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
+
+    from app.flash import llm
+    if not llm.llm_configured():
+        return {"ok": False, "error": "LLM 未配置（LLM_FREE_* / LLM_API_KEY 均缺失）"}
+
+    # ① 实时盘口（1 请求）
+    q = {}
+    try:
+        from app import tencent
+        q = (tencent.get_depth_batch([code]) or {}).get(code) or {}
+    except Exception as e:
+        print(f"[watch-radar] llm_review depth failed: {str(e)[:70]}")
+
+    # ② 盯盘关键位（库里的当日口径）
+    levels = get_levels(code, d) or {}
+
+    # ③ 做T预案（最新一批，可做T参考；没有就 None）
+    plan = None
+    try:
+        from app import t_trade_exec as TX
+        plan = TX.load_plan(code, None)
+    except Exception as e:
+        print(f"[watch-radar] llm_review plan failed: {str(e)[:70]}")
+
+    # ④ 今日已触发信号（盯盘口径落库的）
+    try:
+        sigs = [dict(r) for r in (db.fetch(
+            f"SELECT kind, detail, pushed_at FROM {_T_LOG} WHERE date=%s AND code=%s ORDER BY pushed_at",
+            (d, code)) or [])]
+    except Exception:
+        sigs = []
+
+    # ⑤ 分时统计（1 请求）
+    m = _minute_stats(code)
+
+    payload = {
+        "date": d, "code": code,
+        "name": q.get("name") or "",
+        "price": q.get("price"), "prev_close": q.get("prev_close"),
+        "high": q.get("high"), "low": q.get("low"),
+        "limit_up": q.get("limit_up"), "limit_down": q.get("limit_down"),
+        "bid_diff_hand": q.get("bid_diff"),
+        "asks": q.get("asks") or [], "bids": q.get("bids") or [],
+        "watch_levels": {"resistance": levels.get("resistance"), "r_src": levels.get("r_src"),
+                         "support": levels.get("support"), "s_src": levels.get("s_src")},
+        "t_plan": ({k: plan.get(k) for k in ("plan_date", "support", "resistance",
+                                             "space_pct", "space_atr_mult", "ratio", "feasible")}
+                   if plan else None),
+        "today_signals": [{"kind": s.get("kind"), "detail": s.get("detail"),
+                           "time": s.get("pushed_at")} for s in sigs],
+        "minute": m,
+    }
+    user = "【当日客观数据】\n" + json.dumps(payload, ensure_ascii=False, default=str)
+    text = llm.call_llm(_LLM_REVIEW_SYSTEM, user, temperature=0.3)
+    if not text:
+        return {"ok": False, "error": f"LLM 调用失败：{llm.last_llm_error() or '空响应'}"}
+    return {"ok": True, "code": code, "date": d, "text": text}
+
+
+def extras(codes) -> Dict:
+    """盯盘卡「情报行」批量数据：消息面（新闻+情绪）+ 主力行为状态（★ 2026-11-29）。
+
+    纯读、逐块降级：主力/新闻哪块挂了就缺哪块，不影响其余。
+    · 主力行为：`mainforce_state.load_latest_for_pack`（日批表 + 30min 进程缓存，
+      一次批量 SQL）—— 阶段/信号/5日净流入/连续净流入/获利盘/筹码集中度。
+    · 消息面：`eastmoney_news.get_stock_news`（东财搜索+快讯双源，300s/只缓存）
+      + `news_sentiment.score_stock_news` 情绪汇总（分/等级/逐条明细）。
+    """
+    cs = [str(c).strip()[:6] for c in (codes or []) if str(c).strip()]
+    cs = list(dict.fromkeys(cs))[:MAX_CODES]
+    if not cs:
+        return {"ok": True, "extras": {}}
+    out: Dict[str, Dict] = {c: {} for c in cs}
+
+    # ① 主力行为
+    try:
+        from app.mainforce.state import load_latest_for_pack
+        mf_map = load_latest_for_pack(cs) or {}
+        for c, mf in mf_map.items():
+            if not mf:
+                continue
+            chip = mf.get("chip") or {}
+            out[c]["mainforce"] = {
+                "date": mf.get("date"),
+                "phase_cn": mf.get("phase_cn"),
+                "signal_cn": mf.get("signal_cn"),
+                "mult": mf.get("mult"),
+                "flow5_amt_yuan": mf.get("flow5_amt_yuan"),
+                # 占额口径：Σ(每日净流入÷当日成交额×100) 的 5 日累加（ScoreRank「5日主力净流入」同源）
+                "flow5_amt": mf.get("flow5_amt"),
+                "flow_consec_cn": mf.get("flow_consec_cn"),
+                "winner_ratio": mf.get("winner_ratio"),
+                "price_pos": mf.get("price_pos"),
+                "cost_bias": chip.get("cost_bias"),
+                "concentration": chip.get("concentration"),
+            }
+    except Exception as e:
+        print(f"[watch-radar] extras mainforce failed: {str(e)[:70]}")
+
+    # ② 消息面（每只一次东财查询，模块内 300s 缓存；首次冷调用每只约 1~2s）
+    from app.eastmoney_news import get_stock_news
+    from app.news_sentiment import score_stock_news
+    for c in cs:
+        try:
+            items = get_stock_news(c, limit=8) or []
+            agg = score_stock_news(items)
+            out[c]["news"] = {
+                "count": len(items),
+                "score": agg.get("score"),
+                "level_text": agg.get("level_text"),
+                # 明细已按时间倒序、只留有情绪倾向的（中性条目占版面没意义）
+                "items": (agg.get("items") or [])[:6],
+            }
+        except Exception as e:
+            print(f"[watch-radar] extras news {c} failed: {str(e)[:70]}")
+
+    # ③ 做T预案（★ 2026-11-29 用户："/t-trade/plans?limit=500 请求比较慢，盯盘就几只，
+    #    做个新接口查询会不会更好" —— 并进 extras 只查这几只：一条 DISTINCT ON SQL，
+    #    代替全市场 500 行预案 + 每行补量能/资金检查的慢请求。预案表只存 feasible。）
+    try:
+        plan_rows = db.fetch("""
+            SELECT DISTINCT ON (code) code, plan_date, support, resistance,
+                   space_pct, space_atr_mult, ratio
+            FROM t_plans WHERE code = ANY(%s) AND feasible = 1
+            ORDER BY code, plan_date DESC
+        """, (cs,)) or []
+        for r in plan_rows:
+            out[str(r["code"])]["t_plan"] = dict(r)
+    except Exception as e:
+        print(f"[watch-radar] extras t_plan failed: {str(e)[:70]}")
+    return {"ok": True, "extras": out}

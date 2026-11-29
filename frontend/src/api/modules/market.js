@@ -14,9 +14,15 @@ export const addWatchTarget = (code, name = '') =>
   http.post('/market/watch-radar/targets', null, { params: { code, name } })
 export const removeWatchTarget = (code) =>
   http.delete(`/market/watch-radar/targets/${code}`)
-// ⚠️ 手动扫描会拉一次实时行情（5 只 1 个请求）；push=false 只回数据不推企微
+// ⚠️ 手动扫描会拉一次实时行情（N 只拼 1 个请求）；push=false 只回数据不推企微
 export const scanWatchRadar = (push = false) =>
   http.post('/market/watch-radar/scan', null, { params: { push }, timeout: 30000 })
+// ★ 2026-11-29：LLM 盘面解析（按需触发，一次一只；LLM 链路可能 10~60s，超时给足）
+export const watchRadarLlmReview = (code) =>
+  http.post('/market/watch-radar/llm-review', null, { params: { code }, timeout: 120000 })
+// ★ 2026-11-29：情报行批量数据（消息面+主力行为）；新闻模块内 300s/只 缓存
+export const getWatchRadarExtras = (codes) =>
+  http.get('/market/watch-radar/extras', { params: { codes: codes.join(',') }, timeout: 60000 })
 
 // 政策脉冲（★ 2026-11-28）：政策快讯 → 受益板块。
 //   用户复盘 11-27："政策中午发文，午盘开盘猛拉，我当时不知所措" —— 13:24 政策到
