@@ -21,10 +21,22 @@
 import os
 import re
 import json
+import time
 import sqlite3
 import threading
 from typing import List, Dict, Any, Optional, Tuple
 from contextlib import contextmanager
+
+# ★★ 2026-11-29：PG 连接 TTL + 空闲检测（pool_size=15 被打满的根因修复）
+# 背景：thread-local 连接只 commit 不 close，线程数一多就累积到 15 个 idle
+#       连接（实测 15 条 Supavisor/idle/last_query=COMMIT）。
+# 策略：① 取用前：closed 或超过 TTL ⇒ 关闭重建
+#       ② 空闲 > PROBE 秒 ⇒ 先 SELECT 1 探活（服务端单方面断开时 closed 仍是 False）
+#       ③ 全局注册表 + close_idle_pg_conns() ⇒ 定时器能跨线程回收长期不用的连接
+_PG_CONN_TTL_SEC = 300       # 5 分钟未用 ⇒ 重建
+_PG_IDLE_PROBE_SEC = 60      # 1 分钟未用 ⇒ 取用前探活
+_PG_CONNS: Dict[int, Tuple[Any, float]] = {}   # id(conn) -> (conn, last_used_monotonic)
+_PG_CONNS_LOCK = threading.Lock()
 
 # ── 数据库 URL 配置 ──
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
@@ -68,6 +80,30 @@ def _norm_rel(name: str) -> str:
     return n
 
 
+def close_idle_pg_conns(max_idle_sec: int = _PG_CONN_TTL_SEC) -> int:
+    """跨线程回收长期未使用的 PG 连接，返回关闭条数。
+
+    ★ 为什么需要全局注册表：thread-local 连接只能由**所属线程**自己清理，
+      而调度器的清理循环跑在自己的线程里，够不到 worker 线程的连接。
+      注册表让定时器能统一回收所有线程的 idle 连接。
+
+    ⚠️ 关闭后该线程的 thread-local 仍持有引用，下次取用时 `_get_pg_conn()`
+       会因 `conn.closed` 自动重建 —— 不会拿到已关闭的连接。
+    """
+    now = time.monotonic()
+    closed = 0
+    with _PG_CONNS_LOCK:
+        for key, (conn, ts) in list(_PG_CONNS.items()):
+            if now - ts >= max_idle_sec:
+                try:
+                    conn.close()
+                except Exception as e:
+                    print(f"[database] close idle conn failed: {str(e)[:80]}")  # ASCII
+                _PG_CONNS.pop(key, None)
+                closed += 1
+    return closed
+
+
 class Database:
     """
     数据库操作类。
@@ -108,18 +144,37 @@ class Database:
     
     def _get_pg_conn(self):
         """
-        获取 PostgreSQL 连接（线程本地单例）。
-        
-        关键：配置超时 + keepalives，避免连接挂起导致请求卡死：
-          - connect_timeout: 建连超时 10s（网络异常时快速失败而非无限等待）
-          - keepalives: TCP 保活，防止云数据库（Supabase 等）断开空闲连接
+        获取 PostgreSQL 连接（线程本地单例 + TTL / 空闲探活）。
+
+        ★★ 2026-11-29：原实现只检查 `conn.closed`，但 Supabase pooler 会单方面
+          断开空闲连接（本地 closed 仍是 False），且线程本地连接**永不归还**
+          ⇒ 实测累积 15 个 idle 连接把 pool_size 打满。
+        现在取用前做两级检查：
+          ① closed 或空闲超过 _PG_CONN_TTL_SEC  ⇒ 关闭重建
+          ② 空闲超过 _PG_IDLE_PROBE_SEC         ⇒ SELECT 1 探活，失败即重建
+
+        关键超时参数保留：connect_timeout 10s（网络异常快速失败）、
+        keepalives（TCP 保活，防止云数据库断开空闲连接）。
         """
         import psycopg2
         import psycopg2.extras
         conn = getattr(self._local, 'pg_conn', None)
-        # 连接已关闭/损坏时自动重建（Supabase 空闲会断开连接）
-        if conn is not None and conn.closed:
-            conn = None
+        last_ts = getattr(self._local, 'pg_conn_ts', 0.0)
+        now = time.monotonic()
+
+        if conn is not None:
+            age = now - last_ts
+            if conn.closed or age > _PG_CONN_TTL_SEC:
+                self._reset_pg_conn()
+                conn = None
+            elif age > _PG_IDLE_PROBE_SEC:
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT 1")
+                except Exception:
+                    self._reset_pg_conn()
+                    conn = None
+
         if conn is None:
             conn = psycopg2.connect(
                 DATABASE_URL,
@@ -131,8 +186,23 @@ class Database:
                 keepalives_count=3,
             )
             self._local.pg_conn = conn
+
+        self._local.pg_conn_ts = now
+        with _PG_CONNS_LOCK:
+            _PG_CONNS[id(conn)] = (conn, now)
         return conn
-    
+
+    def _touch_pg_conn(self, conn) -> None:
+        """刷新连接的最近使用时间（线程本地 + 全局注册表）。"""
+        if not self._use_postgres:
+            return
+        now = time.monotonic()
+        if getattr(self._local, 'pg_conn', None) is conn:
+            self._local.pg_conn_ts = now
+        with _PG_CONNS_LOCK:
+            if id(conn) in _PG_CONNS:
+                _PG_CONNS[id(conn)] = (conn, now)
+
     def _reset_pg_conn(self):
         """丢弃当前线程的 PostgreSQL 连接（下次访问时重建）"""
         conn = getattr(self._local, 'pg_conn', None)
@@ -141,7 +211,10 @@ class Database:
                 conn.close()
             except Exception:
                 pass
+            with _PG_CONNS_LOCK:
+                _PG_CONNS.pop(id(conn), None)
         self._local.pg_conn = None
+        self._local.pg_conn_ts = 0.0
     
     @contextmanager
     def _get_conn(self):
@@ -151,6 +224,7 @@ class Database:
             try:
                 yield conn
                 conn.commit()
+                self._touch_pg_conn(conn)
             except Exception:
                 try:
                     conn.rollback()

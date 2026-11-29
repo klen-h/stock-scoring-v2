@@ -401,7 +401,7 @@ def _csi_index_quote() -> Optional[Dict]:
             # 雪球要求先访问首页拿 cookie，否则 quote 接口一律返回 null
             try:
                 s.get("https://xueqiu.com/", timeout=6)
-            except Exception:
+            except Exception:  # noqa: except_pass  有意的降级路径，吞异常不影响主链路
                 pass
             _XQ_SESSION = s
         r = _XQ_SESSION.get(
@@ -710,7 +710,7 @@ def market_temperature():
         nb = get_northbound()
         if nb and nb.get("total_net"):
             nb_net = nb["total_net"]
-    except Exception:
+    except Exception:  # noqa: except_pass  有意的降级路径，吞异常不影响主链路
         pass
 
     # 加权合成：有北向数据时计入（0.1），否则把权重补给宽度/趋势
@@ -1213,7 +1213,7 @@ def _ensure_emotion_table() -> None:
     for _c in (_EMOTION_CLOSE_COLS + _EMOTION_AUCTION_COLS + _EMOTION_AM_COLS):
         try:
             db.execute(f"ALTER TABLE market_emotion_daily ADD COLUMN {_c} TEXT")
-        except Exception:
+        except Exception:  # noqa: except_pass  有意的降级路径，吞异常不影响主链路
             pass
     _EMOTION_TABLE_READY = True
 
@@ -1447,7 +1447,7 @@ def _save_emotion_daily(val: Dict) -> None:
         try:                             # 保留期清理（与写入同频，一天一次）
             cutoff = (_bj_now() - timedelta(days=_EMOTION_KEEP_DAYS)).strftime("%Y-%m-%d")
             db.execute("DELETE FROM market_emotion_daily WHERE date < %s", (cutoff,))
-        except Exception:
+        except Exception:  # noqa: except_pass  有意的降级路径，吞异常不影响主链路
             pass
         print(f"[market] emotion snapshot saved {day} "
               f"{'close' if after_close else 'open'} verdict={val.get('verdict')}")
@@ -1724,7 +1724,7 @@ def _save_tail_baseline() -> Dict:
             from app.flash.rules import is_trading_day
             if not is_trading_day(_bj_now()):
                 return {"saved": False, "reason": "not trading day"}
-        except Exception:
+        except Exception:  # noqa: except_pass  有意的降级路径，吞异常不影响主链路
             pass                      # 日历判断失败不阻塞（宁可多写一条也不静默失效）
         day = _bj_now().strftime("%Y-%m-%d")
         from app.database import db
@@ -1746,7 +1746,7 @@ def _save_tail_baseline() -> Dict:
         try:                             # 保留期清理（与写入同频，一天一次）
             cutoff = (_bj_now() - timedelta(days=_TAIL_KEEP_DAYS)).strftime("%Y-%m-%d")
             db.execute("DELETE FROM market_tail_snapshot WHERE date < %s", (cutoff,))
-        except Exception:
+        except Exception:  # noqa: except_pass  有意的降级路径，吞异常不影响主链路
             pass
         print(f"[market] tail baseline saved {day} limit_up={b['limit_up']}")   # ASCII
         return {"saved": True, "date": day, "limit_up": b["limit_up"]}

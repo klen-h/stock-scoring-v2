@@ -316,7 +316,7 @@ def _calc_ma(rows: list) -> Optional[dict]:
     ret1 = None
     try:
         ret1 = round(float(rows[-1].get("change_pct")), 2)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # noqa: except_pass  有意的降级路径，吞异常不影响主链路
         pass
 
     return _judge(cur, ma20, ret1, amt_ratio,

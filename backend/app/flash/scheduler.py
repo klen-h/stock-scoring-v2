@@ -980,6 +980,25 @@ async def intraday_pulse_loop():
         await asyncio.sleep(60)
 
 
+async def pg_conn_gc_loop():
+    """PG 空闲连接回收（2026-11-29，pool_size=15 三次被打满的根治）。
+
+    ★ 为什么必须单独做：thread-local 连接只 commit 不 close，取用时 TTL 才生效，
+      对"建完就不再用"的连接毫无办法 ⇒ 必须有个**跨线程**定时器主动回收。
+      `database.close_idle_pg_conns()` 靠全局注册表够到所有线程的连接。
+    ★ 每 5 分钟一次、纯本地 close、零网络请求；不受 READ_ONLY 约束。
+    """
+    while True:
+        try:
+            from app.database import close_idle_pg_conns
+            n = close_idle_pg_conns()
+            if n:
+                print(f"[scheduler] pg conn gc: closed {n} idle")  # ASCII
+        except Exception as e:
+            print(f"[scheduler] pg conn gc failed: {e}")            # ASCII（铁律⑥）
+        await asyncio.sleep(300)
+
+
 async def portfolio_radar_warm_loop():
     """持仓雷达缓存预热（2026-09-23）。
 
@@ -3489,6 +3508,9 @@ async def start():
              #   没有它 ⇒ 分时永远是"当晚才回补"，"午盘开盘异动"当天就用不上。
              #   成本 ~1.2 MB/日、165 个请求，只写自己的归档表。
              asyncio.create_task(intraday_pulse_loop()),
+             # ★★ 2026-11-29：PG 空闲连接回收（每 5 分钟，跨线程）。
+             #   没有它，TTL 只在"下次取用"时生效 ⇒ 建完不用的连接仍会累积到 15。
+             asyncio.create_task(pg_conn_gc_loop()),
              # ★ 2026-10-21：工作台盘中变化检测（8 档/日，零 LLM）——
              #   为"是否值得上 LLM 盘面分析"积累证据；极轻量，只读模式保留。
              asyncio.create_task(workbench_scan_loop()),

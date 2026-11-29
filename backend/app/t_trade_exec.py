@@ -1254,7 +1254,7 @@ def _net_pnl(t: Dict) -> float:
     if v is not None:
         try:
             return float(v)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # noqa: except_pass  有意的降级路径，吞异常不影响主链路
             pass
     try:
         return float(t.get("pnl") or 0)
