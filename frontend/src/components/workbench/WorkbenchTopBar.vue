@@ -97,20 +97,24 @@
         <!-- ★★ 2026-11-15：外盘行支持**可选**雪球链接（目前仅恒生科技有用户指定地址）。
              与上方 A股 指数同款 `<component :is>`：没给地址就退回 <div> 纯文本，
              不会生成 href="#" 的假链接，也不会猜 HK/商品代码而指错标的。 -->
-        <component v-for="g in globalsRow" :key="g.key"
-                   :is="g.href ? 'a' : 'div'"
-                   :href="g.href || undefined"
-                   :target="g.href ? '_blank' : undefined"
-                   rel="noopener"
-                   class="text-center px-1"
-                   :class="g.href ? 'rounded hover:bg-white/5 transition-colors cursor-pointer' : ''"
-                   :title="g.href ? `${g.label} 详情（雪球，新标签）` : ''">
-          <div class="text-[10px] text-muted">{{ g.label }}</div>
-          <div class="text-xs font-mono font-semibold leading-snug">{{ g.price ?? '—' }}</div>
-          <div class="text-xs font-mono font-bold" :class="pctClass(g.pct)">
-            {{ signNum(g.pct) }}%
-          </div>
-        </component>
+        <!-- ★ 2026-11-29：外盘按亚洲/资源/美股三组渲染，组间竖线分隔（divider 项由 globalsRow 生成）。 -->
+        <template v-for="(g, gi) in globalsRow" :key="g.divider ? 'divider-' + gi : g.key">
+          <div v-if="g.divider" class="w-px self-stretch bg-border mx-0.5"></div>
+          <component v-else
+                     :is="g.href ? 'a' : 'div'"
+                     :href="g.href || undefined"
+                     :target="g.href ? '_blank' : undefined"
+                     rel="noopener"
+                     class="text-center px-1"
+                     :class="g.href ? 'rounded hover:bg-white/5 transition-colors cursor-pointer' : ''"
+                     :title="g.href ? `${g.label} 详情（雪球，新标签）` : ''">
+            <div class="text-[10px] text-muted">{{ g.label }}</div>
+            <div class="text-xs font-mono font-semibold leading-snug">{{ g.price ?? '—' }}</div>
+            <div class="text-xs font-mono font-bold" :class="pctClass(g.pct)">
+              {{ signNum(g.pct) }}%
+            </div>
+          </component>
+        </template>
         <!-- ★ 2026-09-25（用户："A 股开盘前若没总结外盘正常开市的时间，会漏点什么"）：
              外盘是 24h 连续的 ⇒ **同一个涨跌幅在不同时段含义完全不同**（A 股收盘后新涨的
              0.5% 需要消化；收盘前就有的 0.5% 昨天已反映）。故在此常显"**此刻哪些市场在开市**"
@@ -333,8 +337,14 @@ const fmtNum = (v) => (v == null ? '—' : Number(v).toLocaleString('zh-CN', { m
 const topIndices = computed(() => (props.overview.indices || []).slice(0, 4)
   .map(ix => ({ ...ix, href: xqIndexUrl(ix.prefix, ix.code) })))
 const globalsRow = computed(() => {
+  // ★★ 2026-11-29（用户要求）：外盘按「亚洲 / 资源 / 美股」三组重排，组间插分割线。
+  //   具体点名：离岸USDCNH→离岸人民币并放到 A50 前；中国金龙放 A50 后；
+  //   标普500 放纳指期货后。其余同组项保持原相对顺序。
   const defs = [
+    // ── 亚洲 ──
+    { key: 'usdcnh', label: '离岸人民币' },
     { key: 'a50', label: 'A50期货' },
+    { key: 'cn_hxc', label: '中国金龙' },
     // ★★ 2026-11-15（用户："其中跳转雪球地址：恒生科技指数"）：外盘行原本整列纯文本、不可点。
     //   ★ 2026-11-28：原先这里硬编码完整 URL（当时 `xqIndexUrl` 不支持 hk），
     //   现已给 `xqIndexUrl` 加 `hk` 支持 ⇒ 改走 helper，消除全站最后一处硬编码雪球地址。
@@ -345,24 +355,25 @@ const globalsRow = computed(() => {
     //   ⚠️ 标签写「日经225」「韩国KOSPI」**不带"期货"**——数据口径是现货，别让人误读。
     { key: 'nikkei', label: '日经225' },
     { key: 'kospi', label: '韩国KOSPI' },
-    { key: 'usdcnh', label: '离岸USDCNH' },
+    { divider: true },
+    // ── 资源（油 + 金，通胀/避险锚相邻）──
     { key: 'brent', label: '布伦特' },
     // ★ 2026-11-04（用户："这个黄金替换现有的黄金，也发出来，位置在布伦特后面"）：
-    //   紧贴布伦特 ⇒「油 + 金」两个避险/通胀锚相邻，扫一眼就能看出是通胀交易还是避险交易。
     //   ⚠️ 数据是东财 `122.XAU`（伦敦金**现货**），不是原来的 COMEX 期货 —— 见后端注释。
     { key: 'gold', label: '黄金' },
+    { divider: true },
+    // ── 美股 ──
     { key: 'nasdaq', label: '纳指期货' },
-    { key: 'us10y', label: '美债10Y' },
-    { key: 'dxy', label: '美元指数' },
-    // ★ 2026-09-25（用户需求「中概/美股现货」）：只挑**2 个代表**进顶栏（防过载）——
-    //   标普500=美股大盘现货、中国金龙=中概正统口径。
+    // ★ 2026-09-25（用户需求「中概/美股现货」）：标普500=美股大盘现货。
     //   ⚠️ 道指/纳指**现货**不进顶栏：与已有的纳指**期货**重复度高，且隔夜块
-    //   （按 |变化| 自动排序取前 2）明天起会把它们在"变化大时"自动冒出来 ——
+    //   （按 |变化| 自动排序取前 2）会在"变化大时"自动冒出来 ——
     //   那才是隔夜信息的正确用法（常驻的是"最相关的少数"，异常的自动冒头）。
     { key: 'us_spx', label: '标普500' },
-    { key: 'cn_hxc', label: '中国金龙' },
+    { key: 'us10y', label: '美债10Y' },
+    { key: 'dxy', label: '美元指数' },
   ]
-  return defs.map(({ key, label, href }) => {
+  return defs.map(({ key, label, href, divider }) => {
+    if (divider) return { divider: true }
     const v = props.globals[key] || {}
     const price = v.price
     const prev = v.prev_close
