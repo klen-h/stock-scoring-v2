@@ -133,6 +133,11 @@
 
       <!-- ★ 2026-11-29：情报行 —— 消息面 / 关键价位 / 主力行为 / 空间，hover 出详情浮层 -->
       <div class="flex items-center gap-2 flex-wrap text-[10px] mt-2">
+        <!-- 情报行整块拉取失败的显式提示（自动重试一次，仍失败可点「扫描」重拉） -->
+        <span v-if="extrasError" title="主力/消息/预案数据拉取失败（Supabase 连接池或网络）。已自动重试；仍失败可点「扫描」重拉。"
+          class="inline-block px-1.5 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-300">
+          ⚠️ 情报加载失败
+        </span>
         <!-- 消息面：东财搜索+快讯双源（300s/只缓存），情绪分沿用 news_sentiment 口径 -->
         <div v-if="extraOf(t.code)?.news" class="relative group">
           <span class="inline-block cursor-default px-1.5 py-0.5 rounded border border-border bg-white/5 text-muted group-hover:text-gray-200 group-hover:border-accent/40 transition-colors">
@@ -174,31 +179,32 @@
             </div>
           </div>
         </div>
-        <!-- 主力行为：mainforce_state 日批（阶段/信号/资金/筹码），hover 看明细 -->
-        <div v-if="extraOf(t.code)?.mainforce" class="relative group">
+        <!-- 主力行为：mainforce_state 日批（阶段/信号/资金/筹码），hover 看明细。
+             extras 正常但该股无日批数据 ⇒ 显示 —（明确"没数据"，而不是整个 chip 消失） -->
+        <div v-if="extraOf(t.code)" class="relative group">
           <span class="inline-block cursor-default px-1.5 py-0.5 rounded border border-border bg-white/5 text-muted group-hover:text-gray-200 group-hover:border-accent/40 transition-colors">
-            🧠 主力 <b class="text-gray-200">{{ extraOf(t.code).mainforce.phase_cn || '—' }}</b><template v-if="extraOf(t.code).mainforce.signal_cn">·{{ extraOf(t.code).mainforce.signal_cn }}</template>
+            🧠 主力 <b class="text-gray-200">{{ mfOf(t.code).phase_cn || '—' }}</b><template v-if="mfOf(t.code).signal_cn">·{{ mfOf(t.code).signal_cn }}</template>
           </span>
           <div class="hidden group-hover:block absolute left-0 top-full mt-1 z-30 w-80 bg-card border border-border rounded-lg shadow-xl p-2">
-            <div class="text-[10px] text-muted mb-1">主力行为（日批 {{ extraOf(t.code).mainforce.date || '—' }}）</div>
+            <div class="text-[10px] text-muted mb-1">主力行为（日批 {{ mfOf(t.code).date || '—' }}）</div>
             <!-- 一行一指标的栅格布局：标签左、值右，窄浮层里不换行错乱 -->
             <div class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 text-[10px]">
               <span class="text-muted">阶段</span>
-              <span class="text-gray-300 text-right"><b>{{ extraOf(t.code).mainforce.phase_cn || '—' }}</b><template v-if="extraOf(t.code).mainforce.signal_cn"> · {{ extraOf(t.code).mainforce.signal_cn }}</template></span>
+              <span class="text-gray-300 text-right"><b>{{ mfOf(t.code).phase_cn || '—' }}</b><template v-if="mfOf(t.code).signal_cn"> · {{ mfOf(t.code).signal_cn }}</template></span>
               <span class="text-muted">连续净流入</span>
-              <span class="text-gray-300 text-right">{{ extraOf(t.code).mainforce.flow_consec_cn || '—' }}</span>
+              <span class="text-gray-300 text-right">{{ mfOf(t.code).flow_consec_cn || '—' }}</span>
               <span class="text-muted">5日净流入</span>
-              <span class="text-gray-300 text-right font-mono">{{ fmtVolSigned(extraOf(t.code).mainforce.flow5_amt_yuan) }}元</span>
+              <span class="text-gray-300 text-right font-mono">{{ fmtVolSigned(mfOf(t.code).flow5_amt_yuan) }}元</span>
               <span class="text-muted">占额累计</span>
-              <span class="text-gray-300 text-right font-mono">{{ fmtSigned(extraOf(t.code).mainforce.flow5_amt) }}%<span class="text-muted">（>20% 极端流入陷阱区）</span></span>
+              <span class="text-gray-300 text-right font-mono">{{ fmtSigned(mfOf(t.code).flow5_amt) }}%<span class="text-muted">（>20% 极端流入陷阱区）</span></span>
               <span class="text-muted">获利盘</span>
-              <span class="text-gray-300 text-right font-mono">{{ fmtN((extraOf(t.code).mainforce.winner_ratio || 0) * 100, 0) }}%</span>
+              <span class="text-gray-300 text-right font-mono">{{ fmtN((mfOf(t.code).winner_ratio || 0) * 100, 0) }}%</span>
               <span class="text-muted">筹码位置</span>
-              <span class="text-gray-300 text-right font-mono">{{ fmtN((extraOf(t.code).mainforce.price_pos || 0) * 100, 0) }}%</span>
+              <span class="text-gray-300 text-right font-mono">{{ fmtN((mfOf(t.code).price_pos || 0) * 100, 0) }}%</span>
               <span class="text-muted">筹码集中度</span>
-              <span class="text-gray-300 text-right font-mono">{{ fmtN(extraOf(t.code).mainforce.concentration) }}</span>
+              <span class="text-gray-300 text-right font-mono">{{ fmtN(mfOf(t.code).concentration) }}</span>
               <span class="text-muted">相对成本</span>
-              <span class="text-right font-mono" :class="(extraOf(t.code).mainforce.cost_bias || 0) >= 0 ? 'text-rise' : 'text-fall'">{{ fmtSigned(extraOf(t.code).mainforce.cost_bias) }}%</span>
+              <span class="text-right font-mono" :class="(mfOf(t.code).cost_bias || 0) >= 0 ? 'text-rise' : 'text-fall'">{{ fmtSigned(mfOf(t.code).cost_bias) }}%</span>
             </div>
           </div>
         </div>
@@ -221,9 +227,11 @@
           <div class="text-[10px] text-muted">卖盘 · 压单阈值 {{ fmtVol(snapOf(t.code).wall_thr) }} 手</div>
           <div v-for="(a, i) in asksDesc(t.code)" :key="'a' + i" class="flex items-center gap-2 text-[10px]">
             <span class="w-6 text-muted shrink-0">卖{{ 5 - i }}</span>
-            <span v-if="levelTag(t, a[0])" class="shrink-0 px-0.5 rounded text-[9px] border"
+            <span class="w-14 text-right font-mono text-fall shrink-0">
+              <span v-if="levelTag(t, a[0])" class="shrink-0 px-0.5 rounded text-[9px] border"
               :class="levelTag(t, a[0]).cls">{{ levelTag(t, a[0]).tag }}</span>
-            <span class="w-14 text-right font-mono text-fall shrink-0">{{ fmtP(a[0]) }}</span>
+              {{ fmtP(a[0]) }}
+            </span>
             <div class="flex-1 h-1.5 bg-bg/60 rounded overflow-hidden">
               <div class="h-full bg-fall/40 rounded-r"
                 :style="{ width: barW(a[1], maxVol(t.code)) }"></div>
@@ -236,9 +244,12 @@
           <div class="text-[10px] text-muted pt-1">买盘</div>
           <div v-for="(b, i) in (snapOf(t.code).bids || [])" :key="'b' + i" class="flex items-center gap-2 text-[10px]">
             <span class="w-6 text-muted shrink-0">买{{ i + 1 }}</span>
-            <span v-if="levelTag(t, b[0])" class="shrink-0 px-0.5 rounded text-[9px] border"
+            
+            <span class="w-14 text-right font-mono text-rise shrink-0">
+              <span v-if="levelTag(t, b[0])" class="shrink-0 px-0.5 rounded text-[9px] border"
               :class="levelTag(t, b[0]).cls">{{ levelTag(t, b[0]).tag }}</span>
-            <span class="w-14 text-right font-mono text-rise shrink-0">{{ fmtP(b[0]) }}</span>
+              {{ fmtP(b[0]) }}
+            </span>
             <div class="flex-1 h-1.5 bg-bg/60 rounded overflow-hidden">
               <div class="h-full bg-rise/40 rounded-r"
                 :style="{ width: barW(b[1], maxVol(t.code)) }"></div>
@@ -402,17 +413,27 @@ async function review(code) {
 // ★ 2026-11-29：情报行（消息面+主力行为）—— 一次批量拉，纯读；新闻模块内 300s/只 缓存，
 //   主力走日批表 30min 进程缓存，重复刷新代价极小。失败逐块降级不阻塞盯盘主体。
 const extras = ref({})
+const extrasError = ref(false)   // 情报行整块拉取失败（连接池打满/网络）→ 卡上显式提示，不再静默消失
 async function loadExtras() {
   const cs = (status.value.targets || []).map(t => t.code)
   if (!cs.length) return
   try {
     const { data: d } = await getWatchRadarExtras(cs)
-    if (d && d.ok) extras.value = d.extras || {}
+    if (!d || !d.ok) throw new Error(d?.error || 'extras 返回异常')
+    extras.value = d.extras || {}
+    extrasError.value = false
   } catch (e) {
     console.warn('[watch-radar] extras load failed:', e?.message || e)
+    // Supabase 连接池偶发打满（EMAXCONNSESSION）会让主力/预案整块缺失 —— 2.5s 后自动重试一次
+    if (!extrasError.value) {
+      extrasError.value = true
+      setTimeout(() => { extrasError.value = false; loadExtras() }, 2500)
+    }
   }
 }
 function extraOf(code) { return extras.value[String(code)] || null }
+// 主力行为字段统一入口：extras 正常但该股无日批数据时返回 {}（chip 显示 —，不静默消失）
+function mfOf(code) { return extraOf(code)?.mainforce || {} }
 
 // ★ 2026-11-29：盘口点位贴关键位标识（±0.2%，与做T触发贴价口径一致）—— 标签放价格前面。
 //   优先级 T阻力 > T支撑 > 阻力 > 支撑（T 口径是可执行的做T位）。

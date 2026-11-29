@@ -260,6 +260,22 @@ def get_levels(code: str, day: str) -> Dict:
     return dict(r) if r else {}
 
 
+def get_levels_batch(codes: List[str], day: str) -> Dict[str, Dict]:
+    """批量取关键位（★ 2026-11-29：远程库每往返 ~0.2s，原「每只 1 次查询」
+    在 4 只标的时就是 4×0.48s 的纯网络等待；改为 1 次批量往返）。
+    缺的标的由调用方回退 compute_levels（盘中现算 + 落库）。"""
+    cs = [str(c) for c in (codes or []) if str(c)]
+    if not cs:
+        return {}
+    ensure_tables()
+    try:
+        rows = db.fetch(f"SELECT * FROM {_T_LEVEL} WHERE date=%s AND code = ANY(%s)",
+                        (day, cs)) or []
+        return {str(r["code"]): dict(r) for r in rows}
+    except Exception:
+        return {}
+
+
 # ────────────────────────── 信号判定 ──────────────────────────
 def _wall_threshold(volume, elapsed_min: int) -> float:
     """压单阈值（手）：绝对 20 万手 与 每分钟均量×3 取大。"""
@@ -292,6 +308,8 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
     elapsed = _elapsed_trading_min()
     signals: List[Dict] = []
     snapshots = {}
+    # ★ 2026-11-29：关键位一次批量取（原每只 1 次往返，远程库上 N 只 = N×0.5s 纯等待）
+    lv_map = get_levels_batch(codes, d)
 
     for code in codes:
         q = depth.get(code) or {}
@@ -300,7 +318,7 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
         if price <= 0:
             continue
 
-        lv = get_levels(code, d)
+        lv = lv_map.get(code) or {}
         if not lv:
             lv = compute_levels(code, d, prev)
         R = lv.get("resistance") or 0
@@ -423,10 +441,12 @@ def status(day: str = None) -> Dict:
     ensure_tables()
     d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
     targets = list_targets()
+    # ★ 2026-11-29：关键位一次批量取（原每只 1 次往返，远程库上 N 只 = N×0.5s 纯等待）
+    lv_map = get_levels_batch([str(t.get("code")) for t in targets], d)
     out = []
     for t in targets:
         code = str(t.get("code"))
-        lv = get_levels(code, d)
+        lv = lv_map.get(code) or {}
         out.append({"code": code, "name": t.get("name") or "",
                     "support": lv.get("support"), "resistance": lv.get("resistance"),
                     "s_src": lv.get("s_src"), "r_src": lv.get("r_src"),
@@ -438,7 +458,8 @@ def status(day: str = None) -> Dict:
     except Exception:
         logs = []
     # ★ 2026-11-28：告诉前端当前清单是"自定义"还是"持仓默认"（用户："默认取持仓"）
-    _n_manual = len(_manual_targets())
+    # ★ 2026-11-29：改从 list_targets 结果里数 —— 原来重复查一次表（多一次远程往返）
+    _n_manual = sum(1 for t in targets if t.get("source") == "manual")
     _mode = "manual" if _n_manual else ("portfolio" if out else "empty")
     return {"ok": True, "date": d, "max_codes": MAX_CODES, "mode": _mode,
             "n_manual": _n_manual,

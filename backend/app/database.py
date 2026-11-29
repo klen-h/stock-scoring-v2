@@ -27,16 +27,22 @@ import threading
 from typing import List, Dict, Any, Optional, Tuple
 from contextlib import contextmanager
 
-# ★★ 2026-11-29：PG 连接 TTL + 空闲检测（pool_size=15 被打满的根因修复）
-# 背景：thread-local 连接只 commit 不 close，线程数一多就累积到 15 个 idle
-#       连接（实测 15 条 Supavisor/idle/last_query=COMMIT）。
-# 策略：① 取用前：closed 或超过 TTL ⇒ 关闭重建
-#       ② 空闲 > PROBE 秒 ⇒ 先 SELECT 1 探活（服务端单方面断开时 closed 仍是 False）
-#       ③ 全局注册表 + close_idle_pg_conns() ⇒ 定时器能跨线程回收长期不用的连接
-_PG_CONN_TTL_SEC = 300       # 5 分钟未用 ⇒ 重建
-_PG_IDLE_PROBE_SEC = 60      # 1 分钟未用 ⇒ 取用前探活
-_PG_CONNS: Dict[int, Tuple[Any, float]] = {}   # id(conn) -> (conn, last_used_monotonic)
-_PG_CONNS_LOCK = threading.Lock()
+# ★★ 2026-11-29：PG 连接策略换代 —— 进程内**共享单连接 + RLock 串行**。
+# 历史两代都有硬伤（同一台远程 Supabase 东京节点实测：建连 1.51s / 复用查询 0.16s）：
+#   ① thread-local 永不归还 —— 线程数一多累积到 15 个 idle，把 Supavisor
+#      session 池（pool_size=15）打满，全站不可用（8c602cff 的 TTL+GC 修不动
+#      活跃线程：每次操作都刷新时间戳）。
+#   ② 用完即关 —— 根治了泄漏，但每条 SQL 都付一次建连成本（1.5~3s），
+#      status() 这类 6 条查询的接口实测 7~16s（用户："接口有点慢，正常吗"）。
+# 现在：进程内共享 1 条连接，锁覆盖整个使用期（执行+commit）串行化：
+#   · 槽位恒占 1 个（本地/服务器两个进程合计 2 个，pool_size=15 高枕无忧）
+#   · 查询零重复建连
+#   · 单用户低并发场景串行无感；长查询持锁数秒可接受（本应用无高频并发写）
+#   · Supabase 断空闲连接 ⇒ 下一条 SQL 报错 ⇒ fetch/execute 的重建重试路径兜底
+_PG_SHARED = {"conn": None, "ts": 0.0}
+_PG_SHARED_LOCK = threading.RLock()
+_PG_CONN_TTL_SEC = 300       # 5 分钟空闲 ⇒ GC 关闭释放槽位（close_idle_pg_conns）
+_PG_IDLE_PROBE_SEC = 60      # 1 分钟空闲 ⇒ 取用前 SELECT 1 探活
 
 # ── 数据库 URL 配置 ──
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
@@ -81,27 +87,24 @@ def _norm_rel(name: str) -> str:
 
 
 def close_idle_pg_conns(max_idle_sec: int = _PG_CONN_TTL_SEC) -> int:
-    """跨线程回收长期未使用的 PG 连接，返回关闭条数。
+    """共享连接空闲超过 max_idle_sec ⇒ 关闭释放 Supavisor 槽位，返回关闭条数（0/1）。
 
-    ★ 为什么需要全局注册表：thread-local 连接只能由**所属线程**自己清理，
-      而调度器的清理循环跑在自己的线程里，够不到 worker 线程的连接。
-      注册表让定时器能统一回收所有线程的 idle 连接。
-
-    ⚠️ 关闭后该线程的 thread-local 仍持有引用，下次取用时 `_get_pg_conn()`
-       会因 `conn.closed` 自动重建 —— 不会拿到已关闭的连接。
+    调度器 GC 循环每 5 分钟调一次：空闲期主动释放槽位（与 Supavisor 单方面
+    断空闲连接的行为打平），关闭后下一条 SQL 自动重建（付 1 次建连成本）。
     """
-    now = time.monotonic()
-    closed = 0
-    with _PG_CONNS_LOCK:
-        for key, (conn, ts) in list(_PG_CONNS.items()):
-            if now - ts >= max_idle_sec:
-                try:
-                    conn.close()
-                except Exception as e:
-                    print(f"[database] close idle conn failed: {str(e)[:80]}")  # ASCII
-                _PG_CONNS.pop(key, None)
-                closed += 1
-    return closed
+    with _PG_SHARED_LOCK:
+        conn = _PG_SHARED.get("conn")
+        if conn is None:
+            return 0
+        idle = time.monotonic() - (_PG_SHARED.get("ts") or 0.0)
+        if idle < max_idle_sec:
+            return 0
+        try:
+            conn.close()
+        except Exception as e:
+            print(f"[database] close idle conn failed: {str(e)[:80]}")  # ASCII
+        _PG_SHARED["conn"] = None
+        return 1
 
 
 class Database:
@@ -143,31 +146,25 @@ class Database:
         return self._local.sqlite_conn
     
     def _get_pg_conn(self):
-        """
-        获取 PostgreSQL 连接（线程本地单例 + TTL / 空闲探活）。
+        """获取共享 PG 连接（进程内单例；**调用方须持有 _PG_SHARED_LOCK**，RLock 可重入）。
 
-        ★★ 2026-11-29：原实现只检查 `conn.closed`，但 Supabase pooler 会单方面
-          断开空闲连接（本地 closed 仍是 False），且线程本地连接**永不归还**
-          ⇒ 实测累积 15 个 idle 连接把 pool_size 打满。
-        现在取用前做两级检查：
-          ① closed 或空闲超过 _PG_CONN_TTL_SEC  ⇒ 关闭重建
+        取用前两级检查（保留上一代语义）：
+          ① closed 或空闲超过 _PG_CONN_TTL_SEC  ⇒ 丢弃重建
           ② 空闲超过 _PG_IDLE_PROBE_SEC         ⇒ SELECT 1 探活，失败即重建
-
-        关键超时参数保留：connect_timeout 10s（网络异常快速失败）、
-        keepalives（TCP 保活，防止云数据库断开空闲连接）。
+        关键超时参数保留：connect_timeout 10s、keepalives（防云库断空闲连接）。
         """
         import psycopg2
         import psycopg2.extras
-        conn = getattr(self._local, 'pg_conn', None)
-        last_ts = getattr(self._local, 'pg_conn_ts', 0.0)
+        conn = _PG_SHARED.get("conn")
+        last_ts = _PG_SHARED.get("ts") or 0.0
         now = time.monotonic()
 
         if conn is not None:
-            age = now - last_ts
-            if conn.closed or age > _PG_CONN_TTL_SEC:
+            idle = now - last_ts
+            if conn.closed or idle > _PG_CONN_TTL_SEC:
                 self._reset_pg_conn()
                 conn = None
-            elif age > _PG_IDLE_PROBE_SEC:
+            elif idle > _PG_IDLE_PROBE_SEC:
                 try:
                     with conn.cursor() as cur:
                         cur.execute("SELECT 1")
@@ -185,61 +182,54 @@ class Database:
                 keepalives_interval=10,
                 keepalives_count=3,
             )
-            self._local.pg_conn = conn
+            _PG_SHARED["conn"] = conn
 
-        self._local.pg_conn_ts = now
-        with _PG_CONNS_LOCK:
-            _PG_CONNS[id(conn)] = (conn, now)
+        _PG_SHARED["ts"] = now
         return conn
 
     def _touch_pg_conn(self, conn) -> None:
-        """刷新连接的最近使用时间（线程本地 + 全局注册表）。"""
+        """刷新共享连接的最近使用时间（保留旧签名；_get_pg_conn 里也已刷新）。"""
         if not self._use_postgres:
             return
-        now = time.monotonic()
-        if getattr(self._local, 'pg_conn', None) is conn:
-            self._local.pg_conn_ts = now
-        with _PG_CONNS_LOCK:
-            if id(conn) in _PG_CONNS:
-                _PG_CONNS[id(conn)] = (conn, now)
+        if _PG_SHARED.get("conn") is conn:
+            _PG_SHARED["ts"] = time.monotonic()
 
     def _reset_pg_conn(self):
-        """丢弃当前线程的 PostgreSQL 连接（下次访问时重建）"""
-        conn = getattr(self._local, 'pg_conn', None)
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-            with _PG_CONNS_LOCK:
-                _PG_CONNS.pop(id(conn), None)
-        self._local.pg_conn = None
-        self._local.pg_conn_ts = 0.0
-    
+        """丢弃共享 PG 连接（下次访问时重建；fetch/execute 的死连接重试路径用）"""
+        with _PG_SHARED_LOCK:
+            conn = _PG_SHARED.get("conn")
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            _PG_SHARED["conn"] = None
+            _PG_SHARED["ts"] = 0.0
+
     @contextmanager
     def _get_conn(self):
-        """获取数据库连接（上下文管理器）"""
+        """获取数据库连接（上下文管理器）。
+
+        ★ 2026-11-29：PG 分支改为**共享单连接 + 进程内锁串行**（见模块头注释）。
+          锁覆盖整个使用期（执行 + commit），保证同一时刻只有一个线程在用连接；
+          **不再用完即关** —— 否则每条 SQL 都付 1.5~3s 的远程建连成本。
+          各操作独立 commit，跨线程不串事务。
+        """
         if self._use_postgres:
-            conn = self._get_pg_conn()
-            try:
-                yield conn
-                conn.commit()
-                self._touch_pg_conn(conn)
-            except Exception:
+            with _PG_SHARED_LOCK:
+                conn = self._get_pg_conn()
                 try:
-                    conn.rollback()
-                except Exception as e:
-                    # 连接已死（如 Supabase 断开空闲连接），丢弃以便下次重建
-                    print(f"[database] rollback failed: {str(e)[:80]}")  # ASCII
-                    self._reset_pg_conn()
-                raise
-            finally:
-                # ★★ 2026-11-29：用完即关 —— 统一收口，根治 pool_size=15 反复打满。
-                #   根因是 thread-local 连接只 commit 不 close：调度器 to_thread 线程池
-                #   + FastAPI 同步路由线程池，每个 worker 线程各持一个连接，涨到 15 占死。
-                #   TTL+GC 对活跃线程无效（每次操作都刷新时间戳）。
-                #   Supavisor 建连是本地往返，开销远小于 pool 打满导致全站不可用。
-                self._reset_pg_conn()
+                    yield conn
+                    conn.commit()
+                    self._touch_pg_conn(conn)
+                except Exception:
+                    try:
+                        conn.rollback()
+                    except Exception as e:
+                        # 连接已死（如 Supabase 断开空闲连接），丢弃以便下次重建
+                        print(f"[database] rollback failed: {str(e)[:80]}")  # ASCII
+                        self._reset_pg_conn()
+                    raise
         else:
             conn = self._get_sqlite_conn()
             try:
@@ -552,9 +542,7 @@ class Database:
         if hasattr(self._local, 'sqlite_conn') and self._local.sqlite_conn:
             self._local.sqlite_conn.close()
             self._local.sqlite_conn = None
-        if hasattr(self._local, 'pg_conn') and self._local.pg_conn:
-            self._local.pg_conn.close()
-            self._local.pg_conn = None
+        self._reset_pg_conn()
 
 
 # ── 全局单例 ──
