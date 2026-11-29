@@ -228,10 +228,18 @@ class Database:
             except Exception:
                 try:
                     conn.rollback()
-                except Exception:
+                except Exception as e:
                     # 连接已死（如 Supabase 断开空闲连接），丢弃以便下次重建
+                    print(f"[database] rollback failed: {str(e)[:80]}")  # ASCII
                     self._reset_pg_conn()
                 raise
+            finally:
+                # ★★ 2026-11-29：用完即关 —— 统一收口，根治 pool_size=15 反复打满。
+                #   根因是 thread-local 连接只 commit 不 close：调度器 to_thread 线程池
+                #   + FastAPI 同步路由线程池，每个 worker 线程各持一个连接，涨到 15 占死。
+                #   TTL+GC 对活跃线程无效（每次操作都刷新时间戳）。
+                #   Supavisor 建连是本地往返，开销远小于 pool 打满导致全站不可用。
+                self._reset_pg_conn()
         else:
             conn = self._get_sqlite_conn()
             try:
