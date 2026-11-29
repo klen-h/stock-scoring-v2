@@ -48,6 +48,10 @@ def main():
     ap.add_argument("--max-days", type=int, default=0, help="最多补几天（分批跑用）")
     ap.add_argument("--n-days", default="1,5,20",
                     help="累计口径，逗号分隔（默认 1,5,20）。只验证时用 1,5 可省 1/3 时间")
+    # ★ 2026-11-29：页面 TYPES 有题材/概念/行业三档（17/15/14），
+    #   原脚本硬编码 17 ⇒ 切到"概念/行业"永远无数据。
+    ap.add_argument("--plate-type", type=int, default=17, choices=[17, 15, 14],
+                    help="板块口径：17=题材 / 15=概念 / 14=行业（默认 17）")
     ap.add_argument("--no-skip", action="store_true", help="不跳过已有日期")
     ap.add_argument("--dry-run", action="store_true", help="只统计待补天数")
     args = ap.parse_args()
@@ -65,7 +69,8 @@ def main():
         from app.flash.rules import is_trading_day, latest_completed_trading_day
         s = _dt.strptime(args.start, "%Y-%m-%d")
         e = _dt.strptime(args.end or str(latest_completed_trading_day())[:10], "%Y-%m-%d")
-        rows = db.fetch("SELECT DISTINCT date FROM topic_rotation WHERE plate_type=17") or []
+        rows = db.fetch("SELECT DISTINCT date FROM topic_rotation WHERE plate_type=%s",
+                        (args.plate_type,)) or []
         have = {str(r.get("date"))[:10] for r in rows if r.get("date")}
         n = cur = 0
         while s <= e:
@@ -88,8 +93,10 @@ def main():
     except ValueError:
         nds = (1, 5, 20)
     r = tr.backfill(args.start, args.end, n_days_list=nds, sleep_sec=args.sleep,
-                    skip_existing=not args.no_skip, max_days=args.max_days)
+                    skip_existing=not args.no_skip, max_days=args.max_days,
+                    plate_type=args.plate_type)
     print("\n=== 回补结果 ===")
+    print(f"  {'plate_type':10s} = {args.plate_type}")
     for k in ("ok", "start", "end", "n_days", "done", "written",
               "empty", "failed", "cost_sec", "aborted"):
         v = r.get(k)
@@ -100,8 +107,9 @@ def main():
         else:
             print(f"  {k:10s} = {v}")
     rows = db.fetch_one("SELECT COUNT(DISTINCT date) AS d, MIN(date) AS lo, "
-                        "MAX(date) AS hi, COUNT(*) AS n FROM topic_rotation")
-    print(f"\n当前 topic_rotation 覆盖: {rows}")
+                        "MAX(date) AS hi, COUNT(*) AS n FROM topic_rotation "
+                        "WHERE plate_type=%s", (args.plate_type,))
+    print(f"\n当前 topic_rotation 覆盖（plate_type={args.plate_type}）: {rows}")
     return 0 if r.get("ok") else 1
 
 

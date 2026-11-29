@@ -742,10 +742,17 @@ def task_topic_rotation():
     from app.flash.rules import latest_completed_trading_day
     from app import topic_rotation as tr
     d = str(latest_completed_trading_day())[:10]
-    r = tr.save(d, n_days_list=(1, 5, 20))
-    if not r.get("ok"):
-        return f"题材轮动: {d} 落库失败（{r.get('kinds')}）"
-    return f"题材轮动: {d} 写入 {r['written']} 行 {r.get('kinds')}"
+    # ★ 2026-11-29：页面 TYPES = 题材17 / 概念15 / 行业14，三档都要落
+    #   （原实现只写 17 ⇒ 页面切到概念/行业永远"无数据"）。
+    total, parts = 0, {}
+    for pt in (17, 15, 14):
+        r = tr.save(d, n_days_list=(1, 5, 20), plate_type=pt)
+        parts[pt] = int(r.get("written") or 0) if r.get("ok") else 0
+        total += parts[pt]
+    if not total:
+        return f"题材轮动: {d} 三档全部落库失败"
+    return (f"题材轮动: {d} 写入 {total} 行 "
+            f"（题材{parts[17]}/概念{parts[15]}/行业{parts[14]}）")
 
 
 def task_earnings_pressure():
