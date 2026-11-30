@@ -1090,14 +1090,24 @@
               <div class="text-sm font-semibold">盘面速览
                 <span class="text-[10px] text-muted font-normal">涨跌 · 主线 · 持仓</span>
               </div>
+              <!-- ★★ 2026-11-30（用户："工作台的我的持仓又停在了 9:35"）：
+                   行情冻结时原版只显示"盘中实时 · 09:35"，没人会主动拿当前时间比对
+                   ⇒ 两次（11-27 停 09:37、11-30 停 09:35）都是用户自己肉眼发现的。
+                   现按后端下发的 `stale`（盘中 + 距今 >300s）变红并**明说停更多久**。 -->
               <span class="text-[10px] font-mono cursor-help"
-                    :class="ovStyle?.from_snapshot ? 'text-amber-400' : 'text-muted'"
-                    :title="ovStyle?.from_snapshot
-                      ? `行情缓存来自收盘快照 ⇒ 数据是 ${ovStyle?.data_date || '上一交易日'} 收盘，不是今天的`
-                      : `行情时刻 ${ovStyle?.as_of || '—'}（后端内存缓存，盘中每 2~3 分钟刷新）`">
-                {{ ovStyle?.from_snapshot ? '收盘快照' : '盘中实时' }}<template
-                  v-if="ovStyle?.data_date"> · {{ ovStyle.data_date }}</template><template
-                  v-else-if="ovStyle?.as_of"> · {{ ovStyle.as_of }}</template>
+                    :class="ovStyle?.stale ? 'text-red-400 font-semibold'
+                      : (ovStyle?.from_snapshot ? 'text-amber-400' : 'text-muted')"
+                    :title="ovStyle?.stale
+                      ? `⚠ 行情已停更 ${Math.round((ovStyle?.age_sec || 0) / 60)} 分钟（最后 ${ovStyle?.as_of}）。查 /api/market/refresh-status 看 last_result（skip_mem=内存护栏误判 / incomplete=拉取不足 / error=异常）`
+                      : (ovStyle?.from_snapshot
+                        ? `行情缓存来自收盘快照 ⇒ 数据是 ${ovStyle?.data_date || '上一交易日'} 收盘，不是今天的`
+                        : `行情时刻 ${ovStyle?.as_of || '—'}（后端内存缓存，盘中每 2~3 分钟刷新）`)">
+                <template v-if="ovStyle?.stale">⚠ 停更 {{ Math.round((ovStyle?.age_sec || 0) / 60) }} 分钟 · {{ ovStyle?.as_of }}</template>
+                <template v-else>
+                  {{ ovStyle?.from_snapshot ? '收盘快照' : '盘中实时' }}
+                  <template v-if="ovStyle?.data_date"> · {{ ovStyle.data_date }}</template>
+                  <template v-else-if="ovStyle?.as_of"> · {{ ovStyle.as_of }}</template>
+                </template>
               </span>
             </div>
 

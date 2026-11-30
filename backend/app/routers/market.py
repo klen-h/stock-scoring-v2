@@ -253,6 +253,21 @@ def _size_style(stocks: Dict, index_pct: Optional[float]) -> Dict:
         #   休市日恢复 09-24 收盘快照时，`last_update` 被刻意设成"现在"
         #   （见 tencent._cache 结构注释）⇒ 用它会把昨天的数据标成今天，**谎报新鲜度**。
         data_ts = _cache.get("data_ts") or 0
+        # ★★ 2026-11-30（用户："工作台的我的持仓又停在了 9:35"）：
+        #   行情冻结时页面只显示"盘中实时 · 09:35"，没人会主动拿当前时间比对
+        #   ⇒ 用户是靠肉眼发现的（11-27 停 09:37 停 11 小时、这次停 09:35 又一天）。
+        #   这里直接把**停更判定**下发给前端，让它变红 + 明说"已停 N 分钟"。
+        #   口径：盘中（交易时段）且数据时刻距今 > 300 秒 ⇒ stale。
+        #   ⚠️ 非盘中一律不判 —— 收盘后缓存天然是最后一次快照，不是故障。
+        import time as _tm
+        _age = (round(_tm.time() - data_ts) if data_ts else None)
+        _stale = False
+        try:
+            if _age is not None and _age > 300:
+                from app.flash import rules as _fr
+                _stale = bool((_fr.get_china_market_status() or {}).get("is_open"))
+        except Exception:
+            _stale = False
         return {
             "available": True, "verdict": verdict, "label": label,
             "groups": [g for g in (g_big, g_mid, g_small) if g],
@@ -274,6 +289,9 @@ def _size_style(stocks: Dict, index_pct: Optional[float]) -> Dict:
             "data_date": _cache.get("data_date"),
             # True = 数据来自收盘快照（盘后/周末）⇒ 前端应标注"上一交易日"，别当成实时
             "from_snapshot": bool(_cache.get("from_snapshot")),
+            # ★★ 2026-11-30：停更监测（见上）——前端据此把"盘中实时"变成红色告警
+            "age_sec": _age,
+            "stale": _stale,
         }
     except Exception as e:
         print(f"[market] size style failed: {e}")          # ASCII（铁律⑥）

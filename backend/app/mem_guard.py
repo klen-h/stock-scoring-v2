@@ -25,8 +25,73 @@ import os
 import sys
 from typing import Optional
 
-# 与 `routers/system._MEM_LIMIT_MB` 同口径（Render 实例 500MB）
-_LIMIT_MB = float(os.environ.get("MEM_LIMIT_MB") or 500)
+
+def _cgroup_limit_mb() -> Optional[float]:
+    """容器内存限额（cgroup v2 / v1）。宿主机上通常是 `max` ⇒ 返回 None。"""
+    for p in ("/sys/fs/cgroup/memory.max",
+              "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            with open(p, "r", encoding="utf-8", errors="replace") as f:
+                v = (f.read() or "").strip()
+            if not v or v == "max":
+                continue
+            mb = int(v) / 1024.0 / 1024.0
+            # v1 在未设限额时会是一个天文数字（≈ 2^63）
+            if 0 < mb < 1024 * 1024:
+                return round(mb, 1)
+        except Exception:
+            continue
+    return None
+
+
+def _memtotal_mb() -> Optional[float]:
+    """整机物理内存（`/proc/meminfo` MemTotal）。非 Linux 返回 None。"""
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return round(int(line.split()[1]) / 1024.0, 1)   # kB → MB
+    except Exception:
+        pass
+    return None
+
+
+def detect_limit_mb() -> float:
+    """本进程的**内存上限（MB）** —— 自适应真实环境。
+
+    ★★ 2026-11-30（用户："工作台的我的持仓又停在了 9:35"）：
+      【病灶】原值硬编码 **500MB**（Render 500MB 实例的口径），而服务器已换成 2C2G：
+        进程 RSS 到 350MB（占 2GB 仅 17%）就被 `guard()` 判成「70% 高压」
+        ⇒ 每一轮 `refresh_all_stocks` 都被 `skip_mem` 跳过
+        ⇒ `_cache["stocks"]` 冻结在最后一次成功（11-30 09:35 / 11-27 09:37 同一形态，
+          两次都表现为"行情停在某个盘中时刻、一整天不动"）。
+      【为什么不能简单调大常量】那会在真正 500MB 的容器里放行 OOM。
+
+    【判定顺序】
+      1. `MEM_LIMIT_MB` 环境变量 —— 显式覆盖优先（Render/任意容器仍可钉死）
+      2. cgroup 限额 —— 容器里最准（能真实回答"平台会不会杀我"）
+      3. `/proc/meminfo` MemTotal × 0.7 —— 宿主机部署；留 30% 给 nginx/mysql/系统
+      4. 兜底 500 —— 非 Linux 或全读不到（fail-safe 回到原行为）
+    """
+    env = (os.environ.get("MEM_LIMIT_MB") or "").strip()
+    if env:
+        try:
+            v = float(env)
+            if v > 0:
+                return v
+        except ValueError:
+            pass
+    cg = _cgroup_limit_mb()
+    if cg and cg > 0:
+        return cg
+    tot = _memtotal_mb()
+    if tot and tot > 0:
+        return round(tot * 0.7, 1)
+    return 500.0
+
+
+# ★ 2026-11-30：改为自适应（见 `detect_limit_mb` 注释），不再是硬编码 500
+_LIMIT_MB = detect_limit_mb()
 # 软阈值：超过就跳重活（低于告警线 80%，留出反应余量）
 _SOFT_PCT = float(os.environ.get("MEM_SOFT_PCT") or 70)
 

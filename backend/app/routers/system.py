@@ -452,8 +452,14 @@ def trader_brief(phase: str = Query(None), refresh: bool = False,
 #   **不 list() 复制**）；RSS 使用率 >85% 时自动跳过最重的「GC 类型分布」自我保护。
 # ══════════════════════════════════════════════════════════════════════════
 
-# 内存上限（MB）。Render 免费/基础档为 500MB；可用环境变量覆盖以便换档后不改码。
-_MEM_LIMIT_MB = int(os.environ.get("MEM_LIMIT_MB") or 500)
+# 内存上限（MB）。
+# ★★ 2026-11-30：改为**自适应真实环境**（原来硬编码 500 = Render 500MB 口径，
+#   在 2C2G 服务器上把"占 17%"误判成"70% 高压" ⇒ 行情刷新永久被跳过）。
+#   判定顺序：MEM_LIMIT_MB 环境变量 → cgroup 限额 → /proc/meminfo × 0.7 → 500。
+#   与 `mem_guard._LIMIT_MB` 同源，避免"诊断说 500、护栏按 1400 算"的口径分裂。
+from app.mem_guard import detect_limit_mb as _detect_limit_mb
+
+_MEM_LIMIT_MB = int(_detect_limit_mb())
 
 # 上一次调用的快照（进程内）⇒ 供 diff 计算「谁在涨」。
 _MEM_SNAPSHOT: Dict = {"ts": 0.0, "rss_mb": None, "caches": {}}

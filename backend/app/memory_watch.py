@@ -264,7 +264,12 @@ def _maybe_alert(rec: Dict, snap: Dict, prev: Optional[Dict]) -> None:
         from app.routers.system import _MEM_LIMIT_MB
         limit = _MEM_LIMIT_MB
     except Exception:
-        limit = 500
+        # ★ 2026-11-30：兜底也走自适应，别再回到硬编码 500（会在 2G 机上误报高压）
+        try:
+            from app.mem_guard import detect_limit_mb
+            limit = detect_limit_mb()
+        except Exception:
+            limit = 500
     rss, pct = rec.get("rss_mb"), rec.get("used_pct")
     growth = rec.get("growth") or []
 
