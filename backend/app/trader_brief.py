@@ -1423,6 +1423,28 @@ def build_decision_card(refresh: bool = False) -> dict:
     except Exception as e:
         print(f"[decision-card] breadth regime failed: {e}")      # ASCII（铁律⑥）
 
+    # ★★ 2026-12-01（用户："隔夜美股表现、A50、日韩这些数据也用上，日报已经用上了。可以拿过来用"）：
+    #   **复用日报/工作台顶栏同一条链路** —— `macro.get_macro_panel()` +
+    #   `get_overnight_change()`，不新增任何数据源、不改任何抓取逻辑。
+    #   它算的是「自上次 A 股收盘以来各外盘的累计涨跌」（`_OVERNIGHT_KEYS` 14 项：
+    #   A50 / 纳指期货 / 道指·纳指·标普现货 / 日经 / KOSPI / 恒生科技 / 费半 /
+    #   中国金龙 / 伦铜 / 美元 / 人民币 / 布伦特 / 黄金），按 |涨跌| 降序。
+    #   ⚠️ macro 纪律①：**缺失就跳过，绝不填 0** ⇒ 没数据的品种不会出现在结论里。
+    _overnight = None
+    try:
+        from app import macro as _macro
+        _panel = _macro.get_macro_panel() or {}
+        _ov = _macro.get_overnight_change(_panel) or {}
+        if _ov.get("items"):
+            # ⚠️ **不要在这里按 |涨跌| 截断**：`items` 是按绝对值降序的，
+            #   `[:8]` 会把日经/道指/恒生科技这些"波动小但关键"的品种直接砍掉
+            #   （实测踩到：13 项里前 8 项不含 nikkei/us_dji/hstech）。
+            #   这里存**全量**，由 `verdict_text` 按「关键品种优先」挑选。
+            _overnight = {"base_time": _ov.get("base_time"),
+                          "items": _ov.get("items") or []}
+    except Exception as e:
+        print(f"[decision-card] overnight failed: {e}")            # ASCII（铁律⑥）
+
     # ★（第 ③ 项的 `_crowded` 已在持仓扫描之前取，见上方注释）
 
     res = {
@@ -1442,7 +1464,9 @@ def build_decision_card(refresh: bool = False) -> dict:
                         #   均线口径（`regime` 字段）仍是 gate/权重的唯一事实源，**没动**；
                         #   这里只是让用户同时看到"指数口径"和"板块广度口径"。
                         "breadth_regime": _breadth_reg,
-                        "regime_conflict": _regime_conflict(reg, _breadth_reg)},
+                        "regime_conflict": _regime_conflict(reg, _breadth_reg),
+                        # ★★ 2026-12-01：隔夜外盘（日报/顶栏同源，纯展示不进决策链）
+                        "overnight": _overnight},
         # ★★ 2026-11-30（第 ③ 项）：高位拥挤概况（risk=high 时前端要显眼提示）
         "crowded_watch": ({"risk": _crowded.get("risk"),
                            "verdict": _crowded.get("verdict"),
@@ -1533,6 +1557,33 @@ def verdict_text(card: dict, slot: str = "premarket") -> str:
                      % (card.get("regime") or "—"))
     if env.get("regime_conflict"):
         lines.append("⚠ " + str(env["regime_conflict"]))
+
+    # ③ 隔夜外盘（★★ 2026-12-01 用户："隔夜美股表现、A50、日韩这些数据也用上"）
+    #   口径 = **自上次 A 股收盘以来**各品种累计涨跌（`macro.get_overnight_change`），
+    #   不是"当日涨跌" —— 那才是真正会影响 A 股开盘的那部分。
+    #   ★★ 踩点：不能纯按 |涨跌| 取前 5。实测 12-01 的排序是
+    #     伦铜 -1.33% / 中国金龙 -1.27% / 纳指现货 +0.91% / 布伦特 -0.79% / 黄金 -0.74%
+    #     ⇒ **A50(-0.49%) 和日经(+0.08%) 被挤出**，而 A50 恰恰是对 A 股开盘最直接的。
+    #   ⇒ 先按「关键品种」固定取（A50 / 美股 / 日韩 / 恒科），再用异动大的补满。
+    _ov = (env.get("overnight") or {}).get("items") or []
+    if _ov:
+        _by_key = {i.get("key"): i for i in _ov}
+        _pick, _seen = [], set()
+        for _k in ("a50", "nasdaq", "us_ixic", "us_spx", "us_dji",
+                   "nikkei", "kospi", "hstech"):
+            _it = _by_key.get(_k)
+            if _it and _k not in _seen:
+                _pick.append(_it)
+                _seen.add(_k)
+        for _it in _ov:                      # 异动大的补满（伦铜/人民币等）
+            if len(_pick) >= 6:
+                break
+            if _it.get("key") not in _seen:
+                _pick.append(_it)
+                _seen.add(_it.get("key"))
+        lines.append("外盘（隔夜）：" + " · ".join(
+            "%s %+.2f%%" % (i.get("label"), float(i.get("pct") or 0))
+            for i in _pick[:6]))
 
     # ③ 高位拥挤（只在 risk=high 时说，避免天天报警）
     cw = card.get("crowded_watch") or {}
