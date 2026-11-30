@@ -3190,6 +3190,60 @@ async def rotation_candidates_loop():
         await asyncio.sleep(60)
 
 
+# ── 固定时点结论（★★ 2026-11-30，用户："哪些流程固定，直接固定时间触发即可"）──
+#   08:35 盘前定调 / 11:35 午盘复核 / 14:45 尾盘决断。
+#   为什么是这三个点：
+#     08:35 —— 盘前数据齐（隔夜外盘 + 昨日日批）而集合竞价（09:15）还没开始，
+#              这是**唯一还能改计划**的时刻；
+#     11:35 —— 早盘走完，午休 90 分钟是第二个可决策窗口
+#              （11-27 的教训：午休没有预案，13:00 开盘只能干看着）；
+#     14:45 —— 距收盘 15 分钟，决定留不留隔夜的最后时点
+#              （`t_trade` 的 14:50 强平在它**之后**，顺序不能反）。
+#   ⚠️ 只读 + 推送，不写业务表 ⇒ 不挂 `_heavy`（只读模式也该有结论）。
+_VERDICT_SLOTS_TS = (((8, 35), "premarket"), ((11, 35), "midday"), ((14, 45), "close"))
+VERDICT_TOLERANCE_MIN = 12       # 错过时点 12 分钟内仍补跑（进程重启/卡顿）
+
+
+def _push_verdict(text: str) -> bool:
+    """推企微（复用 `wechat.notify` 分类通道；brief = 简报类）。"""
+    if not text:
+        return False
+    try:
+        from app.flash.wechat import notify
+        return bool(notify("brief", "今日结论", text))
+    except Exception as e:
+        print(f"[scheduler] verdict push failed: {e}")       # ASCII（铁律⑥）
+        return False
+
+
+async def verdict_loop():
+    """固定时点合成决策卡结论并推送（08:35 / 11:35 / 14:45，幂等）。"""
+    while True:
+        try:
+            now = rules.beijing_now()
+            if rules.is_trading_day(now):
+                hm = now.hour * 60 + now.minute
+                for (h, m), slot in _VERDICT_SLOTS_TS:
+                    tgt = h * 60 + m
+                    if not (tgt <= hm < tgt + VERDICT_TOLERANCE_MIN):
+                        continue
+                    task_key = "verdict_" + slot
+                    if store.is_schedule_done(task_key):
+                        continue
+                    from app.trader_brief import build_decision_card, verdict_text
+                    # refresh=True：固定时点必须吃**当下**数据，不能命中 3 分钟缓存
+                    card = await asyncio.to_thread(build_decision_card, True)
+                    text = verdict_text(card, slot)
+                    ok = await asyncio.to_thread(_push_verdict, text)
+                    store.mark_schedule_done(task_key)
+                    status["last_verdict_" + slot] = now.isoformat()
+                    print(f"[scheduler] 结论推送 {slot}: pushed={ok} "
+                          f"stance={(card.get('stance') or {}).get('level')}")
+        except Exception as e:
+            print(f"[scheduler] verdict loop failed: {e}")    # ASCII（铁律⑥）
+        await asyncio.sleep(60)
+
+
 # ── 财务数据更新（每天凌晨检查，新报告期出现才拉取）──
 FINANCE_WINDOW = (200, 260)   # 北京时间 03:20-04:20
 
@@ -3619,6 +3673,9 @@ async def start():
              asyncio.create_task(people_watch_loop()),
              # ★★ 2026-11-30：题材候选池预热（只读计算，不挂 _heavy —— 见函数上方注释）
              asyncio.create_task(rotation_candidates_loop()),
+             # ★★ 2026-11-30：固定时点结论（08:35 / 11:35 / 14:45 推企微）——
+             #   只读 + 推送，不写业务表 ⇒ 不挂 _heavy
+             asyncio.create_task(verdict_loop()),
              *_heavy(industry_map_loop),
              *_heavy(mainline_loop),
              *_heavy(sector_snapshot_loop),

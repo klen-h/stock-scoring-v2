@@ -1241,14 +1241,22 @@ def workbench_day(date: str = Query(..., description="YYYY-MM-DD"),
 
 
 @router.get("/workbench/decision-card")
-def workbench_decision_card(user: dict = Depends(get_current_user)) -> Dict:
+def workbench_decision_card(user: dict = Depends(get_current_user),
+                            refresh: bool = Query(False)) -> Dict:
     """今日决策卡（规则引擎确定性聚合：做不做/做什么/做多少/错了怎么办/持仓扫描）。
 
     只读、无 LLM、无写入；生成失败返回 error 结构（工作台空状态兜底）。
+
+    ★★ 2026-11-30：加 `refresh` 开关 + 3 分钟缓存（用户："哪些流程固定，
+      直接固定时间触发即可"）。原来每次请求都现场算（实测 43~84s 本地跨区），
+      而 90% 的字段（市况/候选/白名单）当天不变。
+      · 前端常规加载不传 ⇒ 命中缓存，秒出
+      · 「重新生成」按钮传 `refresh=true` ⇒ 强制重算
+      · `scheduler.verdict_loop` 在 08:35/11:35/14:45 用 refresh 预生成并推企微
     """
     try:
         from app.trader_brief import build_decision_card
-        return build_decision_card()
+        return build_decision_card(refresh=refresh)
     except Exception as e:
         return {"error": str(e)[:200]}
 

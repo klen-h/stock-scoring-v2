@@ -21,6 +21,7 @@
 import json
 import os
 import re
+import time
 from datetime import datetime, timedelta, timezone
 
 from app.database import db
@@ -1079,14 +1080,31 @@ def _regime_conflict(ma_regime: str, breadth=None):
     return None
 
 
-def build_decision_card() -> dict:
+# ★★ 2026-11-30（用户："哪些流程固定，直接固定时间触发即可"）：**决策卡加缓存**。
+#   病灶：`/workbench/decision-card` 每次请求都现场算（实测 43~84s 本地跨区），
+#     每切一次盘前 tab 就重算一遍，而它 90% 的字段（市况/候选/白名单）当天不变。
+#   缓存键用**日期**：决策卡回答的是"今天怎么做"，跨日才需要重算。
+#   TTL 3 分钟：持仓扫描里的现价会随时间变，3 分钟内可接受。
+#   `refresh=True` 供调度器固定时点预生成 / 前端「重新生成」按钮强制刷新。
+_DC_CACHE = {"ts": 0.0, "key": "", "data": None}
+_DC_TTL = 180.0
+
+
+def build_decision_card(refresh: bool = False) -> dict:
     """今日决策卡（确定性规则聚合）：做不做/做什么/做多少/错了怎么办 + 持仓扫描。
 
     ★ 2026-09-25（交易方法论 P1，工作台盘前）：
       - 无 LLM：全部规则/数据聚合，确定性输出，只读不写库不发推送
       - 档位映射 _REGIME_STANCE；止损规则引用退出 v2 常量（口径单源）
       - 持仓扫描复用 portfolio_radar（alerts/主力阶段），环境匹配一句话
+    ★★ 2026-11-30：加 3 分钟缓存（见 `_DC_CACHE` 上方注释）；`refresh=True` 跳过。
     """
+    _today = beijing_now().strftime("%Y-%m-%d")
+    _now = time.time()
+    if (not refresh and _DC_CACHE.get("data") is not None
+            and _DC_CACHE.get("key") == _today
+            and _now - float(_DC_CACHE.get("ts") or 0) < _DC_TTL):
+        return _DC_CACHE["data"]
     from app.flash import rules as flash_rules
     from app.macro import get_macro_panel
     from app.strategies.recommendation import get_push_whitelist
@@ -1407,7 +1425,7 @@ def build_decision_card() -> dict:
 
     # ★（第 ③ 项的 `_crowded` 已在持仓扫描之前取，见上方注释）
 
-    return {
+    res = {
         "date": data.get("date"),
         "prev_tomorrow_watch": data.get("prev_tomorrow_watch"),
         "regime": reg,
@@ -1461,3 +1479,88 @@ def build_decision_card() -> dict:
         #   叠加当前 regime 暴露出来。零新增计算 + 10 分钟缓存；失败返回空结构。
         "strategy_quality": strategy_quality_cached(),
     }
+    _DC_CACHE.update({"ts": _now, "key": _today, "data": res})
+    return res
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  固定时点结论（★★ 2026-11-30）
+# ══════════════════════════════════════════════════════════════════════
+# 【为什么做】用户："哪些流程固定，直接固定时间触发即可，无需人工操作，
+#   直接得出结论及应对策略"。
+#   实测：**数据层早齐**（日批 62 任务 + 43 个常驻循环 + 观察器全部落库），
+#   缺的是「结论只在决策卡里、且要人打开页面才算」，而午盘/尾盘根本没有结论刷新。
+#   ⇒ 本函数把 `build_decision_card()` **已经算好的字段**串成一段话，
+#     由 `scheduler.verdict_loop` 在 08:35 / 11:35 / 14:45 推送。
+#
+# 【纪律·三条】
+#   ① **不新造判据**：所有字段来自决策卡，阈值/档位/止损规则都是各模块自己的定义
+#      （项目红线：不造未经检验的闸门）
+#   ② 必须标注"规则推论、非回测验证" —— 否则会被读成信号
+#   ③ 缺字段就**跳过那一段**，绝不填 0 或猜（缺失 ≠ 中性）
+_VERDICT_SLOTS = {
+    "premarket": ("08:35", "盘前定调"),
+    "midday": ("11:35", "午盘复核"),
+    "close": ("14:45", "尾盘决断"),
+}
+
+
+def verdict_text(card: dict, slot: str = "premarket") -> str:
+    """决策卡 → 一段可执行的结论（**纯规则拼接，无 LLM**）。"""
+    if not card or card.get("error"):
+        return ""
+    hhmm, label = _VERDICT_SLOTS.get(slot, ("", "结论"))
+    lines = ["**%s %s**" % (label, hhmm), ""]
+
+    # ① 做不做（核心）
+    st = card.get("stance") or {}
+    if st.get("level"):
+        _w = str(st.get("why") or "").strip()
+        lines.append("**结论：%s**%s" % (st["level"], (" — " + _w) if _w else ""))
+
+    # ② 市况：两套口径并列（②的成果）+ 冲突说明
+    env = card.get("environment") or {}
+    br = env.get("breadth_regime") or {}
+    if br.get("label"):
+        _up = round((br.get("up_ratio") or 0) * 100)
+        lines.append("市况：均线 %s / 板块广度 %s（%d%% 板块上涨）"
+                     % (card.get("regime") or "—", br["label"], _up))
+    if env.get("regime_conflict"):
+        lines.append("⚠ " + str(env["regime_conflict"]))
+
+    # ③ 高位拥挤（只在 risk=high 时说，避免天天报警）
+    cw = card.get("crowded_watch") or {}
+    if cw.get("risk") == "high":
+        lines.append("⚠ 高位拥挤：" + str(cw.get("verdict") or ""))
+
+    # ④ 政策（有事件才说）
+    for e in ((card.get("policy_pulse") or {}).get("events") or [])[:2]:
+        _secs = "、".join(s.get("name") for s in (e.get("sectors") or [])[:4]
+                          if s.get("name"))
+        lines.append("政策：%s%s%s" % (e.get("actor") or "", e.get("theme") or "",
+                                     (" → " + _secs) if _secs else ""))
+
+    # ⑤ 候选（评分 Top3，仅"看什么"不是"买什么"）
+    cands = ((card.get("do") or {}).get("candidates") or [])[:3]
+    if cands:
+        lines.append("候选：" + "、".join(
+            ("%s %s" % (c.get("name") or c.get("code") or "",
+                        c.get("total_score") or "")).strip() for c in cands))
+
+    # ⑥ 盯盘关键位（前 3 只）
+    items = ((card.get("watch_radar") or {}).get("items") or [])[:3]
+    if items:
+        lines.append("盯盘：" + "；".join(
+            "%s R%s/S%s" % (i.get("name") or i.get("code") or "",
+                            i.get("resistance"), i.get("support")) for i in items))
+
+    # ⑦ 错了怎么办（纪律，永不可省）
+    iw = card.get("if_wrong") or {}
+    if iw.get("stop_rule"):
+        lines.append("纪律：" + str(iw["stop_rule"]))
+    if iw.get("retreating"):
+        lines.append("⚠ " + str(iw["retreating"]))
+
+    lines.append("")
+    lines.append("⚠️ 规则推论，**非回测验证**；不构成买卖建议。")
+    return "\n".join(lines)

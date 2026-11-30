@@ -137,7 +137,12 @@ export const getWorkbenchDayIndex = (days = 30) => http.get('/system/workbench/d
 
 export const getWorkbenchDay = (date) => http.get('/system/workbench/day', { params: { date }, timeout: 30000 })
 
-export const getWorkbenchDecisionCard = () => http.get('/system/workbench/decision-card', { timeout: 30000 })
+// ★★ 2026-11-30：加 `refresh` —— 后端已加 3 分钟缓存（原来每次请求都现场算 43~84s）。
+//   常规加载不传 ⇒ 命中缓存秒出；「重新生成」按钮传 true ⇒ 强制重算。
+//   timeout 30s → 60s：首次冷算（缓存空）可能较久，线上同区一般数秒。
+export const getWorkbenchDecisionCard = (refresh = false) =>
+  http.get('/system/workbench/decision-card',
+    { params: refresh ? { refresh: true } : {}, timeout: 60000 })
 
 // ★ 2026-10-22：盘中「变化检测器」——8 档规则采样（零 LLM，09:45~14:45）
 

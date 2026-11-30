@@ -2014,14 +2014,15 @@
               </div>
               <!-- ★ 2026-09-25：按钮**常显**（原先只在 dcErr 时出现）—— 决策卡只按当日缓存一次，
                    用户需要能随时主动重算（如盘前数据更新后）。 -->
-              <button @click="loadDecisionCard()" :disabled="dcLoading"
+              <!-- ★ 2026-11-30：「重新生成」= 强制绕过 3 分钟缓存 -->
+              <button @click="loadDecisionCard(true)" :disabled="dcLoading"
                       class="px-2 py-0.5 rounded bg-accent/20 text-accent text-xs disabled:opacity-50">
                 {{ dcLoading ? '生成中…' : (dcErr ? '生成今日决策卡' : '重新生成') }}</button>
             </div>
             <div v-if="dcLoading" class="text-muted text-xs">生成中…</div>
             <div v-else-if="dcErr" class="text-xs">
               <div class="text-red-400 mb-1">生成失败：{{ dcErr }}</div>
-              <button class="px-2 py-0.5 rounded border border-border text-muted" @click="loadDecisionCard()">重试</button>
+              <button class="px-2 py-0.5 rounded border border-border text-muted" @click="loadDecisionCard(true)">重试</button>
             </div>
             <template v-else-if="dc">
               <!-- ★★ 2026-11-08（看盘序 A1b）：昨日日报的"明日关注"——盘前正是消费时刻。
@@ -6565,11 +6566,12 @@ function shortDiagType(s) {
   return t.length > 14 ? `${t.slice(0, 14)}…` : t
 }
 // ★ A2 隔夜与今日：财经日历今日事件（防御性渲染，字段以接口实际返回为准）
-async function loadDecisionCard() {
+async function loadDecisionCard(refresh = false) {
   dcLoading.value = true
   dcErr.value = ''
   try {
-    const { data } = await getWorkbenchDecisionCard()
+    // ★ 2026-11-30：`refresh=true` 只用于「重新生成」按钮；常规加载走后端 3 分钟缓存
+    const { data } = await getWorkbenchDecisionCard(refresh)
     if (data && data.error) { dcErr.value = data.error; dc.value = null }
     else dc.value = data
   } catch (e) {
