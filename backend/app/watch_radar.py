@@ -221,45 +221,72 @@ def remove_target(code: str) -> bool:
 
 
 # ────────────────────────── 关键位 ──────────────────────────
-def _low_5d(code: str, day: str) -> Optional[float]:
-    """近 5 个交易日最低价（日线）。取不到返回 None（降级，不猜）。"""
+def _kline_context(code: str, day: str) -> Dict:
+    """一次取日 K，返回**近5日低点** + **最近一个交易日的收盘价**。
+
+    ★★★ 2026-12-01 修（真 bug，实测 000725）：
+      `compute_levels` 原来拿行情快照的 `q["prev_close"]` 当昨收，而快照里的
+      `prev_close` 永远是「**再上一个**交易日」的收盘 —— 12-01 凌晨用 11-30 的快照：
+        · 快照 `prev_close` = **4.80**（= 11-27 收盘）
+        · 12-01 真正的"昨收" = **11-30 收盘 4.76**
+      ⇒ 阻力位全天错成 4.80（差 0.84%），突破/跌破判定整体偏移，
+        AI 也跟着说「现价 4.76 低于昨收 4.80」——**其实 4.76 就是昨收**。
+      ⇒ 阻力必须用**日 K 里 `date < day` 的最后一条 close**。
+
+    ⚠️ 取不到返回 `{}`，调用方沿用传入的 `prev_close`（降级，不猜）。
+    """
     try:
         from app import tencent
         ks = tencent.get_kline(code, period="day", count=12) or []
-        lows = []
-        for k in ks:
-            d = str(k.get("date") or k.get("day") or "")[:10]
-            if d and d < day:                      # 只要 day 之前的
-                v = k.get("low")
-                try:
-                    f = float(v)
-                except (TypeError, ValueError):
-                    continue
-                lows.append((d, f))
-        lows.sort(key=lambda x: x[0])
-        tail = [f for _, f in lows[-5:]]
-        return min(tail) if tail else None
     except Exception as e:
-        print(f"[watch-radar] kline low failed {code}: {str(e)[:70]}")
-        return None
+        print(f"[watch-radar] kline ctx failed {code}: {str(e)[:70]}")   # ASCII（铁律⑥）
+        return {}
+    lows, last_d, last_c = [], None, None
+    for k in ks:
+        d = str(k.get("date") or k.get("day") or "")[:10]
+        if not d or d >= day:          # 只要 day 之前的
+            continue
+        try:
+            lows.append((d, float(k.get("low"))))
+        except (TypeError, ValueError):
+            pass
+        try:
+            last_d, last_c = d, float(k.get("close"))   # 循环按日期升序 ⇒ 最后一条最近
+        except (TypeError, ValueError):
+            pass
+    lows.sort(key=lambda x: x[0])
+    tail = [f for _, f in lows[-5:]]
+    return {"low5": min(tail) if tail else None,
+            "last_close": last_c, "last_date": last_d}
+
+
+def _low_5d(code: str, day: str) -> Optional[float]:
+    """近 5 个交易日最低价（日线）。取不到返回 None（降级，不猜）。"""
+    return _kline_context(code, day).get("low5")
 
 
 def compute_levels(code: str, day: str, prev_close: float) -> Dict:
     """算当日支撑/阻力并落库（每天一次，盘中只读）。"""
     if not prev_close or prev_close <= 0:
         return {}
-    low5 = _low_5d(code, day)
-    support = min(prev_close, low5) if low5 else prev_close
-    resistance = prev_close
+    # ★ 2026-12-01：一次取 K 线，同时拿“近5日低”和“真实昨收”（见 `_kline_context` 注释）
+    kc = _kline_context(code, day)
+    low5 = kc.get("low5")
+    real_prev = kc.get("last_close") or prev_close
+    support = min(real_prev, low5) if low5 else real_prev
+    resistance = real_prev
 
     row = {
         "date": day, "code": code,
         "support": round(support, 3), "resistance": round(resistance, 3),
-        "s_src": ("近5日低点" if (low5 and low5 < prev_close) else "昨收"),
+        "s_src": ("近5日低点" if (low5 and low5 < real_prev) else "昨收"),
         "r_src": "昨收",
         "detail_json": json.dumps({
-            "prev_close": round(prev_close, 3),
+            "prev_close": round(real_prev, 3),
             "low_5d": round(low5, 3) if low5 else None,
+            "prev_date": kc.get("last_date"),        # 昨收取自哪一天
+            # 快照里的 prev_close（可能是「上上日」）—— 留档，方便以后排查同类偏移
+            "snap_prev_close": round(prev_close, 3),
         }, ensure_ascii=False),
         "created_at": _now(),
     }
@@ -374,7 +401,10 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
             continue
 
         lv = lv_map.get(code) or {}
-        if not lv:
+        # ★ 2026-12-01：`detail_json` 里没有 `prev_date` 的是**旧格式坏数据**
+        #   （阻力用了「上上日」收盘，见 `_kline_context` 注释）⇒ 读到就重算覆盖。
+        #   这是一次性自愈：重算后的记录带 `prev_date`，之后不再触发。
+        if not lv or "prev_date" not in str(lv.get("detail_json") or ""):
             lv = compute_levels(code, d, prev)
         R = lv.get("resistance") or 0
         S = lv.get("support") or 0
