@@ -1521,10 +1521,16 @@ def verdict_text(card: dict, slot: str = "premarket") -> str:
     # ② 市况：两套口径并列（②的成果）+ 冲突说明
     env = card.get("environment") or {}
     br = env.get("breadth_regime") or {}
-    if br.get("label"):
-        _up = round((br.get("up_ratio") or 0) * 100)
+    _bl = str(br.get("label") or "")
+    if _bl and _bl != "未知" and br.get("up_ratio") is not None:
         lines.append("市况：均线 %s / 板块广度 %s（%d%% 板块上涨）"
-                     % (card.get("regime") or "—", br["label"], _up))
+                     % (card.get("regime") or "—", _bl,
+                        round(float(br["up_ratio"]) * 100)))
+    elif _bl or card.get("regime"):
+        # ★ 2026-12-01 实测：新交易日**盘前** plate_daily_zz 还没落库 ⇒ 广度=未知。
+        #   这时绝不能打"0% 板块上涨" —— 那会被读成"全市场都在跌"（实测踩到）。
+        lines.append("市况：均线 %s / 板块广度 **未生成**（当日板块快照未落库）"
+                     % (card.get("regime") or "—"))
     if env.get("regime_conflict"):
         lines.append("⚠ " + str(env["regime_conflict"]))
 
@@ -1548,11 +1554,44 @@ def verdict_text(card: dict, slot: str = "premarket") -> str:
                         c.get("total_score") or "")).strip() for c in cands))
 
     # ⑥ 盯盘关键位（前 3 只）
+    #   ★ 2026-12-01 实测：新交易日盘前 `watch_level` 还没算 ⇒ R/S 全是 None，
+    #     原样拼会输出 "RNone/SNone"（脏读数）。有值的才列，全无值时如实说"未生成"。
     items = ((card.get("watch_radar") or {}).get("items") or [])[:3]
-    if items:
+    _with_lv = [i for i in items
+                if i.get("resistance") is not None or i.get("support") is not None]
+    if _with_lv:
         lines.append("盯盘：" + "；".join(
             "%s R%s/S%s" % (i.get("name") or i.get("code") or "",
-                            i.get("resistance"), i.get("support")) for i in items))
+                            i.get("resistance") if i.get("resistance") is not None else "—",
+                            i.get("support") if i.get("support") is not None else "—")
+            for i in _with_lv))
+    elif items:
+        lines.append("盯盘：%d 只，当日关键位**尚未生成**（等首次扫描）" % len(items))
+
+    # ⑧★ 观察器判读（用户："还是不够，尤其是要结合观察器的内容"）
+    #   只列 **alert / warn** 两块（需要动作 / 值得注意），`ok` 汇总成一句，
+    #   `unavailable` 单独说明数量 —— 绝不把它当成"正常"（缺失≠中性）。
+    try:
+        from app.observer_digest import digest as _od
+        _d = _od(card.get("date"))
+        # ★ 2026-12-01：`info` 也要列 —— "风格分化 -8.3pp ⇒ 创业板强" 是有价值的
+        #   判断依据，只汇总 `ok`（无异常）才是对的。
+        for x in (_d.get("items") or []):
+            if x.get("state") in ("alert", "warn", "info"):
+                lines.append("%s%s：%s"
+                             % ("⚠ " if x["state"] == "alert" else "· ",
+                                x.get("label"), x.get("text")))
+        _nok = int(_d.get("n_ok") or 0)
+        if _nok:
+            lines.append("其余 %d 项观察器正常" % _nok)
+        # ★ 2026-12-01：说清**哪几项**取不到 —— "2 项取不到"和"2 项没检查"是两件事，
+        #   盘前最常见的成因是当日数据还没落库（等日批/首次扫描），用户要能判断。
+        _miss = [str(x.get("label")) for x in (_d.get("items") or [])
+                 if x.get("state") == "unavailable"]
+        if _miss:
+            lines.append("（%s 当日数据未落库，未计入）" % "、".join(_miss))
+    except Exception as e:
+        print(f"[decision-card] observer digest failed: {e}")     # ASCII（铁律⑥）
 
     # ⑦ 错了怎么办（纪律，永不可省）
     iw = card.get("if_wrong") or {}
