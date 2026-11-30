@@ -491,16 +491,22 @@ _AI_SYSTEM = """你在帮一个人盯 A 股，角色是"有经验的朋友在旁
    · 上涨家数远多于下跌（普涨）⇒ 个股突破大概率随大流，可轻描淡写
    · 下跌家数远多于上涨（普跌）⇒ 个股突破是逆势强度，值得说
    · 指数大跌时的个股跌破 ⇒ 多半是系统性的，不是个股自身问题
-9. **持仓票**（事实里有"持仓成本"就是持仓；没有就是只看不买的自选）：
-   · **第一个分句必须先说持仓盈亏**（如"这笔还浮盈 28%"或"已经亏了 8%"），
-     然后才说走势。**不许只评"幅度小/信号弱"就完事** —— 那是自选票的说法
-   · "浮动盈亏%"是**现在**；"若跌到支撑时盈亏%"是**假设继续跌到支撑**（没这字段就没有）：
-     - 现在浮盈、跌到支撑为负 ⇒ 说"跌到支撑就转为亏损"
-     - 现在已经亏、跌到支撑更亏 ⇒ 说"继续跌到支撑亏损会扩大到 X%"
-     - 见到"支撑状态:已跌破" ⇒ 只直说**已跌破**，**不许再讲"跌到支撑"**（已经在里面了）
+9. **持仓票**（事实里有 `持仓` 对象就是持仓；没有就是只看不买的自选）：
+   · **第一个分句必须先说持仓盈亏**，并且**只能引用 `持仓.盈亏%` 这一个数**。
+     同层的 `距阻力% / 距支撑% / 距涨停%` 是**价位距离，不是盈亏**，
+     混用会出错（实测：浮盈 2.44% 被说成"浮盈 2.67%"，那是距阻力）
+   · `持仓.盈亏%` 是**现在**；`持仓.若跌到支撑时盈亏%` 是**假设继续跌到支撑**：
+     - 现在浮盈、跌到支撑为负 ⇒ "跌到支撑就转为亏损"
+     - 现在已经亏、跌到支撑更亏 ⇒ "继续跌到支撑亏损会扩大到 X%"
+     - 见到 `持仓.支撑 = 已跌破` ⇒ 只直说**已跌破**，不许再讲"跌到支撑"
      ⚠️ 不要照抄上面句式，按实际有的字段选；都对不上就只报数字
    · 但**仍然禁止任何买卖建议** —— 不许说加仓/减仓/割肉/补仓/持有/离场
    · 自选票只说走势强弱，不要暗示"可以买"
+10. **今日已发生**（同一只票今天早些时候推过的信号）：
+    · 有这个字段 ⇒ 说清先后关系（如"早盘突破过，现在又出现托单承接"），
+      **不要当成第一次看到**
+    · 结合历史判断是**加强**（同方向反复）还是**抵消**（方向相反，如先突破后跌破）
+    · 没有这个字段 ⇒ 就是今天第一次，**一个字都别提"之前/早盘/上周"**
 
 【判断参考】突破/跌破看幅度与位置；压单看它是否挡住上行；托单看是否只托不拉。
 但这些都是参考，不要为了凑话说而编理由。宁可只说半句，也不要补一个没根据的形容。"""
@@ -565,6 +571,39 @@ def _market_context() -> Dict:
     return out
 
 
+def _today_timeline(codes: List[str], day: str = None) -> Dict[str, List[Dict]]:
+    """当日**已推**信号时间线（按 code 分组）—— 给 AI 做"这只票今天发生过什么"的记忆。
+
+    【为什么需要】`scan_once` 的去重键是 `(date, code, kind)`，即
+    **同票同类型每天只推一次，但不同类型仍会再推**。实测 11-30：
+      `000725 京东方Ａ` 09:15 breakout（突破）→ 10:46 wall_bid（大额托单）
+    而 AI 每次调用都是**无状态**的 ⇒ 10:46 那次它不知道早盘突破过，
+    只能孤立地说"出现了托单"，说不出"早盘突破之后又出现托单承接"这种连贯判断。
+
+    【为什么一次查全表】实测一天 15 条，按 code 逐个查纯属浪费往返（远程库 0.3~0.9s/次）。
+    """
+    d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
+    try:
+        rows = db.fetch(
+            f"SELECT code, kind, detail, pushed_at FROM {_T_LOG} "
+            f"WHERE date=%s ORDER BY pushed_at", (d,)) or []
+    except Exception as e:
+        print(f"[watch-radar] timeline read failed: {str(e)[:70]}")     # ASCII（铁律⑥）
+        return {}
+    want = {str(c) for c in codes}
+    out: Dict[str, List[Dict]] = {}
+    for r in rows:
+        c = str(r.get("code") or "")
+        if c not in want:
+            continue
+        out.setdefault(c, []).append({
+            "时间": str(r.get("pushed_at") or "")[11:16],
+            "类型": _AI_KIND_CN.get(str(r.get("kind")), str(r.get("kind"))),
+            "详情": str(r.get("detail") or "")[:60],
+        })
+    return out
+
+
 def ai_comment(signals: List[Dict], day: str = None) -> str:
     """把盯盘信号解读成一句人话。**失败返回空串**（调用方回退模板）。
 
@@ -573,6 +612,8 @@ def ai_comment(signals: List[Dict], day: str = None) -> str:
     if not signals:
         return ""
     try:
+        # ★ 2026-12-01（对话记忆）：当日该票已推过的信号 —— 一次查全表再分组
+        _tl = _today_timeline([str(s.get("code")) for s in signals], day)
         facts = []
         for s in signals:
             prev = float(s.get("prev_close") or 0)
@@ -608,21 +649,26 @@ def ai_comment(signals: List[Dict], day: str = None) -> str:
             _cost = float(s.get("cost") or 0)
             if _cost > 0 and price > 0:
                 _pnl = (price / _cost - 1) * 100
-                it["持仓成本"] = round(_cost, 2)
-                it["浮动盈亏%"] = round(_pnl, 2)
-                # 实测：只给"成本+盈亏"这两个数，AI 会跳过不看，直接去评"幅度小"。
-                # 多给一个**结论性**字段，它才会把持仓当成判断的第一顺位。
-                it["持仓状态"] = ("浮盈" if _pnl > 0.5
-                                  else ("亏损" if _pnl < -0.5 else "基本持平"))
+                # ⚠️ **必须收进子对象**：原来平铺成 `持仓成本/浮动盈亏%/持仓状态`，
+                #   和 `涨跌幅%/距涨停%/距支撑%/距阻力%` 挤在同一层 —— 六个百分比
+                #   长得几乎一样，实测 AI 把「距阻力 2.67%」说成「浮盈 2.67%」
+                #   （真实浮盈是 2.44%）。结构化以后语义唯一，不会串。
+                _hold = {
+                    "成本": round(_cost, 2),
+                    "盈亏%": round(_pnl, 2),
+                    # 只给数字它不看，给结论它就当第一顺位（实测）
+                    "状态": ("浮盈" if _pnl > 0.5
+                             else ("亏损" if _pnl < -0.5 else "基本持平")),
+                }
                 # ⚠️ **只在支撑仍在下方的时给这个字段**。`breakdown` 信号意味着
                 #   `price <= support`，此时"跌到支撑的盈亏"反而比现价**更好**
                 #   ⇒ 实测 AI 说出"已亏 8%，跌破支撑亏损会扩大到 7.1%"（越来越少）。
-                #   字段语义错了，AI 只会照抄错误 —— 又一次"代码算好再给"。
                 _sup = float(s.get("support") or 0)
                 if _sup > 0 and price > _sup:
-                    it["若跌到支撑时盈亏%"] = round((_sup / _cost - 1) * 100, 2)
+                    _hold["若跌到支撑时盈亏%"] = round((_sup / _cost - 1) * 100, 2)
                 elif _sup > 0 and price <= _sup:
-                    it["支撑状态"] = "已跌破"
+                    _hold["支撑"] = "已跌破"
+                it["持仓"] = _hold
             # ★ 量能/委差：不给就会编（实测"放量"是幻觉）
             if s.get("volume_ratio") is not None:
                 it["量比"] = s["volume_ratio"]
@@ -631,6 +677,13 @@ def ai_comment(signals: List[Dict], day: str = None) -> str:
             if s.get("amount"):
                 it["成交额万"] = round(float(s["amount"]) / 1e4, 0) \
                     if float(s["amount"]) > 1e6 else s["amount"]
+            # ★★ 2026-12-01（对话记忆）：这只票今天早些时候发生过什么。
+            #   排除同类型：`scan_once` 的去重键是 (date, code, kind)，
+            #   同类型不会重复推；但手动重复扫描时库里可能已有当前这条 ⇒ 滤掉。
+            _hist = [h for h in (_tl.get(str(s.get("code"))) or [])
+                     if h.get("类型") != _AI_KIND_CN.get(s.get("kind"))]
+            if _hist:
+                it["今日已发生"] = _hist[-4:]      # 最多 4 条，避免把 prompt 撑长
             it["规则判定"] = str(s.get("detail") or "")
             facts.append(it)
 
