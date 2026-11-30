@@ -2146,6 +2146,34 @@
                 </div>
               </template>
               <div v-else class="text-xs text-muted mb-2">暂无立场结论（决策卡缺 stance 字段）</div>
+              <!-- ★★ 2026-11-30（做 ②）：**两套市况口径并列 + 冲突提示**。
+                   均线口径（dc.regime）是 REGIME_ALLOWED/仓位档位/评分权重的唯一事实源，
+                   **没有动**；这里把「板块广度口径」摆出来做对照 ——
+                   实测 11-27 全市场 99% 板块上涨（avg +6.32%），均线口径却判 defensive，
+                   正是 SIGNAL_STATUS 里"判市滞后、防御期少赚 10.65pt"的成因。
+                   为什么要摆给用户看而不是替用户改：改 gate 会污染评分榜/观察池口径，
+                   而且改判据必须重新预登记 —— 所以先让冲突**可见**。 -->
+              <div v-if="dc.environment?.breadth_regime || dc.environment?.regime_conflict"
+                   class="flex items-center gap-1.5 flex-wrap mb-2 text-[11px]">
+                <span class="text-muted shrink-0">市况口径</span>
+                <span class="px-1.5 py-0.5 rounded border border-border bg-white/5 text-gray-300 shrink-0">
+                  均线 {{ dc.regime || '—' }}
+                </span>
+                <span v-if="dc.environment?.breadth_regime"
+                      class="px-1.5 py-0.5 rounded border shrink-0 cursor-help"
+                      :class="dc.environment.breadth_regime.level > 0
+                        ? 'border-rise/30 bg-rise/10 text-rise'
+                        : dc.environment.breadth_regime.level < 0
+                          ? 'border-fall/30 bg-fall/10 text-fall'
+                          : 'border-border bg-white/5 text-muted'"
+                      :title="`104 个行业板块横截面：平均 ${dc.environment.breadth_regime.avg_pct}%，上涨占比 ${Math.round((dc.environment.breadth_regime.up_ratio || 0) * 100)}%（n=${dc.environment.breadth_regime.n}）`">
+                  广度 {{ dc.environment.breadth_regime.label }}
+                  <span class="opacity-70">{{ Math.round((dc.environment.breadth_regime.up_ratio || 0) * 100) }}%</span>
+                </span>
+                <span v-if="dc.environment?.regime_conflict" class="text-amber-400/90 leading-snug">
+                  ⚠ {{ dc.environment.regime_conflict }}
+                </span>
+              </div>
               <!-- 做多少 / 错了怎么办 -->
               <!-- ★★ 2026-09-25 用户："今日决策卡的战法内容也可以摘出来" ——
                    「做什么（白名单/候选）」「回避」「战法质量（含绩效表）」已**整体摘到

@@ -1038,6 +1038,47 @@ def _merged_buy_list(whitelist_cn: list) -> list:
         return []
 
 
+# ★★ 2026-11-30（做 ②）：两套市况口径**并存 + 冲突提示**。
+#
+# 【为什么必须"并存"而不是"换掉"】
+#   `market_regime`（沪深300 均线）是 `REGIME_ALLOWED` / `REGIME_POSITION` /
+#   评分权重的**唯一事实源**，被评分榜 50 只 + 观察池 + 闸门复用
+#   ⇒ 改它会污染全局口径（项目对这条有明确纪律，见下方春节例外注释）。
+#
+# 【但它确实滞后，且有实证】
+#   实测 2026-11-27：104 个板块 avg **+6.32%**、**99% 板块上涨**，
+#   而 `market_regime` 判 `defensive` —— 全市场暴涨日说"防御"。
+#   这正是 `SIGNAL_STATUS` 里"判市滞后、防御期少赚 10.65pt"的成因。
+#   广度口径（`topic_rotation._regime`，104 板块横截面）回答的是
+#   "多少板块在涨" ⇒ 更贴近"今天做题材能不能赚钱"
+#   （指数被权重拉红、但 80% 板块在跌的日子，做题材是亏钱的）。
+#
+# ⇒ 决策卡**并列两个读数**，方向相反时明确说"两套口径打架"，让人自己判断，
+#   而不是替用户拍板（拍板就要改 gate，那是另一件事，且要重新预登记）。
+_BEARISH_REGIMES = ("defensive", "neutral_bearish")
+
+
+def _regime_conflict(ma_regime: str, breadth=None):
+    """两套市况口径是否打架 ⇒ 返回人话说明；一致 / 数据不足返回 None。"""
+    if not breadth or breadth.get("level") is None:
+        return None
+    try:
+        lv = int(breadth.get("level") or 0)
+    except (TypeError, ValueError):
+        return None
+    if lv == 0:
+        return None
+    ma = str(ma_regime or "")
+    _up = round((breadth.get("up_ratio") or 0) * 100)
+    if ma in _BEARISH_REGIMES and lv > 0:
+        return ("均线口径判「%s」，但板块广度是「%s」（%d%% 板块上涨）"
+                "⇒ 判市可能滞后于盘面，别只看指数" % (ma, breadth.get("label"), _up))
+    if ma == "offensive" and lv < 0:
+        return ("均线口径判「%s」，但板块广度是「%s」（仅 %d%% 板块上涨）"
+                "⇒ 指数可能被权重拉红，多数板块在跌" % (ma, breadth.get("label"), _up))
+    return None
+
+
 def build_decision_card() -> dict:
     """今日决策卡（确定性规则聚合）：做不做/做什么/做多少/错了怎么办 + 持仓扫描。
 
@@ -1337,6 +1378,16 @@ def build_decision_card() -> dict:
         watch = _f[1].result()
         protos = _f[2].result()
 
+    # ★★ 2026-11-30（做 ②）：并列的第二套市况口径（104 板块广度）。
+    #   只查 1 条 SQL（`plate_daily_zz`），且已在 `topic_rotation._regime` 内做过
+    #   "取不到就返回 level=0/未知"的降级 ⇒ 失败也只让该字段为 None，不影响整卡。
+    _breadth_reg = None
+    try:
+        from app.topic_rotation import _regime as _tr_regime
+        _breadth_reg = _tr_regime(data.get("date"))
+    except Exception as e:
+        print(f"[decision-card] breadth regime failed: {e}")      # ASCII（铁律⑥）
+
     return {
         "date": data.get("date"),
         "prev_tomorrow_watch": data.get("prev_tomorrow_watch"),
@@ -1349,7 +1400,12 @@ def build_decision_card() -> dict:
                    "single_cap": stance[2], "why": stance[3]},
         "environment": {"temperature": temp,
                         "emotion_verdict": emotion_verdict,
-                        "emotion_detail": emotion_detail},
+                        "emotion_detail": emotion_detail,
+                        # ★★ 2026-11-30（做 ②）：并列的第二套市况口径 + 冲突说明。
+                        #   均线口径（`regime` 字段）仍是 gate/权重的唯一事实源，**没动**；
+                        #   这里只是让用户同时看到"指数口径"和"板块广度口径"。
+                        "breadth_regime": _breadth_reg,
+                        "regime_conflict": _regime_conflict(reg, _breadth_reg)},
         # ★ 2026-09-27：`merged` = 合并买入清单（战法命中个股 × 闸门就绪度）。
         #   与 `whitelist`（仅战法名）/`candidates`（仅评分 Top3）并存，前端可择优渲染。
         "do": {"whitelist": wl, "candidates": candidates, "avoid": avoid,
