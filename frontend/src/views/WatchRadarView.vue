@@ -135,13 +135,40 @@
          原来每张卡占满整行，2 只要滚两屏；现在一行两张，盘口卖/买仍并排、高度不变。 -->
     <!-- ★ 2026-11-29：瀑布流（原生 CSS 多列，columns-2 + break-inside-avoid）——
          收起/展开卡片时下方自动补位；多列下 grid 的行对齐失效，间距改用卡片自身 mb-3 -->
+    <!-- ★★ 2026-11-30：自定义顺序时的「恢复默认」入口（放在 columns 外，
+         否则它自己也会被多列布局当成一列内容） -->
+    <div v-if="order.length && (status.targets || []).length"
+         class="flex items-center justify-end gap-2 mb-1 -mt-1">
+      <span class="text-[10px] text-muted/70">已自定义顺序 · 按住卡片左上角 ⠿ 可拖拽换位</span>
+      <button class="text-[10px] text-muted hover:text-accent underline decoration-dotted"
+              @click="resetOrder">恢复默认</button>
+    </div>
     <div class="md:columns-2 gap-3">
-    <div v-for="(t, ti) in (status.targets || [])" :key="t.code"
-      class="bg-card border rounded-lg p-3 min-w-0 mb-3 break-inside-avoid"
-      :class="hitKinds(t.code).length ? 'border-amber-500/50' : 'border-border'">
+    <!-- ★★ 2026-11-30（用户："个股卡片改为可随意互换位置"）：
+         原生 HTML5 拖拽 —— 按住头部 ⠿ 手柄拖动即可换位，顺序存 localStorage。
+         `draggable` 恒为 true，但 `dragstart` 里会校验"本次是否从手柄按下"，
+         否则取消 ⇒ 卡片内的按钮、悬浮层、分时图手势全部不受影响。 -->
+    <div v-for="(t, ti) in displayTargets" :key="t.code"
+      class="bg-card border rounded-lg p-3 min-w-0 mb-3 break-inside-avoid transition-all"
+      :class="[
+        hitKinds(t.code).length ? 'border-amber-500/50' : 'border-border',
+        dragOverCode === String(t.code) ? 'ring-2 ring-accent/70 border-accent/60' : '',
+        dragCode === String(t.code) ? 'opacity-40' : '',
+      ]"
+      draggable="true"
+      @mousedown="onCardMouseDown($event, t.code)"
+      @dragstart="onDragStart($event, t.code)"
+      @dragover="onDragOver($event, t.code)"
+      @dragleave="onDragLeave(t.code)"
+      @drop="onDrop($event, t.code)"
+      @dragend="onDragEndCleanup">
       <!-- 头部：名称（代码）+ 现价 + 移除 -->
       <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
         <div class="flex items-center gap-2 flex-wrap">
+          <!-- 拖拽手柄：只有按住它才能拖动整卡 -->
+          <span data-drag-handle
+            class="cursor-grab active:cursor-grabbing select-none text-muted/60 hover:text-accent -ml-1 px-0.5 text-sm leading-none"
+            title="按住拖拽，调整卡片顺序">⠿</span>
           <span class="text-sm font-bold"><StockName :code="t.code" :name="t.name" /></span>
           <!-- ★ 可做T 徽标：该代码在最新一批做T预案里 feasible，分时图上会出现买卖点 -->
           <span v-if="tPlanOf(t.code)" :title="tPlanTitle(t.code)"
@@ -548,6 +575,100 @@ async function pollQuotes() {
 function chartDelay(ti) {
   const n = Math.max(1, (status.value.targets || []).length)
   return Math.round((Number(ti) || 0) * (chartIntervalMs.value / n))
+}
+
+// ═════════ 卡片排序（★★ 2026-11-30，用户："个股卡片改为可随意互换位置"）═════════
+// 【为什么顺序放前端、不改后端】
+//   盯盘清单 = 手动 ∪ 持仓，持仓随时增减 ⇒ 后端存 `sort_order` 会和"并集"打架：
+//   新加的仓插在第几位？手动/持仓谁优先？而**展示顺序是纯个人偏好**，
+//   按 code 记在 localStorage 最稳 —— 清单怎么变，已知顺序都保留，新票追加到末尾。
+// 【为什么用原生 HTML5 DnD】项目没有拖拽库（package.json 只有 vue/echarts/axios），
+//   为最多 20 张卡引入 sortablejs 不划算；原生 API 足够，零依赖零体积。
+// 【为什么必须"按住手柄才能拖"】卡片里有按钮、悬浮层、分时图；整卡随意拖会吞掉
+//   点击与图表手势。用头部 ⠿ 手柄判定（终端类界面通行做法）。
+//   ⚠️ 不用响应式 ref 记"是否从手柄按下"：Vue 的响应式更新走微任务，
+//      而 `draggable` 属性必须在 **mousedown 时**就已生效，否则 dragstart 不触发。
+//      ⇒ 用普通变量（同步赋值），稳。
+const ORDER_KEY = 'watch_radar_order'
+const order = ref((() => {
+  try { return JSON.parse(localStorage.getItem(ORDER_KEY) || '[]') } catch { return [] }
+})())
+
+function saveOrder(codes) {
+  order.value = codes
+  try { localStorage.setItem(ORDER_KEY, JSON.stringify(codes)) } catch { /* 存不了就算了 */ }
+}
+
+// 展示顺序：按 order 排；order 里没有的（新加标的 / 新加仓）追加到末尾并保持后端原序
+const displayTargets = computed(() => {
+  const list = status.value.targets || []
+  const idx = new Map(order.value.map((c, i) => [String(c), i]))
+  return list
+    .map((t, i) => ({ t, i, k: idx.has(String(t.code)) ? idx.get(String(t.code)) : 1e6 + i }))
+    .sort((a, b) => a.k - b.k)
+    .map(x => x.t)
+})
+
+let _dragFromHandle = false     // 本次 mousedown 是否落在手柄上（同步变量，见上）
+let _dragArmedCode = ''
+const dragCode = ref('')        // 正在拖的 code（用于半透明）
+const dragOverCode = ref('')    // 悬停目标（用于高亮）
+
+function onCardMouseDown(e, code) {
+  const el = e.target
+  _dragFromHandle = !!(el && el.closest && el.closest('[data-drag-handle]'))
+  _dragArmedCode = _dragFromHandle ? String(code) : ''
+}
+
+function onDragStart(e, code) {
+  const c = String(code)
+  if (!_dragFromHandle || _dragArmedCode !== c) {
+    e.preventDefault()          // 不是从手柄拖 ⇒ 一律拒绝（保护卡片内的点击/选择）
+    return
+  }
+  dragCode.value = c
+  try {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', c)   // Firefox 不 setData 不许拖
+  } catch { /* 忽略 */ }
+}
+
+function onDragOver(e, code) {
+  if (!dragCode.value) return
+  e.preventDefault()                            // 必须，否则不触发 drop
+  try { e.dataTransfer.dropEffect = 'move' } catch { /* 忽略 */ }
+  if (dragOverCode.value !== String(code)) dragOverCode.value = String(code)
+}
+
+function onDragLeave(code) {
+  if (dragOverCode.value === String(code)) dragOverCode.value = ''
+}
+
+function onDrop(e, code) {
+  e.preventDefault()
+  const from = dragCode.value
+  const to = String(code)
+  onDragEndCleanup()
+  if (!from || from === to) return
+  // 基于**当前展示顺序**移动，再把完整顺序写回（含 order 里原本没有的票）
+  const cur = displayTargets.value.map(t => String(t.code))
+  const i = cur.indexOf(from)
+  const j = cur.indexOf(to)
+  if (i < 0 || j < 0) return
+  cur.splice(i, 1)
+  cur.splice(j, 0, from)        // 插到目标位置上（目标顺延一位）
+  saveOrder(cur)
+}
+
+function onDragEndCleanup() {
+  dragCode.value = ''
+  dragOverCode.value = ''
+  _dragFromHandle = false
+  _dragArmedCode = ''
+}
+
+function resetOrder() {
+  saveOrder([])                 // 清空 ⇒ displayTargets 回落后端原序
 }
 
 // ★ 2026-11-29：LLM 盘面解析（按需点击，一次一只；观察器输出非投资建议）
