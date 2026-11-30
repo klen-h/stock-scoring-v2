@@ -474,9 +474,73 @@ _AI_SYSTEM = """你在帮一个人盯 A 股，角色是"有经验的朋友在旁
      （"突破阻力"就只说突破阻力，**阻力=昨收**，不是前高）
 7. 位置高低一律用给你的"距涨停%/距支撑%/距阻力%"判断，**不要自己减**。
    例如距涨停 4.7% 就不叫"接近涨停"。
+8. **大盘**（有就给判断用，没有就一个字都别提）：
+   · 若"数据已过时"为 true，或根本没有"大盘"字段 ⇒ **完全不要提大盘/指数/涨跌家数**
+   · 上涨家数远多于下跌（普涨）⇒ 个股突破大概率随大流，可轻描淡写
+   · 下跌家数远多于上涨（普跌）⇒ 个股突破是逆势强度，值得说
+   · 指数大跌时的个股跌破 ⇒ 多半是系统性的，不是个股自身问题
 
 【判断参考】突破/跌破看幅度与位置；压单看它是否挡住上行；托单看是否只托不拉。
 但这些都是参考，不要为了凑话说而编理由。宁可只说半句，也不要补一个没根据的形容。"""
+
+
+# ────────── 大盘背景（★ 2026-12-01：让 AI 从"看个股"变成"看盘面"）──────────
+# 【为什么需要】同样的"突破"，在普涨日和普跌日含义完全相反：
+#   · 4000 家上涨时的突破 ⇒ 大概率随大流，不值得单独说
+#   · 4000 家下跌时的突破 ⇒ 逆势强势，才值得看一眼
+#   不给这个上下文，AI 只能孤立地平铺直叙"XX 突破了"，跟模板没区别。
+#
+# 【为什么必须带 stale 标记】`_cache["stocks"]` 在非盘中是**上一次收盘快照**
+#   （实测 12-01 凌晨跑，`as_of=02:00`，其实是 11-30 的收盘数据）。
+#   拿隔夜数据当盘中背景**比不给更糟** —— 会让 AI 说出"今天普涨 4469 家"
+#   这种彻底错误的话，而用户无从分辨。
+#   ⇒ 超过 10 分钟未刷新一律 `数据已过时=True`，prompt 明令此时不准引用大盘。
+_MKT_CACHE = {"ts": 0.0, "data": None}
+_MKT_TTL = 60.0
+
+
+def _market_context() -> Dict:
+    """大盘背景：指数 + 涨跌家数 + 成交额 + 涨跌停。**复用 `flash_brief._market_section`**。
+
+    零新增数据源：那边已经在给日报/快讯简报算这套东西（含 `limit_stats` 唯一涨跌停口径）。
+    TTL 60s：信号一天 15 条，大盘不需要 3 秒级。
+    """
+    now = time.time()
+    c = _MKT_CACHE.get("data")
+    if c is not None and now - float(_MKT_CACHE.get("ts") or 0) < _MKT_TTL:
+        return c
+    out = {}
+    try:
+        from app.flash_brief import _market_section
+        m = _market_section() or {}
+        out = {
+            "指数": [{"名称": i.get("name"), "涨跌幅%": i.get("chg_pct")}
+                     for i in (m.get("indices") or []) if i.get("chg_pct") is not None],
+            "上涨家数": m.get("up"), "下跌家数": m.get("down"),
+            "涨停": m.get("limit_up"), "跌停": m.get("limit_down"),
+            "成交额亿": m.get("amount_yi"),
+            "数据时刻": m.get("as_of"),
+        }
+        # ⚠️ **不能用 `last_update` 判断新鲜度** —— `restore_market_snapshot()`
+        #   灌收盘快照时会把 `last_update` 设成**恢复那一刻**，不是数据时刻。
+        #   实测 12-01 凌晨：快照是 11-30 收盘的，`last_update` 却是刚刚，
+        #   于是 `now - ts ≈ 0` ⇒ 误判"新鲜" ⇒ AI 说出"大盘普涨 4469 家"
+        #   （而那是昨天的事）。这个坑正是 `tencent.py` 注释里提示过的同款。
+        # ⇒ 改用**是否在交易时段**判断：`_cache` 盘中 120s 刷一次，必然新鲜；
+        #   非盘中则一定是上一个收盘快照，一律标过期。
+        try:
+            from app.flash import rules as _rules
+            _is_open = bool(_rules.get_china_market_status().get("is_open"))
+        except Exception:
+            _is_open = False
+        out["数据已过时"] = not _is_open
+        if not _is_open:
+            out["说明"] = "非交易时段，此大盘是上一收盘数据，**禁止引用**"
+    except Exception as e:
+        print(f"[watch-radar] market ctx failed: {str(e)[:70]}")    # ASCII（铁律⑥）
+        return {}
+    _MKT_CACHE.update({"ts": now, "data": out})
+    return out
 
 
 def ai_comment(signals: List[Dict], day: str = None) -> str:
@@ -526,7 +590,11 @@ def ai_comment(signals: List[Dict], day: str = None) -> str:
             it["规则判定"] = str(s.get("detail") or "")
             facts.append(it)
 
-        body = json.dumps({"日期": str(day or ""), "信号": facts},
+        # ★ 2026-12-01：带大盘背景（含 stale 标记）。取不到就传 None，
+        #   prompt 里明令"没有大盘就不准提大盘" —— 宁可只说个股。
+        body = json.dumps({"日期": str(day or ""),
+                           "大盘": _market_context() or None,
+                           "信号": facts},
                           ensure_ascii=False)
         from app.flash import llm
         # ⚠️ `call_llm` **没有 max_tokens 参数**（签名只有 system/user/
