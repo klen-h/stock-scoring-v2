@@ -1270,45 +1270,69 @@ def build_decision_card() -> dict:
     #
     # ① 政策脉冲：盘中回答"这是什么级别的利好、影响哪些板块"
     #    只在**真有政策事件 / 期货涨跌停 / 广度极端**时下发，否则每天都有 ⇒ 噪音
-    pulse = None
-    try:
-        from app import policy_pulse as _pp
-        _p = _pp.scan(day=data.get("date"), max_events=4)
-        _lv = (_p.get("breadth") or {}).get("level")
-        # ★ 2026-11-28：`open_pulse` 也纳入下发条件 —— 它是**盘面确认**：
-        #   政策通稿 12:23 已到，13:00 开盘才用真金白银表态。
-        #   若只按政策/期货/广度判，这条"市场认不认"的读数会被丢掉。
-        _ol = (_p.get("open_pulse") or {}).get("level")
-        if (_p.get("events") or _p.get("futures_limit")
-                or _lv in ("extreme_up", "extreme_down")
-                or _ol in ("extreme", "strong")):
-            pulse = _p
-    except Exception as e:
-        print(f"[decision-card] policy_pulse failed: {e}")        # ASCII（铁律⑥）
+    # ★★ 2026-11-30（用户："第 1 项开始动手"）：三块**并发** + 各模块内部缓存。
+    #
+    # ⚠️ 收益边界必须说清（否则会误以为并发能解决慢）：
+    #   PG 走 `_PG_SHARED_LOCK` **进程内串行**（database.py:30-43，11-29 的连接池方案）
+    #   ⇒ 三块的 SQL **不会真正并行**。并发只能让三块的非 SQL 部分重叠
+    #   （快讯关键词匹配、板块聚合、dict 构造）。
+    #
+    #   **真正的加速来自缓存**（也是本次改动的重点）：
+    #     · policy_pulse.scan       60 秒（原每次 6~8 条远程 SQL，实测 16s）
+    #     · watch_radar.status      10 秒（原 4 条 SQL；增删清单会主动失效）
+    #     · action_protocol.news_pool 60 秒（原每次 1 条；与 /protocols 页共用）
+    #
+    #   并发留着是为了将来：若把共享锁换成真连接池，这里自动变成真并行，无需再改。
 
-    # ② 个股盯盘：清单为空时自动跟持仓 ⇒ 这天然就是"持仓关键位"看板
-    watch = None
-    try:
-        from app import watch_radar as _wr
-        _w = _wr.status(day=data.get("date"))
-        if _w.get("n"):
-            watch = {"mode": _w.get("mode"), "n": _w.get("n"),
-                     "items": _w.get("targets") or [],
-                     "signals": (_w.get("signals") or [])[:5]}
-    except Exception as e:
-        print(f"[decision-card] watch_radar failed: {e}")         # ASCII
+    def _pulse_block():
+        """① 政策脉冲：只在真有政策/期货涨跌停/广度极端/午盘异动时下发。"""
+        try:
+            from app import policy_pulse as _pp
+            _p = _pp.scan(day=data.get("date"), max_events=4)
+            _lv = (_p.get("breadth") or {}).get("level")
+            # `open_pulse` 是**盘面确认**：政策通稿 12:23 已到，13:00 开盘才表态。
+            _ol = (_p.get("open_pulse") or {}).get("level")
+            if (_p.get("events") or _p.get("futures_limit")
+                    or _lv in ("extreme_up", "extreme_down")
+                    or _ol in ("extreme", "strong")):
+                return _p
+        except Exception as e:
+            print(f"[decision-card] policy_pulse failed: {e}")     # ASCII（铁律⑥）
+        return None
 
-    # ③ 动作协议：今天有几条重要快讯**没卡可翻**（缺口就是该补的规则）
-    protos = None
-    try:
-        from app import action_protocol as _ap
-        _n = _ap.news_pool(day=data.get("date"), limit=200)
-        if _n.get("n"):
-            protos = {"n_news": _n.get("n"), "n_matched": _n.get("n_matched"),
-                      "n_gap": _n.get("n_gap"),
-                      "unmatched": (_n.get("unmatched") or [])[:3]}
-    except Exception as e:
-        print(f"[decision-card] protocol news failed: {e}")       # ASCII
+    def _watch_block():
+        """② 个股盯盘：清单为空时自动跟持仓 ⇒ 天然是"持仓关键位"看板。"""
+        try:
+            from app import watch_radar as _wr
+            _w = _wr.status(day=data.get("date"))
+            if _w.get("n"):
+                return {"mode": _w.get("mode"), "n": _w.get("n"),
+                        "items": _w.get("targets") or [],
+                        "signals": (_w.get("signals") or [])[:5]}
+        except Exception as e:
+            print(f"[decision-card] watch_radar failed: {e}")      # ASCII
+        return None
+
+    def _proto_block():
+        """③ 动作协议：今天有几条重要快讯**没卡可翻**（缺口就是该补的规则）。"""
+        try:
+            from app import action_protocol as _ap
+            _n = _ap.news_pool(day=data.get("date"), limit=200)
+            if _n.get("n"):
+                return {"n_news": _n.get("n"), "n_matched": _n.get("n_matched"),
+                        "n_gap": _n.get("n_gap"),
+                        "unmatched": (_n.get("unmatched") or [])[:3]}
+        except Exception as e:
+            print(f"[decision-card] protocol news failed: {e}")    # ASCII
+        return None
+
+    # 三块互不依赖 ⇒ 并发提交；每块内部自带 try，`result()` 不会抛
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=3, thread_name_prefix="dc") as _ex:
+        _f = [_ex.submit(fn) for fn in (_pulse_block, _watch_block, _proto_block)]
+        pulse = _f[0].result()
+        watch = _f[1].result()
+        protos = _f[2].result()
 
     return {
         "date": data.get("date"),

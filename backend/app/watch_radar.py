@@ -196,6 +196,7 @@ def add_target(code: str, name: str = "") -> Dict:
     except Exception as e:
         return {"ok": False, "error": f"落库失败: {str(e)[:60]}"}
     _TARGET_CACHE.update({"ts": 0.0, "data": []})   # ★ 清单变了 ⇒ 价格轮询立刻看到新标的
+    _STATUS_CACHE.update({"ts": 0.0, "data": None})  # ★ status 10 秒缓存同样失效
     return {"ok": True, "code": code, "n": len(cur) + 1,
             "note": "已加入盯盘清单（与持仓共存展示）"}
 
@@ -205,6 +206,7 @@ def remove_target(code: str) -> bool:
     try:
         db.execute(f"DELETE FROM {_T_TARGET} WHERE code=%s", (str(code)[:6],))
         _TARGET_CACHE.update({"ts": 0.0, "data": []})   # ★ 同上：清单变了立刻生效
+        _STATUS_CACHE.update({"ts": 0.0, "data": None})  # ★ status 缓存一并失效
         return True
     except Exception as e:
         print(f"[watch-radar] remove target failed: {str(e)[:80]}")
@@ -447,10 +449,24 @@ def format_push(signals: List[Dict]) -> str:
     return "\n".join(lines)
 
 
+# ★★ 2026-11-30（用户："第 1 项开始动手"）：`status()` 加 **10 秒缓存**。
+#   为什么：它要查 4 次库（清单 2 张表 + 关键位批量 + 当日信号），
+#   而决策卡的盯盘块与 `/watch-radar` 页**各调一次** ⇒ 同一份数据算两遍。
+#   TTL 只有 10 秒（不是分钟级）：清单增删必须立刻可见 —— `add/remove_target`
+#   会主动失效本缓存，用户操作后无延迟。
+_STATUS_CACHE = {"ts": 0.0, "key": "", "data": None}
+_STATUS_TTL = 10.0
+
+
 def status(day: str = None) -> Dict:
-    """清单 + 当日关键位 + 已触发信号（接口/前端用）。"""
+    """清单 + 当日关键位 + 已触发信号（接口/前端用，**10 秒缓存**）。"""
     ensure_tables()
     d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
+    _now = time.time()
+    if (_STATUS_CACHE.get("data") is not None
+            and _STATUS_CACHE.get("key") == d
+            and _now - float(_STATUS_CACHE.get("ts") or 0) < _STATUS_TTL):
+        return _STATUS_CACHE["data"]
     targets = list_targets()
     # ★ 2026-11-29：关键位一次批量取（原每只 1 次往返，远程库上 N 只 = N×0.5s 纯等待）
     lv_map = get_levels_batch([str(t.get("code")) for t in targets], d)
@@ -476,16 +492,18 @@ def status(day: str = None) -> Dict:
     _mode = ("mixed" if (_n_manual and _n_port)
              else "manual" if _n_manual
              else "portfolio" if out else "empty")
-    return {"ok": True, "date": d, "max_codes": MAX_CODES, "mode": _mode,
-            "n_manual": _n_manual,
-            "n": len(out), "targets": out, "signals": logs,
-            "rules": {
-                "resistance": "昨收价",
-                "support": "min(昨收, 近5日最低)",
-                "break_pct": BREAK_PCT,
-                "wall_abs": WALL_ABS, "wall_ratio": WALL_RATIO,
-                "interval_sec": CHECK_INTERVAL,
-            }}
+    res = {"ok": True, "date": d, "max_codes": MAX_CODES, "mode": _mode,
+           "n_manual": _n_manual,
+           "n": len(out), "targets": out, "signals": logs,
+           "rules": {
+               "resistance": "昨收价",
+               "support": "min(昨收, 近5日最低)",
+               "break_pct": BREAK_PCT,
+               "wall_abs": WALL_ABS, "wall_ratio": WALL_RATIO,
+               "interval_sec": CHECK_INTERVAL,
+           }}
+    _STATUS_CACHE.update({"ts": _now, "key": d, "data": res})
+    return res
 
 
 # ────────── 实时快照（★ 2026-11-29：价格做到 3 秒级，与分时解耦）──────────

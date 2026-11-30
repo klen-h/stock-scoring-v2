@@ -33,6 +33,7 @@
 """
 import json
 import re
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
@@ -492,42 +493,65 @@ def collect(items: List[Dict], day: str = None) -> Dict:
             "n_gap": n_new - n_matched, "n_skipped_digest": n_skip_digest}
 
 
+# ★★ 2026-11-30：`news_pool()` 加 **60 秒缓存**（缓存**全量**，`limit` 只影响返回长度）。
+#   调用方：决策卡的 `protocols` 块（limit=200）+ `/protocols` 页面（limit=60），
+#   两处各查一次同一张表 ⇒ 合并成一次。
+#   ⚠️ 统计口径（n / n_matched / n_gap）**基于全量**，不随 limit 变 ——
+#      否则决策卡说"36 条"、页面说"60 条"，两个数对不上。
+_POOL_CACHE = {"ts": 0.0, "day": "", "data": None}
+_POOL_TTL = 60.0
+_POOL_SCAN_MAX = 500       # 单日扫到 500 条足够（实测最高 36 条）
+
+
 def news_pool(day: str = None, limit: int = 60) -> Dict:
-    """今日重要快讯 + 命中情况（前端"快讯留账"区用）。
+    """今日重要快讯 + 命中情况（前端"快讯留账"区用，**60 秒缓存**）。
 
     `unmatched` 就是**协议缺口** —— 有大事但没卡可翻，是最该补卡的地方。
     """
     ensure_tables()
     d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
-    try:
-        rows = db.fetch(
-            f"SELECT * FROM {_T_NEWS} WHERE date=%s "
-            f"ORDER BY news_time DESC LIMIT %s", (d, limit)) or []
-    except Exception as e:
-        print(f"[protocol] news pool failed: {str(e)[:80]}")
-        return {"ok": False, "error": str(e)[:80], "matched": [], "unmatched": []}
+    now = time.time()
+    full = None
+    if (_POOL_CACHE.get("data") is not None and _POOL_CACHE.get("day") == d
+            and now - float(_POOL_CACHE.get("ts") or 0) < _POOL_TTL):
+        full = _POOL_CACHE["data"]
+    else:
+        try:
+            rows = db.fetch(
+                f"SELECT * FROM {_T_NEWS} WHERE date=%s "
+                f"ORDER BY news_time DESC LIMIT %s", (d, _POOL_SCAN_MAX)) or []
+        except Exception as e:
+            print(f"[protocol] news pool failed: {str(e)[:80]}")
+            return {"ok": False, "error": str(e)[:80], "matched": [], "unmatched": []}
 
-    def _row(r):
-        return {
-            "news_id": r.get("news_id"),
-            "time": r.get("news_time") or "",
-            "hot": r.get("hot") or "",
-            "content": r.get("content") or "",
-            "protocol_ids": [x for x in str(r.get("protocol_ids") or "").split(",") if x],
-            "protocol_names": str(r.get("protocol_names") or ""),
+        def _row(r):
+            return {
+                "news_id": r.get("news_id"),
+                "time": r.get("news_time") or "",
+                "hot": r.get("hot") or "",
+                "content": r.get("content") or "",
+                "protocol_ids": [x for x in str(r.get("protocol_ids") or "").split(",") if x],
+                "protocol_names": str(r.get("protocol_names") or ""),
+            }
+
+        matched, unmatched = [], []
+        for r in rows:
+            (matched if r.get("matched") else unmatched).append(_row(r))
+        full = {
+            "ok": True, "date": d, "n": len(rows),
+            "n_matched": len(matched), "n_gap": len(unmatched),
+            "matched": matched, "unmatched": unmatched,
+            "hint": (f"今天 {len(unmatched)} 条重要快讯**没有对应协议卡** —— 这就是缺口，"
+                     f"可照着它补一张「如果…就…」"
+                     if unmatched else "今日重要快讯都有协议覆盖"),
         }
+        _POOL_CACHE.update({"ts": now, "day": d, "data": full})
 
-    matched, unmatched = [], []
-    for r in rows:
-        (matched if r.get("matched") else unmatched).append(_row(r))
-    return {
-        "ok": True, "date": d, "n": len(rows),
-        "n_matched": len(matched), "n_gap": len(unmatched),
-        "matched": matched, "unmatched": unmatched,
-        "hint": (f"今天 {len(unmatched)} 条重要快讯**没有对应协议卡** —— 这就是缺口，"
-                 f"可照着它补一张「如果…就…」"
-                 if unmatched else "今日重要快讯都有协议覆盖"),
-    }
+    # limit 只在返回时截断（统计口径保持全量）
+    n = max(1, int(limit or 60))
+    if len(full["matched"]) <= n and len(full["unmatched"]) <= n:
+        return full
+    return {**full, "matched": full["matched"][:n], "unmatched": full["unmatched"][:n]}
 
 
 def check_push(items: List[Dict], day: str = None, push: bool = True) -> Dict:

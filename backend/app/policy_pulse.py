@@ -30,6 +30,7 @@
 ================================================================================
 """
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
 
@@ -134,35 +135,82 @@ def _hit_themes(text: str) -> List[Tuple[str, List[str]]]:
     return out
 
 
+# ★ 2026-11-30：`_latest_day()` 每次 `scan()` 都要调（1 次远程 SQL）。
+#   60 秒缓存 ⇒ 缓存命中的 `scan()` 变成**零 SQL**。
+_LATEST_DAY_CACHE = {"ts": 0.0, "day": ""}
+_LATEST_DAY_TTL = 60.0
+
+
 def _latest_day() -> str:
+    now = time.time()
+    cached = _LATEST_DAY_CACHE.get("day")
+    if cached and now - float(_LATEST_DAY_CACHE.get("ts") or 0) < _LATEST_DAY_TTL:
+        return cached
     r = db.fetch_one("SELECT MAX(date) AS d FROM plate_daily_zz WHERE kind='industry'")
-    return str((r or {}).get("d") or "")[:10]
+    d = str((r or {}).get("d") or "")[:10]
+    if d:
+        _LATEST_DAY_CACHE.update({"ts": now, "day": d})
+    return d
 
 
-def _sector_quotes(day: str, names: List[str]) -> List[Dict]:
-    """取指定板块当日涨跌与净流入（`plate_daily_zz`，收盘口径）。缺失返回空列表。"""
+def _sector_rows_batch(day: str, names: List[str]) -> Dict[str, Dict]:
+    """一次批量取板块当日行情 ⇒ `{name: row}`。
+
+    ★ 2026-11-30：**消灭 N+1**。原实现是"每个政策事件查一次"
+      （`_sector_quotes(day, names)` 在 events 循环内调用）：4 个事件 = 4 条
+      远程 SQL。跨区实测 1.5s/条 ⇒ 白等约 4.5s；线上同区也要 4×RTT。
+    """
     if not names:
-        return []
+        return {}
     ph = ",".join(["%s"] * len(names))
     rows = db.fetch(
         f"""SELECT name, change_pct, net_inflow, trade_money
             FROM plate_daily_zz
             WHERE date=%s AND kind='industry' AND name IN ({ph})""",
-        tuple([day] + names),
+        tuple([day] + list(names)),
     ) or []
-    by = {r["name"]: r for r in rows}
-    out = []
-    for n in names:
-        r = by.get(n)
-        out.append({
-            "name": n,
-            "chg_pct": round(float(r["change_pct"]), 2) if r and r.get("change_pct") is not None else None,
-            "net_inflow_yi": (round(float(r["net_inflow"]) / 1e8, 2)
-                              if r and r.get("net_inflow") is not None else None),
-            "trade_money_yi": (round(float(r["trade_money"]) / 1e8, 1)
-                               if r and r.get("trade_money") is not None else None),
-        })
-    return out
+    return {r["name"]: r for r in rows}
+
+
+def _fmt_sector(name: str, r: Optional[Dict]) -> Dict:
+    """板块行情 → 前端字段（缺失一律 None，不填 0 —— 0 会被读成"平盘"）。"""
+    return {
+        "name": name,
+        "chg_pct": round(float(r["change_pct"]), 2) if r and r.get("change_pct") is not None else None,
+        "net_inflow_yi": (round(float(r["net_inflow"]) / 1e8, 2)
+                          if r and r.get("net_inflow") is not None else None),
+        "trade_money_yi": (round(float(r["trade_money"]) / 1e8, 1)
+                           if r and r.get("trade_money") is not None else None),
+    }
+
+
+def _sector_quotes(day: str, names: List[str]) -> List[Dict]:
+    """单组板块行情（兼容旧调用）。批量场景请直接用 `_sector_rows_batch` + `_fmt_sector`。"""
+    by = _sector_rows_batch(day, names)
+    return [_fmt_sector(n, by.get(n)) for n in names]
+
+
+# ★★ 2026-11-30（用户："第 1 项开始动手"）：**60 秒缓存**。
+#   决策卡 / 政策脉冲页 / rotation 顶部卡三处都调 `scan()`，每次 6~8 条远程 SQL
+#   （实测本地跨区 16s；线上同区约 0.3~0.6s）。缓存后重复调用 ~0ms。
+#   ⚠️ 缓存的是**全量 events**，`max_events` 只在返回时截断 —— 否则先来一个
+#      `max_events=4` 的调用会把缓存写成 4 条，之后谁都只拿到 4 条
+#      （`earnings_pressure.py` 踩过的同款坑：参数被缓存静默吃掉）。
+#   ⚠️ TTL 60s 而不是更长：盘中新政策快讯要能在一分钟内出现。
+_PULSE_CACHE = {"ts": 0.0, "key": "", "data": None}
+_PULSE_TTL = 60.0
+
+
+def _trim_events(out: Dict, max_events: int) -> Dict:
+    """按 `max_events` 截断 events（**返回副本**，缓存里始终存全量）。"""
+    if not out:
+        return out
+    n = max(1, int(max_events or 8))
+    if len(out.get("events") or []) <= n:
+        return out
+    cp = dict(out)
+    cp["events"] = out["events"][:n]
+    return cp
 
 
 def scan(day: Optional[str] = None, hours: int = 0, max_events: int = 8) -> Dict:
@@ -171,14 +219,22 @@ def scan(day: Optional[str] = None, hours: int = 0, max_events: int = 8) -> Dict
     参数：
       day    指定交易日（默认取 `plate_daily_zz` 最新日）
       hours  若 >0 则取"最近 N 小时"（跨日，用于盘中实时），忽略 day
-      max_events 最多返回几条事件（按首次出现时间正序）
+      max_events 最多返回几条事件（按首次出现时间正序；**不影响缓存**）
 
     返回：
-      {ok, date, mode, n_scanned, events:[{first_time,last_time,actor,theme,title,
-       hot,cluster,negative,sectors:[...],n_news}]}
+      {ok, date, mode, n_scanned, n_events（全量数）, events:[{first_time,last_time,
+       actor,theme,title,hot,cluster,negative,sectors:[...],n_news}],
+       breadth, futures_limit, open_pulse}
     """
     latest = _latest_day()
     day = (day or latest)[:10]
+
+    _key = "%s|%s" % (day, hours)
+    _now = time.time()
+    if (_PULSE_CACHE.get("data") is not None
+            and _PULSE_CACHE.get("key") == _key
+            and _now - float(_PULSE_CACHE.get("ts") or 0) < _PULSE_TTL):
+        return _trim_events(_PULSE_CACHE["data"], max_events)
 
     if hours and hours > 0:
         since = (datetime.now(BJ) - timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M")
@@ -247,6 +303,10 @@ def scan(day: Optional[str] = None, hours: int = 0, max_events: int = 8) -> Dict
             if r.get("hot") == "爆":
                 e["hot"] = "爆"
 
+    # ★ 2026-11-30：板块行情**一次批量查**（原每个事件一次 = N+1，见 _sector_rows_batch）
+    _all_sec = sorted({n for e in agg.values() for n in e["sectors"]})
+    _sec_by = _sector_rows_batch(day, _all_sec)
+
     events = []
     for e in agg.values():
         names = sorted(e["sectors"])
@@ -260,13 +320,14 @@ def scan(day: Optional[str] = None, hours: int = 0, max_events: int = 8) -> Dict
             "cluster": e["cluster"],
             "negative": e["negative"],
             "n_news": e["n_news"],
-            "sectors": _sector_quotes(day, names),
+            "sectors": [_fmt_sector(n, _sec_by.get(n)) for n in names],
             "news_ids": e["news_ids"][:20],
         })
 
     # 排序：有政策主体的优先，其次首次出现时间正序
+    # ★ 2026-11-30：**不在这里截断** —— 缓存要存全量，截断在返回时做（见 _trim_events）
     events.sort(key=lambda x: (x["actor"] == "", x["first_time"] or ""))
-    events = events[:max_events]
+    n_events_all = len(events)
 
     # 当日是否已落板块快照（决定 sectors 的 chg_pct 是否为定稿值）
     has_snapshot = bool(db.fetch_one(
@@ -288,14 +349,15 @@ def scan(day: Optional[str] = None, hours: int = 0, max_events: int = 8) -> Dict
     except Exception:
         _breadth, _fut, _open = None, [], None
 
-    return {
+    out = {
         "ok": True,
         "date": day,
         "mode": mode,
         "n_scanned": len(rows),
         "n_skipped_negative": n_skipped_neg,
         "n_skipped_digest": n_skipped_digest,
-        "n_events": len(events),
+        # ★ 2026-11-30：改成**全量数**（原先是截断后的 len，max_events=4 时会谎报"4 条"）
+        "n_events": n_events_all,
         "sector_quotes_final": has_snapshot,
         "note": ("板块涨跌为**收盘定稿**口径（plate_daily_zz 已落库）" if has_snapshot
                  else "当日板块快照未落库 ⇒ 涨跌幅为 null（盘中只给板块名单，涨跌请看实时行情）"),
@@ -307,6 +369,8 @@ def scan(day: Optional[str] = None, hours: int = 0, max_events: int = 8) -> Dict
         # ★★ 午盘开盘异动（分钟级）：**盘面确认**，盘中增量采集才有数据
         "open_pulse": _open,
     }
+    _PULSE_CACHE.update({"ts": _now, "key": _key, "data": out})
+    return _trim_events(out, max_events)
 
 
 def recent(hours: int = 24) -> Dict:
