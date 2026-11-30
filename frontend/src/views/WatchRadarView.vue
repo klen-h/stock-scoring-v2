@@ -492,6 +492,8 @@ const searching = ref(false)
 let searchTimer = null
 let timer = null
 let quoteTimer = null      // ★ 3 秒价格轮询（与 60 秒 scan 分开）
+let briefTimer = null      // ★ 60 秒盘面速览（overview/emotion/成交额）
+let topBarTimer = null     // ★ 120 秒顶栏（宏观 24h 刷 / A股项仅交易窗口）
 
 // ★ 2026-11-29：分时走势内嵌卡片（MinuteChart 自绘 + 腾讯分时直连，阻力/支撑叠加在图上）
 function toNum(v) { const n = Number(v); return Number.isFinite(n) ? n : null }
@@ -796,7 +798,7 @@ const tbMacroOvernight = ref(null)
 const tbMacro = ref(null)
 const tbTemperature = ref(null)
 const tbRegimeLabel = ref('—')
-async function loadTopBar() {
+async function loadTopBar(withCN = true) {
   const safe = async (fn, then) => {
     try { then(await fn()) } catch (e) { console.warn('[watch-radar] topbar load failed:', e?.message || e) }
   }
@@ -812,6 +814,10 @@ async function loadTopBar() {
       locked: false,
     }
   })
+  // ★★ 2026-11-30：宏观（外盘四件套）**24 小时都在变**（美股 21:30-04:00 正在走）
+  //   ⇒ 非交易时段也照刷；A 股变量（温度/市况）夜间不变，跳过省流量
+  //   （与工作台 120s 组 `loadGlobals(); if (!isLivePhase()) return` 同一条纪律）。
+  if (!withCN) return
   safe(getMarketTemperature, ({ data }) => { tbTemperature.value = data || null })
   safe(getMarketRegime, ({ data }) => {
     // 响应体是 {data: {regime}} 双层包装（工作台 loadRegime 同款兼容）
@@ -1059,6 +1065,10 @@ async function scan(silent = false) {
       }
       await reload()
       loadExtras()   // 手动扫描后顺带刷新情报行（服务端有缓存，代价极小）
+      // ★★ 2026-11-30：补上注释承诺过的"每轮扫描刷新 T 状态"——
+      //   原实现只在 onMounted 调一次 ⇒ T 仓位 chip / 浮盈停在进页面那一刻，
+      //   而 `t_trade_loop` 盘中会开平仓（用户看到的浮盈与实际不符）。
+      loadTSummary()
     } else {
       err.value = (d && d.error) || '扫描失败'
     }
@@ -1130,6 +1140,18 @@ function inTrading() {
   return (t >= 915 && t <= 1130) || (t >= 1300 && t <= 1505)
 }
 
+// ★★ 2026-11-30（用户："盘面速览和导航栏要改为自动实时刷新"）：
+//   盘面速览的刷新窗口比 `inTrading` **宽**（09:00–15:30）——
+//   盘前 09:15 集合竞价起指数/涨跌家数就在动，收盘后到 15:30 还有定稿过程，
+//   这段时间页面上的"涨跌/成交额"一样需要跟着变。
+function inMarketWindow() {
+  const n = new Date()
+  const w = n.getDay()
+  if (w === 0 || w === 6) return false
+  const t = n.getHours() * 100 + n.getMinutes()
+  return t >= 900 && t <= 1530
+}
+
 onMounted(async () => {
   await reload()
   loadExtras()   // 情报行（消息面/主力行为/做T预案）：并行拉
@@ -1148,10 +1170,26 @@ onMounted(async () => {
   // ★★ 2026-11-29：价格 3 秒轮询 —— **只更价格/五档**，不判信号（那是 60s 的 scan）。
   //   盘中开；非盘中/周末关闭（收盘后价格不再变，白轮询没意义）。
   quoteTimer = setInterval(() => { if (inTrading()) pollQuotes() }, 3000)
+
+  // ★★ 2026-11-30（用户："盘面速览和导航栏要改为自动实时刷新，导航栏比工作台慢"）：
+  //   【病灶】`loadBrief()` / `loadTopBar()` 原先**只在 onMounted 调一次** ⇒
+  //     盘面速览和顶栏永远停在"进入页面那一刻"；而工作台顶栏是 120s 轮询（`POLL_SEC`）
+  //     ⇒ 只要工作台刷新过一次，盯盘页就落后 —— 这正是用户看到的"导航栏更新更慢"。
+  //   【节奏】盘面速览 **60s**（比工作台 120s 更快，满足"实时"；接口本身有服务端缓存，
+  //     60s 一次只读内存，不吃外部流量）；顶栏 **120s**（与工作台 POLL_SEC 对齐）。
+  //     宏观项 24h 都在变（美股时段）⇒ 非交易窗口也刷；A 股项只在 09:00–15:30 刷。
+  briefTimer = setInterval(() => {
+    if (inMarketWindow()) loadBrief()
+  }, 60000)
+  topBarTimer = setInterval(() => {
+    loadTopBar(inMarketWindow())
+  }, 120000)
 })
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
   if (quoteTimer) clearInterval(quoteTimer)
+  if (briefTimer) clearInterval(briefTimer)
+  if (topBarTimer) clearInterval(topBarTimer)
   clearTimeout(searchTimer)
 })
 </script>
