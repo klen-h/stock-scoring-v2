@@ -1163,6 +1163,20 @@ def build_decision_card() -> dict:
         # ASCII（项目铁律⑥：本地 GBK 控制台中文 print 会抛 UnicodeEncodeError）
         print(f"[decision-card] position sizing failed: {e}")
 
+    # ★★ 2026-11-30（第 ③ 项）：**高位拥挤**风险名单 —— 必须在持仓扫描**之前**取，
+    #   因为下面 `positions_scan` 要按 code 打标（放在 return 前会 NameError）。
+    #   判据是「高位堆积 × 环境转弱」（见 `rotation_candidates.crowded_codes` 注释）：
+    #     crowded_n>=5 且广度弱势 → high；crowded_n>=5 但广度强势 → watch；否则 low。
+    #   ⚠️ 只做标注，**不改评分/排序**（那是 `ranking_history` 的唯一事实源）。
+    _crowded = {}
+    try:
+        from app.rotation_candidates import crowded_codes as _cc
+        _cc_res = _cc(day=data.get("date"))
+        if (_cc_res or {}).get("ok"):
+            _crowded = _cc_res
+    except Exception as e:
+        print(f"[decision-card] crowded codes failed: {e}")       # ASCII（铁律⑥）
+
     positions_scan = []
     try:
         from app.portfolio_radar import build as _radar_build
@@ -1215,6 +1229,9 @@ def build_decision_card() -> dict:
                 "market_avg_pct": mkt_avg,
                 # 加仓三条件（A 主力根据 / B 不追高 / C 市况允许）—— 前端展示"为什么不能加仓"
                 "conditions": _sz.get("conditions") or {},
+                # ★ 2026-11-30（第 ③ 项）：这只票所属的**高位拥挤题材**（空 = 没有）
+                "crowded_plates": ((_crowded.get("codes") or {})
+                                   .get(str(it.get("code"))) or []),
             })
     except Exception as e:
         print(f"[decision-card] positions scan failed: {e}")       # ASCII（铁律⑥）
@@ -1388,6 +1405,8 @@ def build_decision_card() -> dict:
     except Exception as e:
         print(f"[decision-card] breadth regime failed: {e}")      # ASCII（铁律⑥）
 
+    # ★（第 ③ 项的 `_crowded` 已在持仓扫描之前取，见上方注释）
+
     return {
         "date": data.get("date"),
         "prev_tomorrow_watch": data.get("prev_tomorrow_watch"),
@@ -1406,6 +1425,13 @@ def build_decision_card() -> dict:
                         #   这里只是让用户同时看到"指数口径"和"板块广度口径"。
                         "breadth_regime": _breadth_reg,
                         "regime_conflict": _regime_conflict(reg, _breadth_reg)},
+        # ★★ 2026-11-30（第 ③ 项）：高位拥挤概况（risk=high 时前端要显眼提示）
+        "crowded_watch": ({"risk": _crowded.get("risk"),
+                           "verdict": _crowded.get("verdict"),
+                           "crowded_n": _crowded.get("crowded_n"),
+                           "n_codes": _crowded.get("n_codes"),
+                           "plates": (_crowded.get("plates") or [])[:6]}
+                          if _crowded else None),
         # ★ 2026-09-27：`merged` = 合并买入清单（战法命中个股 × 闸门就绪度）。
         #   与 `whitelist`（仅战法名）/`candidates`（仅评分 Top3）并存，前端可择优渲染。
         "do": {"whitelist": wl, "candidates": candidates, "avoid": avoid,

@@ -3169,14 +3169,20 @@ async def rotation_candidates_loop():
             now = rules.beijing_now()
             if rules.is_trading_day(now) and _trading_session_now():
                 if time.time() - last >= ROTATION_CAND_WARM_SEC:
-                    from app.rotation_candidates import candidates as _cand
+                    from app.rotation_candidates import (candidates as _cand,
+                                                         crowded_codes as _crowded)
                     r = await asyncio.to_thread(_cand, None, 17, 6, 4, 20, True)
+                    # ★ 2026-11-30：顺带预热「高位拥挤」名单（决策卡持仓扫描要用，
+                    #   未预热时首次要 8 个 crowded 题材 × 名单外呼 ≈ 21s）
+                    rc = await asyncio.to_thread(_crowded, None, 17, True)
                     last = time.time()
                     if r and r.get("ok"):
                         status["last_rotation_candidates"] = now.isoformat()
                         print(f"[scheduler] 题材候选预热: "
                               f"{len(r.get('candidates') or [])} 只 "
-                              f"({len(r.get('plates') or [])} 个题材)")
+                              f"({len(r.get('plates') or [])} 个题材) | "
+                              f"高位拥挤 risk={(rc or {}).get('risk')} "
+                              f"codes={(rc or {}).get('n_codes')}")
                     else:
                         print(f"[scheduler] 题材候选预热无结果: {(r or {}).get('error')}")
         except Exception as e:

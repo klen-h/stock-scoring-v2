@@ -3383,6 +3383,34 @@ def rotation_candidates_view(
               limit=limit, refresh=refresh)
 
 
+@router.get("/crowded-codes")
+def crowded_codes_view(
+        day: str = Query(None, description="YYYY-MM-DD，缺省=题材库最新"),
+        refresh: bool = Query(False, description="跳过 5 分钟缓存强制重算")):
+    """「高位拥挤」风险名单（★★ 2026-11-30，第 ③ 项）。
+
+    `crowded` = 题材名次在前 10、**但加速度转负**（已涨到前排且不再加速）
+    —— 与 `SIGNAL_STATUS` 里"评分 Top50 后 5/10 日跑输 −1.43/−2.21pt"
+      是**同一现象的两面**：高分/高位 = 已被充分定价。
+
+    【★★ 判据不是"crowded 就危险"，实测推翻了直觉】
+      近 6 日 crowded 题材数：11-23 6 / 11-24 7 / 11-25 **8** / 11-26 6 /
+      11-27 **0** / 11-30 **0**（暴涨日全部题材都在加速）。
+      而 11-25 crowded 最多那天，板块广度恰好**弱势**（avg −3.13%、4.8% 上涨）。
+      ⇒ 真正危险的是「**高位堆积 × 环境转弱**」：
+        · crowded_n ≥ 5 且 广度 level ≤ 0 → `risk=high`
+        · crowded_n ≥ 5 但广度强势        → `risk=watch`
+        · crowded_n < 5                  → `risk=low`
+
+    返回 `codes: {code: [题材名]}`，供评分榜/持仓按 code 打标签。
+
+    ⚠️ **风险标注，不是卖出信号**；评分与排序口径一处未改
+       （`ranking_history` 是唯一事实源，改它要重新预登记）。
+    """
+    from app.rotation_candidates import crowded_codes as _cc
+    return _cc(day=day, refresh=refresh)
+
+
 @router.get("/topic-rotation")
 def topic_rotation_view(
         day: str = Query(None, description="YYYY-MM-DD，缺省=库内最新"),

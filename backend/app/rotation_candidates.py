@@ -73,6 +73,9 @@ LAG_PCT = -3.0            # 题材在涨它却跌 ⇒ 掉队
 RET5_HOT = 25.0           # 5 日累计涨幅过大
 
 _CACHE: Dict = {"ts": 0.0, "key": "", "val": None}
+# ★ 2026-11-30：`crowded_codes()` 独立缓存 —— 两个函数参数/语义不同，
+#   共用一份会互相覆盖（先调候选池再调拥挤名单，后者直接命中前者的结果）。
+_CROWDED_CACHE: Dict = {"ts": 0.0, "key": "", "val": None}
 _CACHE_TTL = 300.0        # 5 分钟：题材/成分都是日频，盘中 5 分钟足够
 
 
@@ -124,6 +127,97 @@ def _priority(plate_stage: str, phase: Optional[str],
         risks.append("5 日已涨 %.0f%%，位置偏高" % ret5)
 
     return {"priority": round(p, 2), "reasons": reasons, "risks": risks}
+
+
+def crowded_codes(day: Optional[str] = None, plate_type: int = 17,
+                  refresh: bool = False) -> Dict:
+    """「高位拥挤」名单：crowded 题材的全部成分股 → `{code: [题材名]}`。
+
+    【为什么单独一个函数，不塞进 `candidates()`】
+      `candidates()` 回答"做哪只"（**排除** crowded 题材的票）；
+      本函数回答"我手里这只／评分榜上这只，是不是站在高位题材里"。
+      用途不同：前者是选股，后者是**给已有持仓与已有榜单做风险标注**。
+      合在一起的结果是候选池永远只输出"没风险的票"，而用户需要知道
+      "我手上这只在高位题材里"。
+
+    【★★ 判据不是"crowded 就危险"——实测推翻了直觉】
+      近 6 日 crowded 题材数：
+        11-23 6 个 / 11-24 7 / 11-25 **8** / 11-26 6 / 11-27 **0** / 11-30 **0**
+      11-27、11-30 是暴涨日 ⇒ 所有题材都在加速，没有"高位滞涨"；
+      而 11-25 crowded 最多那天，板块广度恰好是**弱势**（avg −3.13%、4.8% 上涨）。
+      ⇒ 真正危险的是「**高位堆积 × 环境转弱**」同时出现：
+        · crowded_n >= 5 且 广度 level <= 0  → risk = **high**（高位补跌风险）
+        · crowded_n >= 5 但广度强势          → risk = watch（高位但还在加速，不算坏）
+        · crowded_n < 5                     → risk = low
+      只报 crowded 数量会让暴涨日也报警，那是噪音。
+
+    ⚠️ 这是**风险标注**，不是卖出信号；也不改任何评分/排序
+       （评分的唯一事实源在 `ranking_history`，改它要重新预登记）。
+    """
+    from app import topic_rotation as tr
+
+    key = "%s|%s" % (day, plate_type)
+    now = time.time()
+    if (not refresh and _CROWDED_CACHE.get("val") is not None
+            and _CROWDED_CACHE.get("key") == key
+            and now - float(_CROWDED_CACHE.get("ts") or 0) < _CACHE_TTL):
+        return _CROWDED_CACHE["val"]
+
+    d = str(day or "")[:10] or (tr.latest_day(plate_type, 5) or "")
+    if not d:
+        return {"ok": False, "error": "题材库无数据"}
+    st = tr.stage(d, plate_type=plate_type)
+    breadth = tr._regime(d)
+    crowded = st.get("crowded") or []
+    n = len(crowded)
+
+    lv = 0
+    try:
+        lv = int((breadth or {}).get("level") or 0)
+    except (TypeError, ValueError):
+        lv = 0
+
+    if n >= 5 and lv <= 0:
+        risk = "high"
+        verdict = ("高位题材 %d 个 + 板块广度「%s」⇒ 高位补跌风险高，"
+                   "别在这些题材里加仓" % (n, (breadth or {}).get("label") or "未知"))
+    elif n >= 5:
+        risk = "watch"
+        verdict = ("高位题材 %d 个，但板块广度「%s」仍在扩张 ⇒ 高位但还在加速，"
+                   "只观察不追" % (n, (breadth or {}).get("label") or "未知"))
+    else:
+        risk = "low"
+        verdict = ("高位题材仅 %d 个 ⇒ 无高位堆积" % n)
+
+    codes: Dict[str, List[str]] = {}
+    for pl in crowded:
+        try:
+            cons = tr.constituents(pl.get("code"), plate_type=plate_type,
+                                   day=d, top=400)
+        except Exception as e:
+            print(f"[rotation-cand] crowded constituents failed: {str(e)[:60]}")   # ASCII
+            continue
+        for it in (cons.get("items") or []):
+            code = str(it.get("code") or "")
+            if not code:
+                continue
+            codes.setdefault(code, [])
+            nm = str(pl.get("name") or "")
+            if nm and nm not in codes[code]:
+                codes[code].append(nm)
+
+    res = {
+        "ok": True, "date": d, "risk": risk, "verdict": verdict,
+        "crowded_n": n,
+        "breadth": breadth,
+        "plates": [{"code": p.get("code"), "name": p.get("name"),
+                    "rank": p.get("rank"), "accel": p.get("accel")} for p in crowded],
+        "codes": codes, "n_codes": len(codes),
+        "note": ("风险标注，不是卖出信号；评分/排序口径未改动。"
+                 "crowded = 名次在前 10 但加速度转负（已涨到前排且不再加速）。"),
+    }
+    _CROWDED_CACHE.update({"ts": now, "key": key, "val": res})
+    return res
 
 
 def candidates(day: Optional[str] = None, plate_type: int = 17,

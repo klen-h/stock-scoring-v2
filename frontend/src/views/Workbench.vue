@@ -2174,6 +2174,20 @@
                   ⚠ {{ dc.environment.regime_conflict }}
                 </span>
               </div>
+              <!-- ★★ 2026-11-30（第 ③ 项）：**高位拥挤** —— 只在 risk=high 时出现。
+                   判据是「高位题材堆积 × 板块广度转弱」，实测：
+                     11-25 crowded 8 个 + 广度弱势(-3.13%) → high
+                     11-27/11-30 crowded 0 个 + 广度强势        → low（暴涨日不误报）
+                   与 SIGNAL_STATUS 的"评分 Top50 后 5/10 日跑输 −1.43/−2.21pt"
+                   是同一现象：高分/高位 = 已被充分定价。 -->
+              <div v-if="dc.crowded_watch && dc.crowded_watch.risk === 'high'"
+                   class="mb-2 text-[11px] rounded border border-fall/35 bg-fall/10 px-2 py-1 leading-snug">
+                <span class="text-fall font-semibold">⚠ 高位拥挤</span>
+                <span class="text-gray-300 ml-1">{{ dc.crowded_watch.verdict }}</span>
+                <span v-if="(dc.crowded_watch.plates || []).length" class="text-muted ml-1">
+                  （{{ dc.crowded_watch.plates.map(p => p.name).slice(0, 4).join('、') }}）
+                </span>
+              </div>
               <!-- 做多少 / 错了怎么办 -->
               <!-- ★★ 2026-09-25 用户："今日决策卡的战法内容也可以摘出来" ——
                    「做什么（白名单/候选）」「回避」「战法质量（含绩效表）」已**整体摘到
