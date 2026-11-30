@@ -1067,7 +1067,10 @@ def build_decision_card() -> dict:
     em = None
     try:
         from app.routers.market import market_emotion
-        em = market_emotion() or {}
+        # ★ 2026-11-30：`save=False` —— 决策卡是**只读**聚合，不该顺手写
+        #   `market_emotion_daily`（cProfile 实测这一步占 13.5s/次）。
+        #   落库仍由 `/market/emotion` 页面与定时任务负责（默认 save=True）。
+        em = market_emotion(save=False) or {}
     except Exception:
         em = {}
     emotion_verdict = em.get("verdict")

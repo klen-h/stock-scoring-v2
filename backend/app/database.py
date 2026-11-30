@@ -52,6 +52,30 @@ DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
 #   避免循环里的建表语句反复触发 PostgREST schema cache 重载（流量黑洞）。
 _DDL_DONE = set()
 
+# ★★ 2026-11-30（用户："给 collect_brief_data 加一层计时，先出个哪个查询最贵的清单"）：
+#   **可选慢查询日志**，默认关闭 ⇒ 零开销（只在开启时取 perf_counter）。
+#   为什么需要它：决策卡实测 571/602 秒，但"哪个查询最贵"只能猜。
+#   而 PG 走 `_PG_SHARED_LOCK` 串行（见下方 `_get_conn`）⇒ **逐条 SQL 计时就是真实占比**，
+#   不会被并行掩盖；这比在业务函数里到处插 time.time() 更准也更省事。
+#   开启：`DB_SLOW_LOG=1`；阈值：`DB_SLOW_MS=300`（毫秒，默认 300）。
+_DB_SLOW_LOG = (os.environ.get("DB_SLOW_LOG") or "").strip().lower() in ("1", "true", "on")
+try:
+    _DB_SLOW_MS = float(os.environ.get("DB_SLOW_MS") or 300)
+except ValueError:
+    _DB_SLOW_MS = 300.0
+
+
+def _sql_tag(sql: str) -> str:
+    """SQL 单行摘要（去换行 + 截断）——日志用；SQL 本身是 ASCII，不破铁律⑥。"""
+    return " ".join(str(sql or "").split())[:120]
+
+
+def _log_slow(sql: str, ms: float, rows: int = None) -> None:
+    if not _DB_SLOW_LOG or ms < _DB_SLOW_MS:
+        return
+    tail = f" rows={rows}" if rows is not None else ""
+    print(f"[db] slow {ms:.0f}ms{tail} | {_sql_tag(sql)}")
+
 # ★★ 2026-10-31：**跨进程**的 DDL 去重（上面那个集合跨重启失效）。
 #   背景：Render 实测每 2 分钟重启一次，每次重启都重跑 111 张表 DDL；
 #   而 PostgREST 对**任何 DDL**（哪怕 `IF NOT EXISTS` 什么都不做）都会触发
@@ -65,6 +89,12 @@ _DDL_SKIPPED = 0
 # 之后所有 DDL 判断都走内存。★ Supabase 远程节点单次往返实测 ~1.3s，
 # 逐个 `to_regclass` 会把启动拖到 100s+（比它省下的 DDL 还慢）。
 _ALL_REL = None
+
+# ★★ 2026-11-30：**列存在性缓存**（`ALTER TABLE ... ADD COLUMN` 的检查）。
+#   原先每个 ALTER 都查一次 `information_schema.columns`，实测 0.375s/次；
+#   决策卡路径上 48 次 = **18 秒**（cProfile 实测 `_ddl_already_done` cumtime 18.0s）。
+#   列一旦存在就不会消失 ⇒ 进程内记住即可。
+_COL_DONE = {}
 
 _RE_CREATE_TABLE = re.compile(
     r"^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([\w\.\"]+)", re.I)
@@ -284,6 +314,10 @@ class Database:
                 rel = _norm_rel(m.group(1))
                 schema, _, table = rel.rpartition(".")
                 col = m.group(2).strip('"')
+                ckey = "%s.%s" % (rel, col)
+                # ★ 2026-11-30：命中缓存直接返回（省掉 0.375s/次的确认往返）
+                if ckey in _COL_DONE:
+                    return _COL_DONE[ckey]
                 with self._get_conn() as conn:
                     with conn.cursor() as cur:
                         cur.execute(
@@ -292,6 +326,7 @@ class Database:
                             "AND column_name=%s",
                             (schema or "public", table, col))
                         row = cur.fetchone()
+                _COL_DONE[ckey] = row is not None
                 return row is not None
         except Exception as e:
             # fail-open：宁可多执行一次 DDL，也不能漏建表
@@ -329,6 +364,7 @@ class Database:
         if not self._use_postgres:
             sql = sql.replace("%s", "?")
         
+        _t0 = time.perf_counter() if _DB_SLOW_LOG else 0.0
         for attempt in range(2):
             try:
                 with self._get_conn() as conn:
@@ -346,9 +382,13 @@ class Database:
                                 #   都挂）。等锁超 15s 即报错 → execute 自带重试一次。
                                 cur.execute("SET LOCAL lock_timeout = '15s'")
                             cur.execute(sql, params or ())
+                            if _DB_SLOW_LOG:
+                                _log_slow(sql, (time.perf_counter() - _t0) * 1000, cur.rowcount)
                             return cur.rowcount
                     else:
                         cur = conn.execute(sql, params or ())
+                        if _DB_SLOW_LOG:
+                            _log_slow(sql, (time.perf_counter() - _t0) * 1000, cur.rowcount)
                         return cur.rowcount
             except Exception:
                 # ★ 2026-10-24（BK-35）：失败的 DDL 必须移出 _DDL_DONE——旧实现
@@ -371,17 +411,24 @@ class Database:
         if not self._use_postgres:
             sql = sql.replace("%s", "?")
         
+        _t0 = time.perf_counter() if _DB_SLOW_LOG else 0.0
         for attempt in range(2):
             try:
                 with self._get_conn() as conn:
                     if self._use_postgres:
                         with conn.cursor() as cur:
                             cur.execute(sql, params or ())
-                            return [dict(row) for row in cur.fetchall()]
+                            _rows = [dict(row) for row in cur.fetchall()]
+                            if _DB_SLOW_LOG:
+                                _log_slow(sql, (time.perf_counter() - _t0) * 1000, len(_rows))
+                            return _rows
                     else:
                         cur = conn.execute(sql, params or ())
                         columns = [desc[0] for desc in cur.description] if cur.description else []
-                        return [dict(zip(columns, row)) for row in cur.fetchall()]
+                        _rows = [dict(zip(columns, row)) for row in cur.fetchall()]
+                        if _DB_SLOW_LOG:
+                            _log_slow(sql, (time.perf_counter() - _t0) * 1000, len(_rows))
+                        return _rows
             except Exception:
                 if self._use_postgres and attempt == 0:
                     self._reset_pg_conn()  # 丢弃死连接，重试一次

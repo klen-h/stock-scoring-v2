@@ -2102,11 +2102,17 @@ def _emotion_leap(limit_up_now, p_day, d_prev) -> Dict:
 
 
 @router.get("/emotion")
-def market_emotion():
+def market_emotion(save: bool = True):
     """情绪快照 v0：涨停/跌停家数 + 昨日涨停赚钱效应 + 连板高度近似 + 三档判读。
 
     ★ 2026-11-12：本函数此前**没有装饰器**（路由被上面 `auction_panel` 抢走了），
       补回 `@router.get("/emotion")`。见上方 `auction_panel` 的修复注释。
+
+    ★ 2026-11-30（用户："先出个哪个查询最贵的清单"）：加 `save` 开关。
+      原因：cProfile 实测决策卡 77 秒里有 **13.5 秒**是 `_save_emotion_daily`
+      （决策卡是**只读**聚合，不该顺手写库）。内部调用方传 `save=False`；
+      前端 `/market/emotion` 不传 ⇒ 默认 True，行为不变。
+      ⚠️ 不写库不影响"盘前预判"落库：页面/定时任务仍会走默认 True 那条。
 
     判读阈值（v0 经验值，B1 官方口径接入后校准）：
       亢奋：涨停 ≥60 家或最高连板 ≥6；冰点：涨停 <20 且赚钱效应 <0；其余=分歧/常态。
@@ -2376,7 +2382,8 @@ def market_emotion():
                  "rt_k 精确优先），不再是 >=9.5% 一刀切"),
     }
     _emotion_light.update(ts=now, val=val)
-    _save_emotion_daily(val)         # ★ 2026-09-25：当天首次算成时落库（每日一次，见其注释）
+    if save:
+        _save_emotion_daily(val)     # ★ 2026-09-25：当天首次算成时落库（每日一次，见其注释）
     return val
 
 
