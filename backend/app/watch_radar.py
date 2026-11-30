@@ -202,6 +202,8 @@ def add_target(code: str, name: str = "") -> Dict:
         return {"ok": False, "error": f"落库失败: {str(e)[:60]}"}
     _TARGET_CACHE.update({"ts": 0.0, "data": []})   # ★ 清单变了 ⇒ 价格轮询立刻看到新标的
     _STATUS_CACHE.update({"ts": 0.0, "data": None})  # ★ status 10 秒缓存同样失效
+    # ★ 2026-12-01：新加的票首轮只建基线、不推信号（见 `_FRESH_ADDED` 注释）
+    _FRESH_ADDED[str(code)] = datetime.now(_BJ).strftime("%Y-%m-%d")
     return {"ok": True, "code": code, "n": len(cur) + 1,
             "note": "已加入盯盘清单（与持仓共存展示）"}
 
@@ -310,8 +312,39 @@ def _elapsed_trading_min(now: datetime = None) -> int:
     return max(am + pm, 1)
 
 
+# ★★ 2026-12-01（用户："09:15 突破阻力这个问题应该是昨天已经突破了，
+#   9:15 是 A 股开始有分时数据"）：
+#   实测 11-30 `09:15:29` 一口气推了 3 条 breakout —— 那时是**集合竞价**
+#   （`flash.rules.get_china_market_status()` 对 09:15-09:25 返回 `is_open=True`），
+#   而腾讯在这个时点给的是**虚拟撮合价**：09:15-09:20 还能撤单，价格随时变；
+#   09:20-09:25 不能撤单但仍在撮合。此时的"突破昨收 0.3%"根本不算突破 ——
+#   大量股票高开 1% 就会被判成三条信号，而集合竞价结束前可能全部撤回。
+#   ⇒ **09:25 之前只更新快照、不判信号**（09:25 撮合完成，开盘价才是真的）。
+_AUCTION_END_HHMM = 925
+
+
+def _past_auction(now: datetime = None) -> bool:
+    """是否已过集合竞价（09:25）。未过 ⇒ 不该判信号，只能看快照。"""
+    n = now or datetime.now(_BJ)
+    return (n.hour * 100 + n.minute) >= _AUCTION_END_HHMM
+
+
+# ★★ 2026-12-01（用户："现在我添加一个，昨天突破的，也被推送到企微了"）：
+#   新加入的票，`resistance = 昨收` ⇒ 只要它今天涨着（哪怕昨天就突破了），
+#   加入后的**第一轮扫描就立刻命中 breakout**，看起来像"刚发生的新信号"。
+#   但用户加票的心理预期是"我开始盯它了"，不是"它现在发生了一件大事"。
+#   ⇒ 加票后**首轮只建基线、不推送**（同 `watch_alert._has_baseline` 的思路）。
+#   ⚠️ 用进程内 dict 而不是加表字段：只跳过一次，重启丢失的代价是"多推一条"，
+#      不值得为此改 `watch_target` 的 schema。
+_FRESH_ADDED = {}          # {code: "YYYY-MM-DD"} —— 今天新加的票，首轮不推
+
+
 def scan_once(day: str = None, push: bool = True) -> Dict:
     """扫一次：1 个 HTTP 请求（≤5 只）→ 判信号 → 推送（每票每类每日一次）。"""
+    # ★ 集合竞价期间不判信号（见 `_past_auction` 注释里的实测）
+    if push and not _past_auction():
+        return {"ok": True, "n": 0, "signals": [], "pushed": 0,
+                "note": "集合竞价中（09:25 前价格是虚拟撮合价，不判信号）"}
     targets = list_targets()
     if not targets:
         return {"ok": True, "n": 0, "signals": [], "note": "盯盘清单为空"}
@@ -425,6 +458,20 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
                 "signals": signals, "snapshots": list(snapshots.values()),
                 "note": "push=False（仅查看），不写日志、不影响后续推送"}
 
+    # ★★ 2026-12-01（用户："现在我添加一个，昨天突破的，也被推送到企微了"）：
+    #   新加入的票首轮**只建基线**。它的"突破"多半是昨天就发生、今天延续的状态，
+    #   对用户不是新闻；把它当信号推，等于把"我开始盯它"读成"它刚出事"。
+    #   每只票只跳过一次（推送轮清掉标记），下一轮真实变化照常推。
+    _new_codes = {c for c, dd in _FRESH_ADDED.items() if dd == d}
+    if _new_codes:
+        _kept = [s for s in fresh if str(s.get("code")) not in _new_codes]
+        _dropped = len(fresh) - len(_kept)
+        fresh = _kept
+        for _c in list(_new_codes):
+            _FRESH_ADDED.pop(_c, None)
+        if _dropped:
+            print(f"[watch-radar] baseline only (newly added): {_dropped} skipped")
+
     pushed = 0
     if fresh and push and PUSH_ENABLED:
         # ★★ 2026-12-01（用户："完全让 AI 作为真人实时盯盘"）：
@@ -491,8 +538,10 @@ _AI_SYSTEM = """你在帮一个人盯 A 股，角色是"有经验的朋友在旁
    · 上涨家数远多于下跌（普涨）⇒ 个股突破大概率随大流，可轻描淡写
    · 下跌家数远多于上涨（普跌）⇒ 个股突破是逆势强度，值得说
    · 指数大跌时的个股跌破 ⇒ 多半是系统性的，不是个股自身问题
-9. **持仓票**（事实里有 `持仓` 对象就是持仓；没有就是只看不买的自选）：
-   · **第一个分句必须先说持仓盈亏**，并且**只能引用 `持仓.盈亏%` 这一个数**。
+9. **持仓票**（事实里有 `持仓` 对象就是持仓；**没有就是自选，不许出现任何持仓字眼**）：
+   · ⚠️ **没有 `持仓` 对象的票，一个字都不许提"持仓/浮盈/亏损/成本"**
+     （实测：对一只自选票说出"持仓浮盈1.11%"，那其实是涨跌幅 —— 会彻底误导）
+   · 有 `持仓` 对象时：**第一个分句必须先说持仓盈亏**，且**只能引用 `持仓.盈亏%`**。
      同层的 `距阻力% / 距支撑% / 距涨停%` 是**价位距离，不是盈亏**，
      混用会出错（实测：浮盈 2.44% 被说成"浮盈 2.67%"，那是距阻力）
    · `持仓.盈亏%` 是**现在**；`持仓.若跌到支撑时盈亏%` 是**假设继续跌到支撑**：
@@ -502,7 +551,15 @@ _AI_SYSTEM = """你在帮一个人盯 A 股，角色是"有经验的朋友在旁
      ⚠️ 不要照抄上面句式，按实际有的字段选；都对不上就只报数字
    · 但**仍然禁止任何买卖建议** —— 不许说加仓/减仓/割肉/补仓/持有/离场
    · 自选票只说走势强弱，不要暗示"可以买"
-10. **今日已发生**（同一只票今天早些时候推过的信号）：
+10. **主线**（当日 AI 归纳的政策/资金主线，可能没有）：
+    · **先判断这只票是否落在这几条主线里**（行业/主题对应得上就算）。
+      **对得上就必须点出关联**，哪怕个股涨幅很小 —— 关联本身就是信息，
+      "属于今天政策点名的板块"比"涨了 1% 可忽略"有用得多
+    · 表述成**事实关联**（"今天政策点名券商保险，它属保险板块"），不是推荐
+    · 但**绝不许因此说"该买/可以买/值得关注"**：把关联摆出来，决策是用户的事
+    · 主线没提到的板块，**不许硬套**；确实对不上就干脆不提
+    · 有 `注意` 字段说明主线不是当天生成的 ⇒ 别把它当成今天的政策
+11. **今日已发生**（同一只票今天早些时候推过的信号）：
     · 有这个字段 ⇒ 说清先后关系（如"早盘突破过，现在又出现托单承接"），
       **不要当成第一次看到**
     · 结合历史判断是**加强**（同方向反复）还是**抵消**（方向相反，如先突破后跌破）
@@ -604,6 +661,51 @@ def _today_timeline(codes: List[str], day: str = None) -> Dict[str, List[Dict]]:
     return out
 
 
+# ────────── 当日政策主线（★ 2026-12-01：用户"AI 盯盘也应该知道当前的政策情况和所处位置"）──────────
+# 【用户的原话与场景】"我看到中国人寿小涨两个点，也看到了 AI 指明了直接利好券商板块
+#   及保险，但我还是犹豫，不敢买 —— 这些应该是比较明确的信号。"
+#   ⇒ 信息其实都摆在眼前，缺的是**把"个股异动"和"今天市场在交易什么"连起来**的那一步。
+#     没有这一层，"保险涨 2%" 和 "钢铁涨 2%" 在 AI 眼里完全一样。
+#
+# 【数据来源】`jin10_tidy` 的 AI 主线归纳（日报/工作台已在用同一份产物）。
+#   ⚠️ **必须用 `load`（读当日已生成结果，~2s）而不是 `summarize`（会再调一次 LLM）**
+#      —— 一天 15 条信号，绝不能每条都触发一次主线生成。
+_POL_CACHE = {"ts": 0.0, "day": "", "data": None}
+_POL_TTL = 600.0        # 10 分钟：主线一天只生成一次，缓存久一点没关系
+_POL_MAX_CHARS = 900    # 5 条主线原文 2000+ 字，全塞会把个股事实挤到后面被忽略
+
+
+def _policy_context(day: str = None) -> Dict:
+    """当日 AI 主线归纳（含政策点名的板块）。取不到返回 `{}`，prompt 里就不提政策。"""
+    d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
+    now = time.time()
+    c = _POL_CACHE.get("data")
+    if (c is not None and _POL_CACHE.get("day") == d
+            and now - float(_POL_CACHE.get("ts") or 0) < _POL_TTL):
+        return c
+    out = {}
+    try:
+        from app import jin10_tidy as _jt
+        j = _jt.load(day=d) or {}          # ⚠️ 只调一次：`load` 是 DB 查询 ~2s
+        s = str(j.get("summary") or "").strip()
+        if s:
+            # 去掉模型的开场白（实测每次都带"好的，根据您提供的…"）
+            for _p in ("好的，根据您提供的消息汇总，我为您归纳出以下几条市场主线：",
+                       "好的，根据您提供的", "好的，"):
+                if s.startswith(_p):
+                    s = s[len(_p):].strip()
+                    break
+            out["主线"] = s[:_POL_MAX_CHARS]
+            nd = str(j.get("date") or "")[:10]
+            if nd and nd != d:
+                out["注意"] = f"主线生成于 {nd}，不是当天"
+    except Exception as e:
+        print(f"[watch-radar] policy ctx failed: {str(e)[:70]}")     # ASCII（铁律⑥）
+        return {}
+    _POL_CACHE.update({"ts": now, "day": d, "data": out})
+    return out
+
+
 def ai_comment(signals: List[Dict], day: str = None) -> str:
     """把盯盘信号解读成一句人话。**失败返回空串**（调用方回退模板）。
 
@@ -691,6 +793,7 @@ def ai_comment(signals: List[Dict], day: str = None) -> str:
         #   prompt 里明令"没有大盘就不准提大盘" —— 宁可只说个股。
         body = json.dumps({"日期": str(day or ""),
                            "大盘": _market_context() or None,
+                           "主线": _policy_context(day) or None,
                            "信号": facts},
                           ensure_ascii=False)
         from app.flash import llm

@@ -399,7 +399,7 @@
               <div class="h-full bg-fall/40 rounded-r"
                 :style="{ width: barW(a[1], maxVol(t.code)) }"></div>
             </div>
-            <span class="w-14 text-right font-mono shrink-0"
+            <span class="w-[4.5rem] text-right font-mono shrink-0"
               :class="a[1] >= (snapOf(t.code).wall_thr || 1e18) ? 'text-fall font-bold' : 'text-muted'">
               {{ fmtVol(a[1]) }}
             </span>
@@ -417,7 +417,7 @@
               <div class="h-full bg-rise/40 rounded-r"
                 :style="{ width: barW(b[1], maxVol(t.code)) }"></div>
             </div>
-            <span class="w-14 text-right font-mono shrink-0"
+            <span class="w-[4.5rem] text-right font-mono shrink-0"
               :class="b[1] >= (snapOf(t.code).wall_thr || 1e18) ? 'text-rise font-bold' : 'text-muted'">
               {{ fmtVol(b[1]) }}
             </span>
