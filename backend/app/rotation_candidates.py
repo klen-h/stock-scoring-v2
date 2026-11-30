@@ -1,0 +1,315 @@
+# -*- coding: utf-8 -*-
+"""
+题材阶段 → 成分股 → 候选池（★★ 2026-11-30）
+
+================================================================================
+【为什么做】用户："新加的题材轮动没有利用上"。
+  实测确认：`topic_rotation` 的消费者只有它自己 + 页面接口 + 日批调度器，
+  **决策卡 / 教练卡 / 盯盘 / 评分 / 推演卡 全都不读它**。
+  它算出了"哪个题材在启动、走到第几步"，但没有任何模块接着问
+  "这个方向里做哪只" —— ②主线 → ③个股 这一段是**结构断裂**。
+
+【本模块补的就是这一段】
+
+    topic_rotation.stage(day)          题材四档阶段（emerging/leading/crowded/fading）
+      ↓
+    topic_rotation.constituents()      成分股（含当日涨跌/5日/评分/主力阶段）
+      ↓
+    过滤（上层否决下层）+ 优先级排序
+      ↓
+    候选池（每只带"为什么入选 / 为什么排除"）
+
+【纪律·三条】
+
+  ① **零新增外部数据源**
+     只用 `topic_rotation`（自己落库 + 成分名单进程缓存 1 天）与
+     `stock_facts_wide`（日批产物）。不新拉任何接口、不新增表。
+     代价：`constituents()` 首次会为每个入选题材调一次 zzshare 名单
+     （进程缓存 1 天）⇒ 本模块整体加 5 分钟缓存。
+
+  ② **不产出"买点"，只产出观察名单**
+     评分（`score`）**只展示、不参与排序** ——
+     `stock_diagnosis.SIGNAL_STATUS` 已判评分 **FAIL**
+     （禁买/防御市 Top50 后 5/10 日跑输 −1.43/−2.21pt）。
+     拿它排序 = 把已被证伪的东西换个壳再用。
+
+  ③ **可解释**
+     每只票给 reasons / risks；**被排除的也给原因与数量**。
+     用户必须能回答"为什么这只没进候选" —— 否则这个池子不可信。
+
+【上层否决下层】这是专业盯盘的纪律，也写进代码：
+  · 题材处于 `crowded`（前排但加速度转负）⇒ 该题材**全部**成分不入选
+    （对应 `SIGNAL_STATUS` 里"高分票后 5-10 日补跌"的同一现象）
+  · 题材处于 `fading`（退潮）⇒ 同上
+  · 个股主力阶段 `distribution`（出货）/ `decline`（下跌）⇒ 单个排除
+================================================================================
+"""
+from __future__ import annotations
+
+import time
+from typing import Dict, List, Optional
+
+# ── 阶段权重（题材层）──
+# 为什么 emerging > leading：`topic_rotation.stage()` 的注释已给出口径 ——
+#   emerging = 刚进榜 + 在加速 + 名次还不高（**风险收益比最好**）；
+#   leading  = 前排且还在加速（顺势，但位置已高）。
+#   crowded 不是"要跌"，是"涨到前排且不再加速"⇒ 选项里赔率变差，本轮**整题材排除**。
+_PLATE_W = {"emerging": 3.0, "leading": 2.0, "crowded": -1.0, "fading": -1.0}
+_PLATE_CN = {"emerging": "启动", "leading": "主升",
+             "crowded": "高位", "fading": "退潮"}
+
+# ── 个股层（主力阶段）加减分 ──
+# 依据 `mainforce/phases.py` 的运作路径：吸筹 → 洗盘 → 拉升 → 出货
+_PHASE_ADJ = {"accumulation": 1.5, "markup": 1.0, "shakeout": 0.5,
+              "sideways": 0.0, "decline": -1.5, "distribution": -2.0}
+_PHASE_CN = {"accumulation": "吸筹", "shakeout": "洗盘", "markup": "拉升",
+             "distribution": "出货", "decline": "下跌", "sideways": "盘整"}
+_SKIP_PHASE = {"distribution", "decline"}
+
+# ── 个股层（当日/短期位置）──
+LIMIT_UP_PCT = 9.5        # 涨停：次日接力风险（不做"追涨停"的推荐）
+CHASE_PCT = 7.0           # 追高线
+LAG_PCT = -3.0            # 题材在涨它却跌 ⇒ 掉队
+RET5_HOT = 25.0           # 5 日累计涨幅过大
+
+_CACHE: Dict = {"ts": 0.0, "key": "", "val": None}
+_CACHE_TTL = 300.0        # 5 分钟：题材/成分都是日频，盘中 5 分钟足够
+
+
+def _is_st(name: str) -> bool:
+    """是否 ST/*ST（实测 11-27 的候选池里混进过 `*ST亚振`）。
+
+    退市风险股不该出现在任何"观察名单"里 —— 不是因为它一定跌，而是
+    它的涨跌停幅度、流动性和退市规则都与正常票不同，用同一套阈值判它是错的。
+    """
+    s = str(name or "").upper()
+    return "ST" in s
+
+
+def _priority(plate_stage: str, phase: Optional[str],
+              chg: Optional[float], ret5: Optional[float]) -> Dict:
+    """算优先级并给出理由/风险（**不叫评分**，避免与已被证伪的"评分"混淆）。"""
+    p = _PLATE_W.get(plate_stage, 0.0)
+    reasons: List[str] = []
+    risks: List[str] = []
+
+    if plate_stage == "emerging":
+        reasons.append("题材刚进榜且在加速（名次还不高）")
+    elif plate_stage == "leading":
+        reasons.append("题材在前排且仍在加速")
+
+    if phase:
+        p += _PHASE_ADJ.get(phase, 0.0)
+        cn = _PHASE_CN.get(phase, phase)
+        if phase in ("accumulation", "markup", "shakeout"):
+            reasons.append("主力" + cn)
+        elif phase in _SKIP_PHASE:
+            risks.append("主力" + cn)
+        else:
+            reasons.append("主力" + cn)
+
+    if chg is not None:
+        if chg >= LIMIT_UP_PCT:
+            p -= 1.0
+            risks.append("今日已涨停，次日接力风险")
+        elif chg >= CHASE_PCT:
+            p -= 0.5
+            risks.append("当日涨幅 %.1f%%，短线追高" % chg)
+        elif chg <= LAG_PCT:
+            p -= 0.5
+            risks.append("题材在涨而它跌 %.1f%%，掉队" % chg)
+
+    if ret5 is not None and ret5 >= RET5_HOT:
+        p -= 0.5
+        risks.append("5 日已涨 %.0f%%，位置偏高" % ret5)
+
+    return {"priority": round(p, 2), "reasons": reasons, "risks": risks}
+
+
+def candidates(day: Optional[str] = None, plate_type: int = 17,
+               top_plates: int = 6, per_plate: int = 4,
+               limit: int = 20, refresh: bool = False) -> Dict:
+    """题材阶段 → 成分股 → 候选池。
+
+    参数：
+      day        交易日（缺省=题材库最新日）
+      plate_type 17=行业板块（与 `/rotation` 页一致）
+      top_plates 最多取几个入选题材（emerging 优先、其次 leading）
+      per_plate  每个题材取几只成分（`constituents` 按当日涨幅降序）
+      limit      候选池上限
+      refresh    跳过 5 分钟缓存强制重算
+
+    返回：
+      {ok, date, env, plates, candidates, excluded, note}
+
+    ⚠️ 观察器输出，**不是买卖建议**；也不保证候选一定涨
+       （题材阶段规则本身未经预登记检验，见模块头注释②）。
+    """
+    from app import topic_rotation as tr
+
+    key = "%s|%s|%s|%s|%s" % (day, plate_type, top_plates, per_plate, limit)
+    now = time.time()
+    if (not refresh and _CACHE.get("val") is not None
+            and _CACHE.get("key") == key
+            and now - float(_CACHE.get("ts") or 0) < _CACHE_TTL):
+        return _CACHE["val"]
+
+    d = str(day or "")[:10] or (tr.latest_day(plate_type, 5) or "")
+    if not d:
+        return {"ok": False, "error": "题材库无数据（先跑 backfill 或等日批落库）"}
+
+    st = tr.stage(d, plate_type=plate_type)
+    env = tr._regime(d)          # 复用轮动自己的广度口径（比指数均线贴近"做题材能不能赚"）
+
+    # ── ① 入选题材：emerging 优先，其次 leading；crowded/fading 整题材排除 ──
+    picked: List[Dict] = []
+    for stage_key in ("emerging", "leading"):
+        for it in (st.get(stage_key) or []):
+            if len(picked) >= max(1, top_plates):
+                break
+            picked.append({**it, "stage_key": stage_key,
+                           "stage_cn": _PLATE_CN.get(stage_key, stage_key)})
+
+    skipped_plates: List[Dict] = []
+    for stage_key in ("crowded", "fading"):
+        for it in (st.get(stage_key) or []):
+            skipped_plates.append({"code": it.get("code"), "name": it.get("name"),
+                                   "stage": stage_key,
+                                   "stage_cn": _PLATE_CN.get(stage_key, stage_key),
+                                   "rank": it.get("rank"),
+                                   "accel": it.get("accel")})
+
+    out: List[Dict] = []
+    excl = {"distribution": 0, "decline": 0, "no_quote": 0, "limit_up": 0,
+            "st": 0, "plate_skipped": 0, "samples": []}
+
+    limit_up: List[Dict] = []      # 已涨停：不进主候选（当日买不到 / 追高），单列观察
+
+    for pl in picked:
+        # ★★ 2026-11-30 实测修：`constituents` 默认**按当日涨幅降序截断**，
+        #   而题材启动日往往是普涨日 ⇒ 传 top=12 会拿到 12 只涨停票（实测 11-27
+        #   候选 8 只里 7 只是 20cm/10cm 涨停）——这等于在推荐"追涨停"，与专业
+        #   用法相反（要的恰是"题材启动了但个股还没大涨"的补涨位）。
+        #   ⇒ 取足够多的成分（400 只覆盖绝大多数题材），由本模块自己按优先级排。
+        cons = tr.constituents(pl.get("code"), plate_type=plate_type,
+                               day=d, top=400)
+        _n_this_plate = 0
+        for it in (cons.get("items") or []):
+            code = str(it.get("code") or "")
+            if not code:
+                continue
+            phase = it.get("phase")
+            chg = it.get("chg_pct")
+            ret5 = it.get("ret5")
+            if chg is None:
+                excl["no_quote"] += 1
+                continue
+            if phase in _SKIP_PHASE:
+                excl[phase] = int(excl.get(phase) or 0) + 1
+                if len(excl["samples"]) < 8:
+                    excl["samples"].append({
+                        "code": code, "name": it.get("name"),
+                        "reason": "主力" + _PHASE_CN.get(phase, str(phase)),
+                        "plate": pl.get("name")})
+                continue
+            # ★ 2026-11-30：ST/*ST 一律不进候选（涨跌停幅度/流动性/退市规则都不同）
+            if _is_st(it.get("name")):
+                excl["st"] = int(excl.get("st") or 0) + 1
+                if len(excl["samples"]) < 8:
+                    excl["samples"].append({
+                        "code": code, "name": it.get("name"),
+                        "reason": "ST 股（规则与正常票不同）", "plate": pl.get("name")})
+                continue
+            # ★ 已涨停：单列「次日观察」，不进主候选 ——
+            #   理由不是"涨停不好"，而是**当日已无法以合理价买入**；
+            #   把它混进候选会诱导追高，这是本模块最要避免的一件事。
+            if chg >= LIMIT_UP_PCT:
+                excl["limit_up"] = int(excl.get("limit_up") or 0) + 1
+                if len(limit_up) < 20:
+                    limit_up.append({
+                        "code": code, "name": it.get("name") or code,
+                        "plate": pl.get("name"),
+                        "plate_stage_cn": pl["stage_cn"],
+                        "chg_pct": chg, "phase_cn": _PHASE_CN.get(phase, str(phase or "")),
+                        "note": "今日已涨停，次日可看是否放量承接（不追）"})
+                continue
+            if _n_this_plate >= max(1, per_plate):
+                continue
+            pr = _priority(pl["stage_key"], phase, chg, ret5)
+            _n_this_plate += 1
+            out.append({
+                "code": code, "name": it.get("name") or code,
+                "plate": pl.get("name"), "plate_code": pl.get("code"),
+                "plate_stage": pl["stage_key"], "plate_stage_cn": pl["stage_cn"],
+                "chg_pct": chg, "ret5": ret5, "ret20": it.get("ret20"),
+                "score": it.get("score"),          # ★ 仅展示，不参与排序
+                "phase": phase, "phase_cn": _PHASE_CN.get(phase, phase),
+                "priority": pr["priority"],
+                "reasons": pr["reasons"], "risks": pr["risks"],
+            })
+
+    # 同一只票可能同时属于多个题材 ⇒ 去重（保留优先级最高的那条，题材名合并）
+    by_code: Dict[str, Dict] = {}
+    for x in sorted(out, key=lambda y: -y["priority"]):
+        cur = by_code.get(x["code"])
+        if cur:
+            continue                       # 已按优先级降序，先到的就是最高的
+        by_code[x["code"]] = x
+    # 补充"同时属于几个入选题材"（多题材共振是加分项，但要显式说明来源）
+    cnt: Dict[str, List[str]] = {}
+    for x in out:
+        cnt.setdefault(x["code"], [])
+        if x["plate"] and x["plate"] not in cnt[x["code"]]:
+            cnt[x["code"]].append(x["plate"])
+    ranked = list(by_code.values())
+    for x in ranked:
+        plates = cnt.get(x["code"]) or []
+        if len(plates) > 1:
+            x["reasons"] = x["reasons"] + ["同属 %d 个入选题材：%s"
+                                           % (len(plates), "、".join(plates))]
+            x["priority"] = round(x["priority"] + 0.3 * (len(plates) - 1), 2)
+    ranked.sort(key=lambda y: -y["priority"])
+    # ★ 题材集中度上限：单个题材最多占候选池 40%（实测 11-27 地产链独占 6/20）——
+    #   一个题材横扫候选池 = 把"分散到多个启动题材"的初衷抵消掉，风险全压在一个逻辑上。
+    _cap = max(2, int(round(max(1, limit) * 0.4)))
+    _picked = []
+    _cnt = {}
+    for x in ranked:
+        _pl = str(x.get("plate") or "")
+        if _cnt.get(_pl, 0) >= _cap:
+            continue
+        _cnt[_pl] = _cnt.get(_pl, 0) + 1
+        _picked.append(x)
+        if len(_picked) >= max(1, limit):
+            break
+    ranked = _picked
+
+    # ★ 2026-11-30：**不再**为每个被跳过的题材调 `constituents` 拿成分数 ——
+    #   那是 11 次 zzshare 外呼（实测整函数 49s 的主要来源），而"被跳过了多少只
+    #   成分"对决策没有价值：题材级已经说清"高位/退潮 ⇒ 整题材不做"。
+    #   `plate_skipped` 语义相应改为**被整题材排除的题材数**。
+    excl["plate_skipped"] = len(skipped_plates)
+
+    res = {
+        "ok": True, "date": d,
+        "env": env,                      # 广度口径环境（level=+1 强势 / -1 弱势）
+        "stage_counts": {k: len(v or []) for k, v in (st or {}).items()},
+        "plates": [{"code": p.get("code"), "name": p.get("name"),
+                    "stage": p["stage_key"], "stage_cn": p["stage_cn"],
+                    "rank": p.get("rank"), "rank_change": p.get("rank_change"),
+                    "accel": p.get("accel"), "sum_rate": p.get("sum_rate"),
+                    "money_yi": p.get("money_yi")} for p in picked],
+        "skipped_plates": skipped_plates,
+        "candidates": ranked,
+        # ★ 已涨停的单独一栏：当日买不到，但次日是否放量承接值得看 ——
+        #   混进主候选会诱导追高，这是本模块最要避免的事。
+        "limit_up": limit_up,
+        "excluded": excl,
+        "note": ("**观察名单，不是买卖建议**。链路：题材阶段（启动优先于主升）"
+                 "→ 成分股 → 剔除高位/退潮题材 + 主力出货/下跌个股。"
+                 "评分只展示、不排序（该信号已预登记 FAIL）。"
+                 "题材阶段规则本身未经预登记检验 ⇒ 请当「该看哪些票」的线索，"
+                 "不要当「该买哪些票」的结论。"),
+    }
+    _CACHE.update({"ts": now, "key": key, "val": res})
+    return res

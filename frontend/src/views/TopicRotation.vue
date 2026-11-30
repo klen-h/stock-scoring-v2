@@ -127,6 +127,82 @@
          ★ 2026-11-28 两图互换：热力图（全局格局）在前、流图（单题材轨迹）在后，
          复盘动线 = 先扫全局再追细节 -->
     <div v-show="activeTab === 'trade'" class="space-y-3">
+      <!-- ★★ 2026-11-30（用户："新加的题材轮动没有利用上"）：**候选池** ——
+           把「题材阶段」接到「成分股」，补上 ②主线 → ③个股 的断链。
+           读法：先看入选题材（🚀启动 / 📈主升），再看它下面的票；
+           被排除的（高位/退潮题材、主力出货、ST、已涨停）都在底部列了数量与原因。 -->
+      <div class="bg-card border border-border rounded-lg p-3">
+        <div class="flex items-center justify-between mb-1.5 flex-wrap gap-2">
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <h2 class="text-sm font-bold text-gray-200">候选池</h2>
+            <span class="text-[11px] text-muted cursor-help hover:text-gray-300"
+                  :title="cand?.note || '题材阶段 → 成分股；观察名单，非买卖建议'">ⓘ</span>
+            <span v-if="cand?.env" class="px-1.5 py-0.5 rounded text-[10px] border"
+                  :class="cand.env.level > 0 ? 'border-rise/30 bg-rise/10 text-rise'
+                        : cand.env.level < 0 ? 'border-fall/30 bg-fall/10 text-fall'
+                        : 'border-border bg-white/5 text-muted'">
+              板块广度 {{ cand.env.label }} · 上涨 {{ Math.round((cand.env.up_ratio || 0) * 100) }}%
+            </span>
+            <span v-if="cand?.date" class="text-[10px] text-muted font-mono">{{ cand.date }}</span>
+          </div>
+          <button class="text-[11px] px-2 py-0.5 rounded border border-border text-muted
+                         hover:text-accent hover:border-accent/40 disabled:opacity-50"
+                  :disabled="candLoading" @click="loadCand(true)">
+            {{ candLoading ? '计算中…' : '↻ 重算' }}</button>
+        </div>
+
+        <!-- 入选题材（按阶段排序：启动优先） -->
+        <div v-if="(cand?.plates || []).length" class="flex flex-wrap gap-1 mb-1.5">
+          <span v-for="p in cand.plates" :key="p.code"
+                class="px-1.5 py-0.5 rounded text-[10px] border"
+                :class="p.stage === 'emerging'
+                  ? 'border-rise/35 bg-rise/10 text-rise'
+                  : 'border-accent/30 bg-accent/10 text-accent'"
+                :title="`名次 #${p.rank}${p.rank_change != null ? '（较前日 ' + (p.rank_change > 0 ? '+' : '') + p.rank_change + '）' : ''}${p.accel != null ? ' · 加速度 ' + p.accel : ''}`">
+            {{ p.stage === 'emerging' ? '🚀' : '📈' }} {{ p.name }}
+            <span class="opacity-70">#{{ p.rank }}</span>
+          </span>
+        </div>
+
+        <!-- 候选 -->
+        <div v-if="!(cand?.candidates || []).length" class="text-xs text-muted py-3 text-center">
+          {{ candLoading ? '正在按题材拉成分股（首次约 20~25 秒）…'
+             : (candErr || '暂无候选（没有启动/主升题材，或成分均被过滤）') }}
+        </div>
+        <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-1">
+          <div v-for="c in cand.candidates" :key="c.code"
+               class="flex items-center gap-1.5 px-1.5 py-1 rounded border border-border/60 bg-white/[0.02] text-[11px] min-w-0"
+               :title="[...(c.reasons || []), ...(c.risks || []).map(r => '⚠ ' + r)].join('\n')">
+            <StockName :code="c.code" :name="c.name" class="shrink-0 max-w-[104px] truncate" />
+            <span class="text-[9px] px-1 py-0.5 rounded shrink-0"
+                  :class="c.plate_stage === 'emerging' ? 'bg-rise/15 text-rise' : 'bg-accent/15 text-accent'">
+              {{ c.plate_stage_cn }}</span>
+            <span class="text-[10px] text-muted truncate shrink-0 max-w-[64px]">{{ c.plate }}</span>
+            <span class="font-mono shrink-0" :class="pctCls(c.chg_pct)">{{ fmt(c.chg_pct) }}%</span>
+            <span class="text-[9px] text-muted shrink-0">{{ c.phase_cn }}</span>
+            <span v-if="(c.risks || []).length" class="ml-auto text-[9px] text-amber-400/90 shrink-0">⚠</span>
+          </div>
+        </div>
+
+        <!-- 已涨停：单列「次日观察」，不进主候选（当日买不到，追高最容易被套） -->
+        <div v-if="(cand?.limit_up || []).length" class="text-[10px] text-muted mt-1.5 leading-relaxed">
+          <span class="text-amber-400/90">今日已涨停 {{ cand.limit_up.length }} 只</span>
+          （次日看是否放量承接，<b class="text-amber-400/90">不追</b>）：
+          <span v-for="x in cand.limit_up.slice(0, 8)" :key="x.code" class="mr-1.5 inline-block">
+            <StockName :code="x.code" :name="x.name" />
+          </span>
+        </div>
+
+        <!-- 排除说明：必须让用户能问"为什么这只没进" -->
+        <div v-if="cand?.excluded" class="text-[10px] text-muted/80 mt-1 leading-relaxed">
+          排除依据 —— 主力出货 {{ cand.excluded.distribution || 0 }} ·
+          下跌趋势 {{ cand.excluded.decline || 0 }} ·
+          ST {{ cand.excluded.st || 0 }} ·
+          已涨停 {{ cand.excluded.limit_up || 0 }} ·
+          高位/退潮题材 {{ cand.excluded.plate_skipped || 0 }} 个（整题材不做）
+        </div>
+      </div>
+
       <!-- ③ 多日排名热力图（★ 2026-11-28 由对比表升级：格子越红名次越靠前，
           一眼看出谁持续霸榜、谁一日游、谁在爬坡——表格要逐格扫，热力图扫一眼即可） -->
       <div class="bg-card border border-border rounded-lg p-3">
@@ -514,7 +590,7 @@ import {
   getTopicRotationDashboard, getTopicRotationVerify,
   getTopicRotationHistory, getTopicRotationConstituents,
   getTopicLib, getTopicDetail, getTopicLibHistory,
-  getPolicyPulse,
+  getPolicyPulse, getRotationCandidates,
 } from '../api/modules/market'
 
 const TYPES = [{ v: 17, label: '题材' }, { v: 15, label: '概念' }, { v: 14, label: '行业' }]
@@ -897,6 +973,34 @@ async function load() {
   }
 }
 
+// ★★ 2026-11-30（用户："新加的题材轮动没有利用上"）：**候选池** ——
+//   补上「题材阶段 → 成分股」这一段（②主线 → ③个股 原先完全断裂：
+//   轮动算出了"哪个方向在启动"，但没有任何模块接着问"这个方向里做哪只"）。
+//   后端链路：emerging（启动）优先 → leading（主升）→ crowded/fading **整题材排除**
+//            → 个股剔主力出货/下跌、ST、已涨停（涨停单列"次日观察"，不追）。
+//   ⚠️ 首次 20~25s（每个入选题材要拉一次 zzshare 名单）⇒ **单独加载、不阻塞主数据**；
+//      之后服务端 5 分钟缓存 + 调度器盘中每 10 分钟预热 ⇒ 常态瞬间返回。
+const cand = ref(null)
+const candLoading = ref(false)
+const candErr = ref('')
+async function loadCand(refresh = false) {
+  if (candLoading.value) return
+  candLoading.value = true
+  candErr.value = ''
+  try {
+    const { data } = await getRotationCandidates({
+      day: day.value || undefined, refresh,
+    })
+    if (data && data.ok) cand.value = data
+    else { cand.value = null; candErr.value = (data && data.error) || '无候选' }
+  } catch (e) {
+    cand.value = null
+    candErr.value = e?.response?.data?.detail || e?.message || '加载失败'
+  } finally {
+    candLoading.value = false
+  }
+}
+
 async function loadHistory() {
   histErr.value = ''
   try {
@@ -1193,6 +1297,8 @@ function onResize() {
 
 onMounted(async () => {
   await Promise.all([reload(), loadLib()])
+  // ★ 候选池单独拉（首次偏慢），不阻塞主数据渲染
+  loadCand()
   window.addEventListener('resize', onResize)
 })
 onBeforeUnmount(() => {

@@ -3150,6 +3150,40 @@ async def topic_rotation_loop():
         await asyncio.sleep(600)
 
 
+# ── 题材候选池预热（★★ 2026-11-30）──
+#   【为什么需要预热】`rotation_candidates.candidates()` 首次要为每个入选题材
+#     调一次 zzshare 名单（实测 6 个题材共 **24.8s**）⇒ 前端直接请求会超时。
+#     它自己带 5 分钟缓存，但"谁先来谁付这 25 秒"。
+#   ⇒ 交易时段每 10 分钟后台预热一次，用户打开时基本都命中缓存。
+#   【成本】6 次名单外呼/10 分钟（≈0.01 请求/秒）+ 一次本地计算。
+#     名单在 `topic_rotation._fetch_members` 里另有 1 天进程缓存 ⇒ 稳态只有查询。
+#   ⚠️ 只读计算、不写库 ⇒ 不挂 `_heavy`（只读模式也该预热，否则页面永远慢）。
+ROTATION_CAND_WARM_SEC = 600
+
+
+async def rotation_candidates_loop():
+    """交易时段每 10 分钟预热题材候选池（缓存命中后接口 ~0ms）。"""
+    last = 0.0
+    while True:
+        try:
+            now = rules.beijing_now()
+            if rules.is_trading_day(now) and _trading_session_now():
+                if time.time() - last >= ROTATION_CAND_WARM_SEC:
+                    from app.rotation_candidates import candidates as _cand
+                    r = await asyncio.to_thread(_cand, None, 17, 6, 4, 20, True)
+                    last = time.time()
+                    if r and r.get("ok"):
+                        status["last_rotation_candidates"] = now.isoformat()
+                        print(f"[scheduler] 题材候选预热: "
+                              f"{len(r.get('candidates') or [])} 只 "
+                              f"({len(r.get('plates') or [])} 个题材)")
+                    else:
+                        print(f"[scheduler] 题材候选预热无结果: {(r or {}).get('error')}")
+        except Exception as e:
+            print(f"[scheduler] rotation candidates warm failed: {e}")   # ASCII（铁律⑥）
+        await asyncio.sleep(60)
+
+
 # ── 财务数据更新（每天凌晨检查，新报告期出现才拉取）──
 FINANCE_WINDOW = (200, 260)   # 北京时间 03:20-04:20
 
@@ -3577,6 +3611,8 @@ async def start():
              #   此前**只有手动端点**，日批从未注册 ⇒ 前端"等日批拉取"是空头承诺。
              #   每日 1 次、8 人 × 1~2 页 HTTP，与 calendar_loop 同量级 ⇒ 只读模式保留。
              asyncio.create_task(people_watch_loop()),
+             # ★★ 2026-11-30：题材候选池预热（只读计算，不挂 _heavy —— 见函数上方注释）
+             asyncio.create_task(rotation_candidates_loop()),
              *_heavy(industry_map_loop),
              *_heavy(mainline_loop),
              *_heavy(sector_snapshot_loop),

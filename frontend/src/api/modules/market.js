@@ -20,6 +20,12 @@ export const scanWatchRadar = (push = false) =>
 // ★ 2026-11-29：LLM 盘面解析（按需触发，一次一只；LLM 链路可能 10~60s，超时给足）
 export const watchRadarLlmReview = (code) =>
   http.post('/market/watch-radar/llm-review', null, { params: { code }, timeout: 120000 })
+// ★★ 2026-11-30：题材阶段 → 成分股 → 候选池（补 ②主线→③个股 的断链）。
+//   ⚠️ 首次调用约 20~25s（每个入选题材要拉一次 zzshare 名单）⇒ timeout 给足；
+//   之后服务端 5 分钟缓存 + 调度器盘中每 10 分钟预热 ⇒ 常态 ~0ms。
+export const getRotationCandidates = (params = {}) =>
+  http.get('/market/rotation-candidates', { params, timeout: 60000 })
+
 // ★ 2026-11-29：情报行批量数据（消息面+主力行为）；新闻模块内 300s/只 缓存
 export const getWatchRadarExtras = (codes) =>
   http.get('/market/watch-radar/extras', { params: { codes: codes.join(',') }, timeout: 60000 })

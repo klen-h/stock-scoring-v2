@@ -3349,6 +3349,40 @@ def policy_pulse_view(
 #   ⇒ D+5 统计显著，但**胜率仅 48.6%**（均值被少数大涨拉高），
 #     且 +0.157% 扣掉双边成本后为负 ⇒ `tradable=False`。
 #   ⚠️ 所以本接口只做**事实展示**，不把 is_new 包装成入场信号。
+@router.get("/rotation-candidates")
+def rotation_candidates_view(
+        day: str = Query(None, description="YYYY-MM-DD，缺省=题材库最新"),
+        top_plates: int = Query(6, ge=1, le=12, description="最多取几个入选题材"),
+        per_plate: int = Query(4, ge=1, le=10, description="每个题材最多贡献几只"),
+        limit: int = Query(20, ge=1, le=50, description="候选池上限"),
+        refresh: bool = Query(False, description="跳过 5 分钟缓存强制重算")):
+    """题材阶段 → 成分股 → **候选池**（★★ 2026-11-30，补 ②主线→③个股 的断链）。
+
+    【为什么有这个接口】用户："新加的题材轮动没有利用上"。
+      实测确认 `topic_rotation` 的消费者只有它自己 + 页面 + 日批调度器，
+      决策卡/教练卡/盯盘/评分全都不读它 ⇒ "哪个方向在启动"算出来了，
+      但没有任何模块接着问"这个方向里做哪只"。
+
+    链路：
+      `stage()` 取 emerging（启动）优先、其次 leading（主升）
+        → `constituents()` 拿成分（含当日涨跌/5日/主力阶段）
+        → 上层否决下层：crowded/fading 题材**整题材排除**
+        → 个股排除：主力出货/下跌、ST、已涨停（单列次日观察）
+        → 按优先级排序（题材阶段 + 主力阶段 + 位置）
+
+    ⚠️ 三条纪律：
+      ① 零新增外部数据源（只用题材库 + `stock_facts_wide` 日批产物）
+      ② **不产出买点**：评分只展示不排序（`SIGNAL_STATUS` 已判评分 FAIL）
+      ③ 被排除的都带原因（`excluded.samples` + `skipped_plates`）
+
+    ⚠️ 首次调用约 20~25s（每个入选题材要拉一次 zzshare 名单，之后进程缓存 1 天）；
+      结果缓存 5 分钟，调度器交易时段每 10 分钟预热 ⇒ 正常打开基本命中缓存。
+    """
+    from app.rotation_candidates import candidates as _c
+    return _c(day=day, top_plates=top_plates, per_plate=per_plate,
+              limit=limit, refresh=refresh)
+
+
 @router.get("/topic-rotation")
 def topic_rotation_view(
         day: str = Query(None, description="YYYY-MM-DD，缺省=库内最新"),
