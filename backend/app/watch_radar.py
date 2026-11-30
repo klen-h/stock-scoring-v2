@@ -151,7 +151,12 @@ def _portfolio_targets(limit: int = None) -> List[Dict]:
             continue
         seen.add(c)
         out.append({"code": c, "name": str(r.get("name") or ""),
-                    "added_at": r.get("created_at"), "source": "portfolio"})
+                    "added_at": r.get("created_at"), "source": "portfolio",
+                    # ★★ 2026-12-01（用户："让 AI 像真人盯盘"，持仓视角）：
+                    #   成本/股数必须随清单带下去 —— 同一条"跌破支撑"，
+                    #   持仓票是"到我成本了"，自选票只是"它跌了"，含义完全不同。
+                    "cost": float(r.get("cost") or 0),
+                    "shares": float(r.get("shares") or 0)})
         if len(out) >= (limit or MAX_CODES):
             break
     return out
@@ -321,6 +326,10 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
     elapsed = _elapsed_trading_min()
     signals: List[Dict] = []
     snapshots = {}
+    # ★★ 2026-12-01：持仓视角 —— `list_targets()` 已合并持仓，但只有 `source`
+    #   标记不够用，要把成本和股数映射给每只票（零额外查询，同一次结果里就有）。
+    port_map = {str(t.get("code")): t for t in targets
+                if str(t.get("source")) == "portfolio"}
     # ★ 2026-11-29：关键位一次批量取（原每只 1 次往返，远程库上 N 只 = N×0.5s 纯等待）
     lv_map = get_levels_batch(codes, d)
 
@@ -347,7 +356,10 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
                 #   会自己编"放量站上阻力"（幻觉）。给它真数字，它才会说"量比 1.12"。
                 "volume_ratio": q.get("volume_ratio"),
                 "bid_diff": q.get("bid_diff"),
-                "amount": q.get("amount")}
+                "amount": q.get("amount"),
+                # ★★ 2026-12-01（持仓视角）：成本/股数，非持仓票为 None
+                "cost": (port_map.get(code) or {}).get("cost") or None,
+                "shares": (port_map.get(code) or {}).get("shares") or None}
 
         # ① 突破阻力
         if R and price >= R * (1 + BREAK_PCT):
@@ -479,6 +491,16 @@ _AI_SYSTEM = """你在帮一个人盯 A 股，角色是"有经验的朋友在旁
    · 上涨家数远多于下跌（普涨）⇒ 个股突破大概率随大流，可轻描淡写
    · 下跌家数远多于上涨（普跌）⇒ 个股突破是逆势强度，值得说
    · 指数大跌时的个股跌破 ⇒ 多半是系统性的，不是个股自身问题
+9. **持仓票**（事实里有"持仓成本"就是持仓；没有就是只看不买的自选）：
+   · **第一个分句必须先说持仓盈亏**（如"这笔还浮盈 28%"或"已经亏了 8%"），
+     然后才说走势。**不许只评"幅度小/信号弱"就完事** —— 那是自选票的说法
+   · "浮动盈亏%"是**现在**；"若跌到支撑时盈亏%"是**假设继续跌到支撑**（没这字段就没有）：
+     - 现在浮盈、跌到支撑为负 ⇒ 说"跌到支撑就转为亏损"
+     - 现在已经亏、跌到支撑更亏 ⇒ 说"继续跌到支撑亏损会扩大到 X%"
+     - 见到"支撑状态:已跌破" ⇒ 只直说**已跌破**，**不许再讲"跌到支撑"**（已经在里面了）
+     ⚠️ 不要照抄上面句式，按实际有的字段选；都对不上就只报数字
+   · 但**仍然禁止任何买卖建议** —— 不许说加仓/减仓/割肉/补仓/持有/离场
+   · 自选票只说走势强弱，不要暗示"可以买"
 
 【判断参考】突破/跌破看幅度与位置；压单看它是否挡住上行；托单看是否只托不拉。
 但这些都是参考，不要为了凑话说而编理由。宁可只说半句，也不要补一个没根据的形容。"""
@@ -579,6 +601,28 @@ def ai_comment(signals: List[Dict], day: str = None) -> str:
                 it["距支撑%"] = round((price / float(s["support"]) - 1) * 100, 2)
             if s.get("resistance") and price > 0:
                 it["距阻力%"] = round((price / float(s["resistance"]) - 1) * 100, 2)
+            # ★★ 2026-12-01（持仓视角）：有成本才是持仓票。
+            #   同样遵守"需要减法就代码算好"—— 尤其"跌破支撑时盈亏%"，
+            #   这是持仓人最关心的那个数（支撑 = min(昨收, 近5日低)），
+            #   让 AI 自己拿 support 和 cost 相除，一定会算错。
+            _cost = float(s.get("cost") or 0)
+            if _cost > 0 and price > 0:
+                _pnl = (price / _cost - 1) * 100
+                it["持仓成本"] = round(_cost, 2)
+                it["浮动盈亏%"] = round(_pnl, 2)
+                # 实测：只给"成本+盈亏"这两个数，AI 会跳过不看，直接去评"幅度小"。
+                # 多给一个**结论性**字段，它才会把持仓当成判断的第一顺位。
+                it["持仓状态"] = ("浮盈" if _pnl > 0.5
+                                  else ("亏损" if _pnl < -0.5 else "基本持平"))
+                # ⚠️ **只在支撑仍在下方的时给这个字段**。`breakdown` 信号意味着
+                #   `price <= support`，此时"跌到支撑的盈亏"反而比现价**更好**
+                #   ⇒ 实测 AI 说出"已亏 8%，跌破支撑亏损会扩大到 7.1%"（越来越少）。
+                #   字段语义错了，AI 只会照抄错误 —— 又一次"代码算好再给"。
+                _sup = float(s.get("support") or 0)
+                if _sup > 0 and price > _sup:
+                    it["若跌到支撑时盈亏%"] = round((_sup / _cost - 1) * 100, 2)
+                elif _sup > 0 and price <= _sup:
+                    it["支撑状态"] = "已跌破"
             # ★ 量能/委差：不给就会编（实测"放量"是幻觉）
             if s.get("volume_ratio") is not None:
                 it["量比"] = s["volume_ratio"]
@@ -632,9 +676,13 @@ def format_push(signals: List[Dict], comment: str = "") -> str:
         lines.append("> " + comment)      # 引用样式，一眼区分"判断"与"事实"
         lines.append("")
     for s in signals:
-        lines.append("- **%s %s**  %s"
+        # ★ 2026-12-01：持仓票标成本 —— 一眼区分"我的票"和"只是看着"
+        _tag = ""
+        if s.get("cost"):
+            _tag = "  `持仓成本 %.2f`" % float(s["cost"])
+        lines.append("- **%s %s**  %s%s"
                      % (s.get("name") or "", s.get("code") or "",
-                        ICON.get(s.get("kind"), s.get("kind"))))
+                        ICON.get(s.get("kind"), s.get("kind")), _tag))
         lines.append("  ↳ " + str(s.get("detail") or ""))
     lines.append("")
     lines.append("口径：阻力=昨收；支撑=min(昨收, 近5日低点)；"
