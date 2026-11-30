@@ -237,29 +237,57 @@ class Database:
             _PG_SHARED["ts"] = 0.0
 
     @contextmanager
-    def _get_conn(self):
+    def _get_conn(self, readonly: bool = False):
         """获取数据库连接（上下文管理器）。
 
         ★ 2026-11-29：PG 分支改为**共享单连接 + 进程内锁串行**（见模块头注释）。
           锁覆盖整个使用期（执行 + commit），保证同一时刻只有一个线程在用连接；
           **不再用完即关** —— 否则每条 SQL 都付 1.5~3s 的远程建连成本。
           各操作独立 commit，跨线程不串事务。
+
+        ★★ 2026-11-30（用户选 A）：新增 `readonly` —— **只读路径走 autocommit**。
+          为什么：cProfile 实测 `conn.commit` **0.199s/次 × 69 次 = 13.7s**（决策卡），
+          而其中绝大多数是 `fetch()`（纯读）。psycopg2 在 `autocommit=False` 时
+          每条 execute 都要付 BEGIN + COMMIT 两次往返；`autocommit=True` 则零事务开销。
+          ⚠️ **写路径（`execute`）绝不能走 readonly**：DDL 的
+            `SET LOCAL lock_timeout='15s'` 只在事务内有效，autocommit 下会静默失效
+            （那条防 hang 保护就没了）。所以 `execute` 保持 readonly=False。
+          ⚠️ 嵌套安全：RLock 可重入；内层若再调 `_get_conn()`（非 readonly），
+            在 autocommit=True 的连接上 `commit()` 是 **no-op**，无害；
+            本层 `finally` 只恢复标志位，不发网络包。
         """
         if self._use_postgres:
             with _PG_SHARED_LOCK:
                 conn = self._get_pg_conn()
-                try:
-                    yield conn
-                    conn.commit()
-                    self._touch_pg_conn(conn)
-                except Exception:
+                if readonly:
+                    _prev = bool(conn.autocommit)
                     try:
-                        conn.rollback()
-                    except Exception as e:
-                        # 连接已死（如 Supabase 断开空闲连接），丢弃以便下次重建
-                        print(f"[database] rollback failed: {str(e)[:80]}")  # ASCII
+                        conn.autocommit = True
+                    except Exception:
+                        # 切不过去（连接异常）⇒ 丢弃重建，由调用方的重试路径兜底
                         self._reset_pg_conn()
-                    raise
+                        raise
+                    try:
+                        yield conn
+                        self._touch_pg_conn(conn)
+                    finally:
+                        try:
+                            conn.autocommit = _prev      # 只恢复标志位，不发网络包
+                        except Exception:
+                            self._reset_pg_conn()
+                else:
+                    try:
+                        yield conn
+                        conn.commit()
+                        self._touch_pg_conn(conn)
+                    except Exception:
+                        try:
+                            conn.rollback()
+                        except Exception as e:
+                            # 连接已死（如 Supabase 断开空闲连接），丢弃以便下次重建
+                            print(f"[database] rollback failed: {str(e)[:80]}")  # ASCII
+                            self._reset_pg_conn()
+                        raise
         else:
             conn = self._get_sqlite_conn()
             try:
@@ -282,7 +310,8 @@ class Database:
         if _ALL_REL is not None:
             return _ALL_REL
         try:
-            with self._get_conn() as conn:
+            # ★ 2026-11-30：纯读 ⇒ autocommit（同 fetch，省一次 COMMIT 往返）
+            with self._get_conn(readonly=True) as conn:
                 with conn.cursor() as cur:
                     cur.execute("SELECT c.relname AS relname FROM pg_class c "
                                 "JOIN pg_namespace n ON n.oid = c.relnamespace "
@@ -318,7 +347,7 @@ class Database:
                 # ★ 2026-11-30：命中缓存直接返回（省掉 0.375s/次的确认往返）
                 if ckey in _COL_DONE:
                     return _COL_DONE[ckey]
-                with self._get_conn() as conn:
+                with self._get_conn(readonly=True) as conn:     # ★ 2026-11-30：纯读
                     with conn.cursor() as cur:
                         cur.execute(
                             "SELECT 1 FROM information_schema.columns "
@@ -414,7 +443,8 @@ class Database:
         _t0 = time.perf_counter() if _DB_SLOW_LOG else 0.0
         for attempt in range(2):
             try:
-                with self._get_conn() as conn:
+                # ★ 2026-11-30（方案 A）：纯读 ⇒ autocommit，省掉每条 SQL 的 COMMIT 往返
+                with self._get_conn(readonly=True) as conn:
                     if self._use_postgres:
                         with conn.cursor() as cur:
                             cur.execute(sql, params or ())
