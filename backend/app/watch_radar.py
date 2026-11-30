@@ -1006,10 +1006,23 @@ _LLM_REVIEW_SYSTEM = (
     "你是中国A股盘面的客观解说员。根据用户给出的【当日客观数据】输出一段不超过250字的盘面解析，"
     "短句、分四段（**每段一行，段与段之间不留空行**）、段首用【盘面】【关键位】【做T】【风险】标注："
     "【盘面】现价相对昨收/VWAP 的位置与量能特征（量比/换手/前30分钟量能占比）；"
-    "【关键位】盯盘阻力/支撑（口径=昨收、近5日低）与做T预案支撑/阻力的得失；"
-    "【做T】若给了预案：价格相对 T支撑/T阻力 的触发情况与剩余空间，没有预案就写「无做T预案，仅盯盘口径」；"
-    "【风险】尾盘动量、距涨跌停空间、五档大单等数据可见的客观风险。"
+    # ★ 2026-12-01 修：原第 2 段写"…与做T预案支撑/阻力的得失"，第 3 段又要求
+    #   "没有预案就写「无做T预案，仅盯盘口径」" ⇒ AI 在【关键位】末尾说一遍、
+    #   又在【做T】整段说一遍，用户看到同一句话出现两次。
+    #   ⇒ 【关键位】**只管盯盘口径**，做T 的事全部归【做T】，各说各的。
+    "【关键位】只说盯盘阻力/支撑（口径=昨收、近5日低）的得失，**不要在这里提做T预案**；"
+    "【做T】若数据里有 t_plan：说价格相对 T支撑/T阻力 的触发情况与剩余空间；"
+    "没有 t_plan 就只写「无做T预案，仅盯盘口径」这一句，不要再解释别的；"
+    "【风险】尾盘动量、距涨跌停空间、五档大单等数据可见的客观风险；"
+    # ★★ 2026-12-01（用户："AI 盯盘也应该知道当前的政策情况和所处位置"）：
+    #   有 policy / holding 就写进去，没有就完全不提（不许编）。
+    "若数据里有 policy（当日政策主线）：个股明显属于其中点名板块时，"
+    "在【盘面】里点出这层**事实关联**（如「今日政策点名保险，它属其中」），**但绝不许因此说该买**；"
+    "若数据里有 holding（持仓成本/股数）：在【风险】里说清**当前盈亏**，"
+    "以及「若跌到支撑时盈亏」这类数字（数据里有才写）——"
+    "没给 holding 就一个字都不许提持仓/浮盈/亏损/成本。"
     "硬规则：只陈述数据里可见的事实，禁止预测涨跌、禁止给出任何买卖指令或仓位建议；"
+    "数字必须原样引用数据里的值，不许自己加减乘除。"
     "结尾固定写一句：⚠️ 观察器输出，非投资建议。"
 )
 
@@ -1090,6 +1103,26 @@ def llm_review(code: str, day: str = None) -> Dict:
     # ⑤ 分时统计（1 请求）
     m = _minute_stats(code)
 
+    # ⑥ 持仓（★★ 2026-12-01：用户"AI 盯盘也应该知道…所处位置"）
+    #   与 `ai_comment` 同口径：没有持仓就传 None，prompt 里明令此时不许提持仓字眼。
+    holding = None
+    try:
+        from app.portfolio_scope import portfolio_where
+        _w, _pp = portfolio_where()
+        if _w:
+            _row = db.fetch_one(
+                f"SELECT shares, cost FROM user_portfolio {_w} AND code=%s",
+                tuple(_pp) + (code,))
+        else:
+            _row = db.fetch_one(
+                "SELECT shares, cost FROM user_portfolio WHERE code=%s", (code,))
+        _c = float((_row or {}).get("cost") or 0)
+        if _c > 0:
+            holding = {"cost": round(_c, 2),
+                       "shares": float((_row or {}).get("shares") or 0)}
+    except Exception as e:
+        print(f"[watch-radar] llm_review holding failed: {str(e)[:70]}")   # ASCII
+
     payload = {
         "date": d, "code": code,
         "name": q.get("name") or "",
@@ -1097,6 +1130,11 @@ def llm_review(code: str, day: str = None) -> Dict:
         "high": q.get("high"), "low": q.get("low"),
         "limit_up": q.get("limit_up"), "limit_down": q.get("limit_down"),
         "bid_diff_hand": q.get("bid_diff"),
+        # ★ 2026-12-01：`prompt` 让 AI 讲"量比/换手"，但 payload 里一直没有这两项
+        #   ⇒ 它每次都老实写"量比未提供，换手未提供"，白占一段字数。
+        #   `get_depth_batch` 本来就带（`quotes()` 也在下发），补上即可。
+        "volume_ratio": q.get("volume_ratio"),
+        "turnover_rate": q.get("turnover_rate"),
         "asks": q.get("asks") or [], "bids": q.get("bids") or [],
         "watch_levels": {"resistance": levels.get("resistance"), "r_src": levels.get("r_src"),
                          "support": levels.get("support"), "s_src": levels.get("s_src")},
@@ -1106,6 +1144,11 @@ def llm_review(code: str, day: str = None) -> Dict:
         "today_signals": [{"kind": s.get("kind"), "detail": s.get("detail"),
                            "time": s.get("pushed_at")} for s in sigs],
         "minute": m,
+        # ★★ 2026-12-01：与推送用的 `ai_comment` 拉齐三类背景
+        #   （大盘 / 政策主线 / 持仓），否则"点开看深度解析"反而比"推送一句话"信息更少。
+        "holding": holding,
+        "market": _market_context() or None,
+        "policy": _policy_context(d) or None,
     }
     user = "【当日客观数据】\n" + json.dumps(payload, ensure_ascii=False, default=str)
     text = llm.call_llm(_LLM_REVIEW_SYSTEM, user, temperature=0.3)
