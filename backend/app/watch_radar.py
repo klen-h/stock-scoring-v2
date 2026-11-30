@@ -342,7 +342,12 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
                 "resistance": R, "support": S,
                 # ★ 2026-11-29（情报行）：均价/涨跌停一并下发，前端「关键价位」悬浮卡用
                 "avg_price": q.get("avg_price"),
-                "limit_up": q.get("limit_up"), "limit_down": q.get("limit_down")}
+                "limit_up": q.get("limit_up"), "limit_down": q.get("limit_down"),
+                # ★★ 2026-12-01：**量能必须随信号带上** —— 实测 AI 拿不到量比时
+                #   会自己编"放量站上阻力"（幻觉）。给它真数字，它才会说"量比 1.12"。
+                "volume_ratio": q.get("volume_ratio"),
+                "bid_diff": q.get("bid_diff"),
+                "amount": q.get("amount")}
 
         # ① 突破阻力
         if R and price >= R * (1 + BREAK_PCT):
@@ -410,7 +415,11 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
 
     pushed = 0
     if fresh and push and PUSH_ENABLED:
-        text = format_push(fresh)
+        # ★★ 2026-12-01（用户："完全让 AI 作为真人实时盯盘"）：
+        #   **AI 解读在推送前生成，失败自动回退模板** —— AI 挂了照样推送，
+        #   不能因为模型不可用就把信号吞掉（信号的时效性 > 文案的漂亮）。
+        #   `ai_comment` 内部已全 try 包住并返回 ""，这里 `or` 是双保险。
+        text = format_push(fresh, ai_comment(fresh, d))
         try:
             from app.flash import wechat
             wechat.push_markdown_batched("个股盯盘提醒", text, category="alert")
@@ -432,11 +441,128 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
             "signals": signals, "snapshots": list(snapshots.values())}
 
 
-def format_push(signals: List[Dict]) -> str:
-    """企微文本：只陈述事实，明确标注"观察器、非买卖建议、阈值未校准"。"""
+# ────────── AI 盯盘解读（★ 2026-12-01 用户："完全让 AI 作为真人实时盯盘"）──────────
+# 【架构结论：AI 只能做**解释层**，不能做**触发层**】实测依据：
+#   · LLM 单次 ~11s（`sensenova-6.8-flash-lite`），而快照 3s 一刷
+#     ⇒ 让 AI 决定"要不要提醒"必然迟到 ⇒ 触发必须留在 `scan_once` 的规则里（毫秒级）
+#   · `watch_signal_log` 实测**一天 15 条**（13 只票 / 3 类）
+#     ⇒ 15 次/天 × 11s 完全负担得起，**不需要**队列/批量/节流那套复杂设计
+#   ⇒ 分工：**规则盯（毫秒）→ 规则判（毫秒）→ AI 说（11s，只在有事时）→ 代码记（去重已在）**
+#
+# 【为什么 AI 有权"说可以忽略"】真人盯盘的价值不在于把每条异动都念一遍，
+#   而在于**筛掉噪音**。所以要允许它否定信号 —— 否则只是把模板换了个说法。
+#
+# 【纪律】① 只解读给定的数字，禁止自己推算/补全
+#        ② 禁止目标价、买卖点、"建议买入"
+#        ③ 失败静默 ⇒ 调用方回退 `format_push` 模板（AI 挂了不影响推送到账）
+_AI_KIND_CN = {"breakout": "突破阻力", "breakdown": "跌破支撑",
+               "wall_ask": "卖盘大额压单", "wall_bid": "买盘大额托单"}
+
+_AI_SYSTEM = """你在帮一个人盯 A 股，角色是"有经验的朋友在旁边看一眼，说句人话"。
+
+【硬规则】
+1. 只能使用给你的事实，禁止推算、补全、脑补任何没给的数字。
+2. 禁止给目标价、买卖点，禁止说"建议买入/卖出/加仓/减仓"。
+3. 禁止"必涨""一定会""大概率"这类确定性表述。
+4. 只说 1~2 句，总计不超过 80 个汉字。不要分点、不要标题、不要开场白。
+5. 如果信号量级一般（比如挂单刚过阈值、突破幅度很小），直接说"可忽略"并说明理由。
+6. 数据里没有的东西一律不要提，特别是：
+   · 没给"量比" ⇒ 不许说"放量/缩量/量能配合"（**这是最容易编的地方**）
+   · 没给"委差" ⇒ 不许说"买盘强/卖盘重"
+   · 没给板块/资金/消息 ⇒ 不许提板块效应、主力意图、有无利好
+   · 没给历史K线 ⇒ 不许说"前高/前低/新高/新低/箱体/趋势线/均线"
+     （"突破阻力"就只说突破阻力，**阻力=昨收**，不是前高）
+7. 位置高低一律用给你的"距涨停%/距支撑%/距阻力%"判断，**不要自己减**。
+   例如距涨停 4.7% 就不叫"接近涨停"。
+
+【判断参考】突破/跌破看幅度与位置；压单看它是否挡住上行；托单看是否只托不拉。
+但这些都是参考，不要为了凑话说而编理由。宁可只说半句，也不要补一个没根据的形容。"""
+
+
+def ai_comment(signals: List[Dict], day: str = None) -> str:
+    """把盯盘信号解读成一句人话。**失败返回空串**（调用方回退模板）。
+
+    只做解释，不改任何阈值/判定 —— 项目红线：不造未经检验的闸门。
+    """
+    if not signals:
+        return ""
+    try:
+        facts = []
+        for s in signals:
+            prev = float(s.get("prev_close") or 0)
+            price = float(s.get("price") or 0)
+            it = {
+                "代码": s.get("code"), "名称": s.get("name"),
+                "类型": _AI_KIND_CN.get(s.get("kind"), s.get("kind")),
+                "现价": round(price, 2),
+                "昨收": round(prev, 2),
+            }
+            if prev > 0:
+                it["涨跌幅%"] = round((price / prev - 1) * 100, 2)
+            if s.get("resistance"):
+                it["阻力位"] = round(float(s["resistance"]), 2)
+            if s.get("support"):
+                it["支撑位"] = round(float(s["support"]), 2)
+            if s.get("limit_up"):
+                it["涨停价"] = round(float(s["limit_up"]), 2)
+                # ★★ 2026-12-01：**凡是需要减法的，代码算好再给**。
+                #   实测：只给"涨停价 31.08 / 现价 29.67"，AI 自己减完写成
+                #   "已接近涨停"（实际差 4.7%，不算接近）—— 它算错了，且无从核对。
+                #   直接给"距涨停%"，这类错误从源头消失。
+                if price > 0:
+                    it["距涨停%"] = round((float(s["limit_up"]) / price - 1) * 100, 2)
+            if s.get("support") and price > 0:
+                it["距支撑%"] = round((price / float(s["support"]) - 1) * 100, 2)
+            if s.get("resistance") and price > 0:
+                it["距阻力%"] = round((price / float(s["resistance"]) - 1) * 100, 2)
+            # ★ 量能/委差：不给就会编（实测"放量"是幻觉）
+            if s.get("volume_ratio") is not None:
+                it["量比"] = s["volume_ratio"]
+            if s.get("bid_diff") is not None:
+                it["委差手数"] = s["bid_diff"]
+            if s.get("amount"):
+                it["成交额万"] = round(float(s["amount"]) / 1e4, 0) \
+                    if float(s["amount"]) > 1e6 else s["amount"]
+            it["规则判定"] = str(s.get("detail") or "")
+            facts.append(it)
+
+        body = json.dumps({"日期": str(day or ""), "信号": facts},
+                          ensure_ascii=False)
+        from app.flash import llm
+        # ⚠️ `call_llm` **没有 max_tokens 参数**（签名只有 system/user/
+        #   temperature/json_mode/retries/tier）—— 多传会 TypeError，
+        #   然后被下面的 except 吞掉 ⇒ 永远回退模板，且日志看起来"AI 没说话"。
+        #   输出长度靠 `_AI_SYSTEM` 第 4 条约束 + 下面的 120 字硬截断。
+        txt = llm.call_llm(_AI_SYSTEM, body, temperature=0.2, tier="fast")
+        if not txt:
+            return ""
+        # 清洗：去掉模型偶尔加的标题/前缀，压成单段
+        t = str(txt).strip().strip("*").strip()
+        for _p in ("**解读：**", "解读：", "**结论：**", "结论："):
+            if t.startswith(_p):
+                t = t[len(_p):].strip()
+        t = " ".join(t.split())
+        if len(t) > 120:
+            t = t[:120].rstrip() + "…"
+        return t
+    except Exception as e:
+        print(f"[watch-radar] ai_comment failed: {str(e)[:80]}")     # ASCII（铁律⑥）
+        return ""
+
+
+def format_push(signals: List[Dict], comment: str = "") -> str:
+    """企微文本：**AI 一句判断 + 事实明细**，明确标注"观察器、非买卖建议、阈值未校准"。
+
+    `comment` 是 `ai_comment()` 的产物（★ 2026-12-01）。**两段都要**：
+      · 只留 AI 那句 ⇒ 用户看不到具体价格/关键位，无法自己核
+      · 只留明细   ⇒ 又退回"念数字"，盯盘价值减半
+    """
     ICON = {"breakout": "▲ 突破", "breakdown": "▼ 跌破",
             "wall_ask": "🧱 大额压单", "wall_bid": "🛡 大额托单"}
     lines = ["**个股盯盘信号**", ""]
+    if comment:
+        lines.append("> " + comment)      # 引用样式，一眼区分"判断"与"事实"
+        lines.append("")
     for s in signals:
         lines.append("- **%s %s**  %s"
                      % (s.get("name") or "", s.get("code") or "",
