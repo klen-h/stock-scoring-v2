@@ -245,6 +245,40 @@ def _fmt_event_themes(day: str, items: list) -> str:
 #  入口
 # ==============================================================================
 
+def _distribution_holdings(day: str) -> list:
+    """**持仓票**里进入「出货」阶段的（★★ 2026-12-02，唯一有回测支撑的负面标签）。
+
+    【回测依据（300 只 / 全历史重放，2026-12-02 实测）】
+      六种主力阶段里，`phase='distribution'` 之后 T+20 **−0.68%、胜率 39.0%**，
+      **是唯一负收益**；其余阶段全为正（吸筹 +2.06、下跌 +2.28、拉升 +1.41…）。
+      ⇒ 这是整套标签体系里**唯一值得单独提醒**的一个。
+
+    ⚠️ 样本仅 87 条（`mainforce_state` 只有 11 天历史）⇒ **只作风险提示，不是卖出指令**。
+    ⚠️ 只看**持仓**（`user_portfolio`），不蔓延到全市场 —— 这是"提醒你手里的"，
+       不是选股；全市场扫描会让这条推送变成噪声。
+    """
+    try:
+        from app.portfolio_scope import portfolio_where
+        _w, _p = portfolio_where()
+        codes = [str(r['code']) for r in (db.fetch(
+            f"SELECT code FROM user_portfolio {_w}", _p) or [])]
+    except Exception as e:
+        print(f"[watch-alert] distribution portfolio failed: {str(e)[:70]}")   # ASCII
+        return []
+    if not codes:
+        return []
+    ph = ','.join(['%s'] * len(codes))
+    try:
+        rows = db.fetch(
+            f"SELECT code, name, phase FROM mainforce_state "
+            f"WHERE date=%s AND code IN ({ph})", tuple([day] + codes)) or []
+    except Exception as e:
+        print(f"[watch-alert] distribution read failed: {str(e)[:70]}")        # ASCII
+        return []
+    return [{"code": str(r.get('code')), "name": r.get('name') or ""}
+            for r in rows if str(r.get('phase') or '') == 'distribution']
+
+
 def run_daily(day: str = None, force: bool = False) -> dict:
     """检查一次并推送（幂等：当天推过就跳过）。
 
@@ -277,11 +311,12 @@ def run_daily(day: str = None, force: bool = False) -> dict:
 
     breaks = _key_level_breaks(day)
     themes = _event_new_themes(day)
-    if not breaks and not themes:
+    dist = _distribution_holdings(day)          # ★ 2026-12-02：持仓出货阶段
+    if not breaks and not themes and not dist:
         # 平静的一天：什么都不发（发"今天没事"本身就是打扰）
         store.mark_schedule_done(tag, day)
-        return {"ok": True, "pushed": False, "skipped": "无破位、无新主题",
-                "breaks": 0, "themes": 0}
+        return {"ok": True, "pushed": False, "skipped": "无破位、无新主题、无出货",
+                "breaks": 0, "themes": 0, "distribution": 0}
 
     parts = [f"**{day} 日终观察**（{_bj_now().strftime('%H:%M')}）", ""]
     if breaks:
@@ -292,11 +327,21 @@ def run_daily(day: str = None, force: bool = False) -> dict:
         parts.append(f"### 📌 事件落点 · 新主题 {len(themes)} 个")
         parts.append(_fmt_event_themes(day, themes))
         parts.append("")
+    if dist:
+        # ★ 2026-12-02：六种阶段里**唯一负收益**的那个（T+20 −0.68%、胜率 39%）
+        parts.append(f"### 🚪 持仓进入「出货」阶段 {len(dist)} 只")
+        parts.append("、".join("%s %s" % (x['name'], x['code']) for x in dist))
+        parts.append("口径：主力阶段量价规则（放量滞涨/放量下跌）。该标签回测 T+20 "
+                     "**−0.68%**、胜率 39%，是六个阶段里**唯一负收益**的 —— "
+                     "但样本仅 87 条，**只作风险提示，不是卖出指令**。")
+        parts.append("")
     parts.append("---")
     parts.append("以上为收盘确认后的事实，不构成买卖建议；破位=首次失守，"
                  "同一条线只记一次。")
 
     title = f"日终观察：{len(breaks)} 个破位 / {len(themes)} 个新主题"
+    if dist:
+        title += f" / {len(dist)} 只出货"
     body = "\n".join(parts)
 
     ok = False
@@ -318,7 +363,7 @@ def run_daily(day: str = None, force: bool = False) -> dict:
     store.mark_schedule_done(tag, day)
 
     return {"ok": True, "pushed": ok, "breaks": len(breaks),
-            "themes": len(themes), "date": day}
+            "themes": len(themes), "distribution": len(dist), "date": day}
 
 
 async def watch_alert_loop():
