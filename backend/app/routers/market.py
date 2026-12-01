@@ -3307,6 +3307,49 @@ def watch_radar_quotes(codes: str = Query(None, description="逗号分隔 6 位�
     return wr.quotes(cs or None)
 
 
+@router.get("/trade-lens/judge")
+def trade_lens_judge(code: str = Query(..., description="6 位代码"),
+                     day: str = Query(None, description="YYYY-MM-DD，缺省=今天"),
+                     name: str = Query("", description="股票名称（AH 判别需要它做校验）")):
+    """三条**客观判别器**（★ 2026-12-01）：量能 / 伴生 / AH 背离。
+
+    回答的是"这是不是故意砸盘/个股出事还是板块性"这类**有客观答案**的问题，
+    **不回答"该不该买"**（那取决于成本、仓位、风险承受度）。
+
+    · 看量：故意砸盘必须放量；缩量阴跌 = 没人买，不是有人卖
+    · 看伴生：板块齐跌 = 系统性；独跌 = 个股资金行为
+    · 看 AH：A 独跌 H 稳 = A 股资金行为；AH 齐跌 = 消息/基本面
+
+    ⚠️ 阈值见 `trade_lens.CFG`，**均未回测**；缺数据一律 `unknown`，不填 0。
+    """
+    from app import trade_lens as _tl
+    return _tl.judge_moves(code, day, name)
+
+
+@router.get("/trade-lens/scenario")
+def trade_lens_scenario(day: str = Query(None, description="YYYY-MM-DD，缺省=今天")):
+    """情景**读数**（S1 逼空 / S2 整固 / S3 深回吐）—— **只给读数，不判情景**。
+
+    为什么不直接判"当前是 S2"：情景边界需要阈值，而阈值未经回测；
+    一旦写死，等于系统替你下结论，与本项目"不造未经检验的闸门"冲突。
+    这里把三种情景各自需要的读数摆出来，对照由人做。
+    """
+    from app import trade_lens as _tl
+    return _tl.scenario_read(day)
+
+
+@router.get("/trade-lens/portfolio-template")
+def trade_lens_portfolio_template():
+    """组合层权重模板（**仅展示/对照，不参与任何计算**）。
+
+    权重是个人风险偏好，硬编码等于替用户做决定；既有
+    `coach.position_sizing` 仍是个股档位的唯一实现，两者分工：
+    本模板给「打算怎么分」，position_sizing 给「这只票能占多少」。
+    """
+    from app import trade_lens as _tl
+    return _tl.portfolio_template()
+
+
 @router.get("/watch-radar/extras")
 def watch_radar_extras(codes: str = Query(..., description="逗号分隔 6 位代码，最多 20 只")):
     """盯盘卡「情报行」批量数据（★ 2026-11-29）：消息面（新闻+情绪）+ 主力行为状态。
