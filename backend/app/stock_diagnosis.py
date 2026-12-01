@@ -166,6 +166,39 @@ def build_facts(code: str) -> Dict:
     except Exception as e:
         gaps.append(f"评分：读取失败（{str(e)[:40]}）")
 
+    # ①b 评分维度构成（★★★ 2026-12-02 全库审计发现：`dim_*` 三列**一直只写不读**）
+    #   为什么补：用户只看到"61 分"，但**看不到这 61 分从哪来**。
+    #   `dim_technical / dim_capital / dim_fundamental` 一直在 `stock_facts_wide` 里，
+    #   全库仅出现在 `_COLS` 元组和 `CREATE TABLE` 语句中，**零 SELECT**（已排除动态拼接：
+    #   `score_total` / `score_signal` 都被多处读，唯独这三个没有）。
+    #   ⚠️ 与上面 ① 同口径：都是**盘后**，且只有精算榜 top1000 有值（其余 NULL 不是 0）。
+    try:
+        from app.database import db
+        _fr = db.fetch_one(
+            "SELECT date, score_total, dim_technical, dim_capital, dim_fundamental "
+            "FROM stock_facts_wide "
+            "WHERE code=%s AND date=(SELECT MAX(date) FROM stock_facts_wide) LIMIT 1",
+            (code,))
+        if _fr and _fr.get("score_total") is not None:
+            _dv = [_fr.get("dim_technical"), _fr.get("dim_capital"),
+                   _fr.get("dim_fundamental")]
+            _sv = ["—" if v is None else "%.1f" % float(v) for v in _dv]
+            facts.append(_f(
+                "评分", "维度构成（技术 / 资金 / 基本面）",
+                "%s / %s / %s（合计 %s）"
+                % (_sv[0], _sv[1], _sv[2], "%.1f" % float(_fr["score_total"])),
+                "stock_facts_wide.dim_technical/dim_capital/dim_fundamental"
+                "（盘后口径，仅精算榜 top1000 有值）",
+                str(_fr.get("date"))[:10]))
+        elif _fr:
+            facts.append(_f("评分", "维度构成", "该股当日不在精算榜（无分项）",
+                            "stock_facts_wide（仅 top1000 有分数值）",
+                            str(_fr.get("date"))[:10]))
+        else:
+            gaps.append("评分维度：stock_facts_wide 无该股记录")
+    except Exception as e:
+        gaps.append("评分维度：读取失败（%s）" % str(e)[:40])
+
     # ② 主力行为
     try:
         from app.mainforce.state import load_latest
