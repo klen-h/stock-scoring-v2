@@ -1445,6 +1445,41 @@ def build_decision_card(refresh: bool = False) -> dict:
     except Exception as e:
         print(f"[decision-card] overnight failed: {e}")            # ASCII（铁律⑥）
 
+    # ★★★ 2026-12-01（回测结论）：把 `regime_score` 暴露出来 —— 它比 `state` 有用得多。
+    #
+    # 【回测依据（550 日，2024-08-22~2026-12-01）】
+    #   · 用 `state` 做择时（defensive 空仓）：贡献 **−16.62%**（负）
+    #   · 用 `score` 做风格轮动（>0 成长 / ≤0 红利）：**+303.96%，回撤 −14.99%，
+    #     收益/回撤 20.28**（单持成长 2.83、单持红利 1.95）
+    #   · `market_regime_history` 建表时就有 `regime_score` 列，但**所有消费方
+    #     只读 `state`**，把 −100~+100 的连续值压成三档标签，信息丢了 90%
+    #
+    # 【为什么不去改判定规则】试过把 ADX_THRESHOLD 从 20 提到 35：
+    #   方向确实变对了（score 与未来收益相关系数 −0.1285 → +0.1481），
+    #   但轮动收益从 +303.96% 掉到 +92.63% ⇒ **改了更差**，故不动。
+    #
+    # 【纪律】纯展示，不参与任何闸门/权重计算（gate/评分仍只认 `state`）。
+    _style = None
+    try:
+        from app.database import db as _db
+        _r = _db.fetch_one(
+            "SELECT date, state, regime_score, adx FROM market_regime_history "
+            "ORDER BY date DESC LIMIT 1") or {}
+        _sc = _r.get("regime_score")
+        if _sc is not None:
+            _sc = float(_sc)
+            _style = {
+                "score": round(_sc, 1),
+                "bias": "成长" if _sc > 0 else "红利",
+                "state": _r.get("state"),
+                "date": _r.get("date"),
+                "note": ("score −100~+100：>0 偏成长（进攻），≤0 偏红利（防御）。"
+                         "2.4 年回测按此轮动 收益/回撤 20.3（单持成长 2.8）—— "
+                         "**样本仅一个风格周期，非承诺、不构成买卖建议**"),
+            }
+    except Exception as e:
+        print(f"[decision-card] style failed: {e}")                 # ASCII（铁律⑥）
+
     # ★（第 ③ 项的 `_crowded` 已在持仓扫描之前取，见上方注释）
 
     res = {
@@ -1466,7 +1501,10 @@ def build_decision_card(refresh: bool = False) -> dict:
                         "breadth_regime": _breadth_reg,
                         "regime_conflict": _regime_conflict(reg, _breadth_reg),
                         # ★★ 2026-12-01：隔夜外盘（日报/顶栏同源，纯展示不进决策链）
-                        "overnight": _overnight},
+                        "overnight": _overnight,
+                        # ★★★ 2026-12-01：连续值风格读数（比 `state` 三档更能用，
+                        #   见上方 `_style` 处的回测依据）。纯展示，不进闸门。
+                        "style": _style},
         # ★★ 2026-11-30（第 ③ 项）：高位拥挤概况（risk=high 时前端要显眼提示）
         "crowded_watch": ({"risk": _crowded.get("risk"),
                            "verdict": _crowded.get("verdict"),
@@ -1557,6 +1595,15 @@ def verdict_text(card: dict, slot: str = "premarket") -> str:
                      % (card.get("regime") or "—"))
     if env.get("regime_conflict"):
         lines.append("⚠ " + str(env["regime_conflict"]))
+
+    # ②.5 风格读数（★★★ 2026-12-01 回测：`score` 比 `state` 有用得多）
+    #   用 `state` 做"防御期空仓"是 −16.62%；用 `score` 做成长/红利轮动是 +303.96%。
+    #   所以这里给**连续值 + 偏向**，让用户知道"该拿什么"，而不是只知道"别拿"。
+    _st = env.get("style") or {}
+    if _st.get("score") is not None:
+        _sc = float(_st["score"])
+        lines.append("风格：score %+.0f ⇒ 偏**%s**（%s 判定）"
+                     % (_sc, _st.get("bias") or "—", _st.get("date") or "—"))
 
     # ③ 隔夜外盘（★★ 2026-12-01 用户："隔夜美股表现、A50、日韩这些数据也用上"）
     #   口径 = **自上次 A 股收盘以来**各品种累计涨跌（`macro.get_overnight_change`），
