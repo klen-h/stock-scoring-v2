@@ -209,6 +209,11 @@ async def watch_radar_loop():
             m = rules.get_china_market_status()
             if m.get("is_open"):
                 await asyncio.to_thread(watch_radar.scan_once)
+                # ★ 2026-12-02（用户："个股盯盘更希望看到仓位管理指导"）：
+                #   预热仓位指导 —— `position_sizing` 冷启动 **5.87s**（拉 K 线+宏观面板），
+                #   不预热的话用户**打开盯盘页要干等 6 秒**。
+                #   本函数自带 5 分钟缓存 ⇒ 每 60 秒调一次实际只算 1/5 的次数。
+                await asyncio.to_thread(watch_radar.position_guide)
         except Exception as e:
             print(f"[scheduler] watch_radar: {e}")      # ASCII（铁律⑥）
         await asyncio.sleep(watch_radar.CHECK_INTERVAL)

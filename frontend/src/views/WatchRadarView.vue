@@ -286,6 +286,31 @@
         </template>
       </div>
 
+      <!-- ★★ 2026-12-02（用户："个股盯盘更希望看到仓位管理指导"）：
+           A/B/C 三条件（A 主力根据 / B 不追高 / C 市况）+ 档位 + 被谁压制。
+           关键区分：「只等市况」= 转档就能买，值得盯；「个股自身缺口」= 转档也白搭。
+           数据来自 coach.position_sizing（与决策卡同源），5 分钟服务端缓存。 -->
+      <div v-if="posOf(t.code)" class="flex items-center gap-1.5 text-[11px] mb-2 flex-wrap">
+        <span class="text-muted">仓位</span>
+        <b class="font-mono px-1 rounded border"
+          :class="(posOf(t.code).suggested_pct || 0) > 0
+            ? 'text-rise border-rise/30 bg-rise/10'
+            : 'text-muted border-border'">
+          {{ posOf(t.code).label || '—' }} {{ posOf(t.code).suggested_pct || 0 }}%
+        </b>
+        <span v-for="k in ['A','B','C']" :key="k"
+          :title="k === 'A' ? 'A 主力根据' : (k === 'B' ? 'B 不追高' : 'C 市况允许')"
+          class="px-1 rounded text-[10px] border font-mono"
+          :class="posOf(t.code).conditions[k]
+            ? 'text-rise border-rise/30'
+            : 'text-muted/70 border-border line-through'">{{ k }}</span>
+        <span class="text-[10px]"
+          :class="posOf(t.code).blocked_by === 'C' && posOf(t.code).conditions.A
+            && posOf(t.code).conditions.B ? 'text-amber-300' : 'text-muted'">
+          {{ posOf(t.code).verdict }}
+        </span>
+      </div>
+
       <!-- ★ 2026-11-29：情报行 —— 消息面 / 关键价位 / 主力行为 / 空间，hover 出详情浮层 -->
       <div class="flex items-center gap-2 flex-wrap text-[10px] mt-2">
         <!-- 情报行整块拉取失败的显式提示（自动重试一次，仍失败可点「扫描」重拉） -->
@@ -393,7 +418,7 @@
           <div class="text-[10px] text-muted">卖盘 · 压单阈值 {{ fmtVol(snapOf(t.code).wall_thr) }} 手</div>
           <div v-for="(a, i) in asksDesc(t.code)" :key="'a' + i" class="flex items-center gap-2 text-[10px]">
             <span class="w-6 text-muted shrink-0">卖{{ 5 - i }}</span>
-            <span class="w-14 text-right font-mono text-fall shrink-0">
+            <span class="w-16 text-right font-mono text-fall shrink-0">
               <span v-if="levelTag(t, a[0])" class="shrink-0 px-0.5 rounded text-[9px] border"
               :class="levelTag(t, a[0]).cls">{{ levelTag(t, a[0]).tag }}</span>
               {{ fmtP(a[0]) }}
@@ -411,7 +436,7 @@
           <div v-for="(b, i) in (snapOf(t.code).bids || [])" :key="'b' + i" class="flex items-center gap-2 text-[10px]">
             <span class="w-6 text-muted shrink-0">买{{ i + 1 }}</span>
             
-            <span class="w-14 text-right font-mono text-rise shrink-0">
+            <span class="w-16 text-right font-mono text-rise shrink-0">
               <span v-if="levelTag(t, b[0])" class="shrink-0 px-0.5 rounded text-[9px] border"
               :class="levelTag(t, b[0]).cls">{{ levelTag(t, b[0]).tag }}</span>
               {{ fmtP(b[0]) }}
@@ -1015,6 +1040,14 @@ function fmtPct(v) {
 }
 
 function snapOf(code) { return snaps.value[code] || null }
+
+// ★★ 2026-12-02（用户："个股盯盘更希望看到仓位管理指导"）：
+//   仓位指导来自 `status.position`（服务端 `coach.position_sizing`，5 分钟缓存）。
+//   ⚠️ 冷启动 4~6s 才有值 ⇒ 首次打开可能短暂为空，此时整行不渲染（不显示假的 0%）。
+function posOf(code) {
+  const p = status.value.position
+  return (p && p.items) ? (p.items[String(code)] || null) : null
+}
 
 function chgOf(code) {
   const s = snapOf(code)

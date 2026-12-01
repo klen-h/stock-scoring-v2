@@ -530,6 +530,91 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
             "signals": signals, "snapshots": list(snapshots.values())}
 
 
+# ────────── 仓位管理指导（★ 2026-12-02 用户："个股盯盘更希望看到仓位管理指导"）──────────
+# 【为什么不是新造一套】`coach.position_sizing` 已经是全项目仓位档位的唯一实现
+#   （市场层总上限 → 个股档位 → 组合层，A/B/C 三条件全部可解释）。
+#   盯盘卡缺的不是算法，是**接线**：那套结果只进了决策卡，没进盯盘页。
+#
+# 【必须区分的两件事】档位为 0 有两种完全不同的原因（项目对此有明确纪律）：
+#   · C✗ 市况禁买（defensive）—— 个股再好也不让买，**换一天可能就能买**
+#   · A✗/B✗ 个股自身不行（无主力根据 / 追高）—— 换市况也白搭
+#   混成一句"禁止"，用户无法判断该等还是该放弃。
+#
+# 【性能】冷启动 4~6s（要拉 K 线 + 宏观面板），热态 0.17s/5只（模块内有缓存）
+#   ⇒ 本函数自己加 **5 分钟** 缓存，且**绝不放 `quotes()`**（那是 3 秒轮询）。
+_POS_CACHE = {"ts": 0.0, "key": "", "data": None}
+_POS_TTL = 300.0
+
+
+def position_guide(codes=None) -> Dict:
+    """盯盘清单的**仓位管理指导**（A/B/C 三条件 + 档位 + 被谁压制）。"""
+    cs = [str(c) for c in (codes or []) if str(c)][:MAX_CODES]
+    if not cs:
+        cs = [str(t.get("code")) for t in _cached_targets()][:MAX_CODES]
+    if not cs:
+        return {"ok": True, "n": 0, "items": {}, "note": "盯盘清单为空"}
+
+    key = ",".join(cs)
+    now = time.time()
+    if (_POS_CACHE.get("data") is not None and _POS_CACHE.get("key") == key
+            and now - float(_POS_CACHE.get("ts") or 0) < _POS_TTL):
+        return _POS_CACHE["data"]
+
+    out = {"ok": False, "n": 0, "items": {},
+           "note": "仓位指导取不到（position_sizing 失败）"}
+    try:
+        from app.coach.position_sizing import position_sizing
+        r = position_sizing(cs) or {}
+        limit = r.get("total_limit_pct")
+        items = {}
+        for p in (r.get("positions") or []):
+            c = str(p.get("code") or "")
+            if not c:
+                continue
+            cond = p.get("conditions") or {}
+            _a, _b, _c = (bool(cond.get("A_mainforce")),
+                          bool(cond.get("B_not_crowded")),
+                          bool(cond.get("C_regime_ok")))
+            if not _c:
+                blocked = "C"       # 市况禁买（最优先：再好也不让买）
+            elif not _a:
+                blocked = "A"
+            elif not _b:
+                blocked = "B"
+            else:
+                blocked = ""
+            items[c] = {
+                "label": p.get("position_label") or "",
+                "pct": p.get("position_pct"),
+                "suggested_pct": p.get("suggested_pct"),
+                "conditions": {"A": _a, "B": _b, "C": _c},
+                "blocked_by": blocked,
+                # 一句人话：**这是本函数存在的意义** —— 区分"只等市况"和"这票自己不行"。
+                #   前者：市况一转就能买，值得盯；后者：转档也白搭，可以放弃。
+                "verdict": (
+                    ("只等市况：个股 A✓B✓ 已就绪，转档即可进入下单流程"
+                     if (_a and _b) else
+                     "市况禁买；个股自身也有缺口（%s）—— 转档也未必能买"
+                     % " ".join(x for x in ("" if _a else "A✗无主力根据",
+                                            "" if _b else "B✗追高") if x))
+                    if blocked == "C" else
+                    ("个股自身不满足（%s）—— 市况允许也没用，先看别的"
+                     % ("无主力根据" if blocked == "A" else "追高")
+                     if blocked else "三条件齐备（A✓B✓C✓），可进入下单流程")),
+                "reasons": (p.get("reasons") or [])[:3],
+            }
+        out = {"ok": True, "n": len(items), "items": items,
+               "market_limit_pct": limit,
+               "regime": r.get("regime") or "",
+               "note": ("仓位档位来自 coach.position_sizing（A 主力根据 / B 不追高 / "
+                        "C 市况）；**观察器输出，非买卖建议**")}
+    except Exception as e:
+        print(f"[watch-radar] position guide failed: {str(e)[:70]}")    # ASCII（铁律⑥）
+
+    _POS_CACHE.update({"ts": now, "key": key, "data": out})
+    return out
+
+
 # ────────── AI 盯盘解读（★ 2026-12-01 用户："完全让 AI 作为真人实时盯盘"）──────────
 # 【架构结论：AI 只能做**解释层**，不能做**触发层**】实测依据：
 #   · LLM 单次 ~11s（`sensenova-6.8-flash-lite`），而快照 3s 一刷
@@ -920,9 +1005,21 @@ def status(day: str = None) -> Dict:
     _mode = ("mixed" if (_n_manual and _n_port)
              else "manual" if _n_manual
              else "portfolio" if out else "empty")
+    # ★★ 2026-12-02（用户："个股盯盘更希望看到仓位管理指导"）：
+    #   把 `position_sizing` 的 A/B/C + 档位带进盯盘页。
+    #   ⚠️ 冷启动 4~6s（要拉 K 线 + 宏观面板），热态 0s（本模块 5 分钟缓存）；
+    #      `status()` 自身还有 10 秒缓存 ⇒ 稳态不影响页面响应。
+    _pos = None
+    try:
+        _pos = position_guide([str(t.get("code")) for t in targets])
+    except Exception as e:
+        print(f"[watch-radar] status position failed: {str(e)[:70]}")   # ASCII
+
     res = {"ok": True, "date": d, "max_codes": MAX_CODES, "mode": _mode,
            "n_manual": _n_manual,
            "n": len(out), "targets": out, "signals": logs,
+           # ★ 仓位管理指导（A 主力根据 / B 不追高 / C 市况 → 档位）
+           "position": _pos,
            "rules": {
                "resistance": "昨收价",
                "support": "min(昨收, 近5日最低)",
