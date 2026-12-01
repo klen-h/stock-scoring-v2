@@ -139,7 +139,7 @@
          否则它自己也会被多列布局当成一列内容） -->
     <div v-if="order.length && (status.targets || []).length"
          class="flex items-center justify-end gap-2 mb-1 -mt-1">
-      <span class="text-[10px] text-muted/70">已自定义顺序 · 按住卡片左上角 ⠿ 可拖拽换位</span>
+      <span class="text-[10px] text-muted/70">已自定义顺序 · 按住左上角 ⠿ 拖拽换位 · 收起的卡自动排到末尾</span>
       <button class="text-[10px] text-muted hover:text-accent underline decoration-dotted"
               @click="resetOrder">恢复默认</button>
     </div>
@@ -237,9 +237,12 @@
               <div v-else class="text-[11px] text-muted py-2">点击「AI」生成盘面解析；结果缓存在页面里，重新解析即替换</div>
             </div>
           </div>
-          <button @click="toggleCard(t.code)" :title="collapsed[t.code] ? '展开' : '收起'"
+          <!-- ★ 2026-12-01：文案表意 —— "收起"会同时挪到列表下方，"盯盘"会挪回前面。
+               用户原话："需要盯盘的放在前几个，暂时不盯盘的收起，放下面"。 -->
+          <button @click="toggleCard(t.code)"
+            :title="collapsed[t.code] ? '盯盘：移到前面并展开分时' : '收起：移到下面，且不再拉分时（省额度）'"
             class="text-[10px] px-1.5 py-0.5 rounded border border-border text-muted hover:text-accent hover:border-accent/40 transition-colors">
-            {{ collapsed[t.code] ? '▸ 展开' : '▾ 收起' }}
+            {{ collapsed[t.code] ? '▸ 盯盘' : '▾ 收起' }}
           </button>
         </div>
       </div>
@@ -543,9 +546,13 @@ const COLLAPSE_KEY = 'watch_radar_collapsed'
 const collapsed = ref((() => {
   try { return JSON.parse(localStorage.getItem(COLLAPSE_KEY) || '{}') } catch { return {} }
 })())
+// ★ 2026-12-01：抽出持久化，`toggleCard` 与 `onDrop`（拖拽跨区）共用
+function saveCollapsed() {
+  try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(collapsed.value)) } catch { /* 存不了就算了 */ }
+}
 function toggleCard(code) {
   collapsed.value[code] = !collapsed.value[code]
-  try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(collapsed.value)) } catch { /* 存不了就算了 */ }
+  saveCollapsed()
 }
 
 // ★ 2026-11-29（用户："腾讯做不到秒级吗"）—— 价格与曲线彻底分工：
@@ -602,12 +609,23 @@ function saveOrder(codes) {
 }
 
 // 展示顺序：按 order 排；order 里没有的（新加标的 / 新加仓）追加到末尾并保持后端原序
+// ★★ 2026-12-01（用户："个股盯盘的拖拽还是不够灵活…初衷是需要盯盘的放在前几个，
+//   暂时不盯盘的收起，放下面"）：
+//   **收起的卡永远排后面** —— 这样"收起"一个动作同时完成两件事：
+//     ① 不挂分时图（省限流）  ② 自动挪到列表下方
+//   不需要"先收起、再拖到后面"两步。
+//   ⚠️ 这条规则会吞掉跨区拖拽 ⇒ `onDrop` 里必须让被拖的卡**跟随目标卡的状态**。
 const displayTargets = computed(() => {
   const list = status.value.targets || []
   const idx = new Map(order.value.map((c, i) => [String(c), i]))
   return list
     .map((t, i) => ({ t, i, k: idx.has(String(t.code)) ? idx.get(String(t.code)) : 1e6 + i }))
-    .sort((a, b) => a.k - b.k)
+    .sort((a, b) => {
+      const ca = collapsed.value[String(a.t.code)] ? 1 : 0
+      const cb = collapsed.value[String(b.t.code)] ? 1 : 0
+      if (ca !== cb) return ca - cb          // 展开的在前、收起的在后
+      return a.k - b.k
+    })
     .map(x => x.t)
 })
 
@@ -657,6 +675,16 @@ function onDrop(e, code) {
   const i = cur.indexOf(from)
   const j = cur.indexOf(to)
   if (i < 0 || j < 0) return
+  // ★★ 2026-12-01：**被拖的卡跟随目标卡的状态**（拖到展开区就展开，拖到收起区就收起）。
+  //   不做"交换状态"——交换会让一侧莫名其妙被收起。跟随目标更符合直觉：
+  //   "我想把它放到那个位置" ⇒ 那个位置是什么状态，它就变成什么状态。
+  //   ⚠️ 不做这步的话，排序规则（收起置后）会把它直接挪回原处，用户以为"拖了没用"。
+  const _cf = !!collapsed.value[from]
+  const _ct = !!collapsed.value[to]
+  if (_cf !== _ct) {
+    collapsed.value[from] = _ct
+    saveCollapsed()
+  }
   cur.splice(i, 1)
   cur.splice(j, 0, from)        // 插到目标位置上（目标顺延一位）
   saveOrder(cur)
