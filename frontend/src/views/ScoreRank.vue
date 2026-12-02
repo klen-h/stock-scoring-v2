@@ -551,7 +551,22 @@
     <div v-if="activeTab === 'watch'" class="bg-card border border-border rounded-lg overflow-hidden">
       <div class="px-3 py-2 text-xs text-muted border-b border-border bg-white/[0.02] flex items-center justify-between flex-wrap gap-2">
         <span>买入闸门观察池 · 就绪度 ≥2（主力有根据 + 不追高，等市况/时机）</span>
-        <span class="font-mono">市况 {{ gateWatch.regime || '-' }} ｜ 候选 {{ gateWatch.total }} 只 ｜ 三绿 {{ gateWatch.ready3 }} 只 ｜ 战法命中 {{ gateWatch.strategy_hits || 0 }} 只 ｜ 数据日 {{ gateWatch.data_date || (gateWatch.source === 'live' ? '实时' : '-') }}</span>
+        <!-- ★★ 2026-12-02（用户："观察池有没有发挥作用" 回测后的文案修正）：
+             原来只写「候选 546 只」，用户会以为列表有 546 行，实际只渲染前 80 行
+             （后端 `items.sort(-ready, -flow5_amt)` 后 `limit=80`）。
+             回测结论：全池 T+20 −6.33%、Top40 −4.64%，**排序只是微弱优势**，
+             所以这里如实说"展示前 N 只"，不假装是精选。 -->
+        <span class="font-mono">市况 {{ gateWatch.regime || '-' }} ｜ 候选 {{ gateWatch.total }} 只<template
+          v-if="gateWatch.items.length && gateWatch.items.length < gateWatch.total">（按主力净流入排序，展示前 {{ gateWatch.items.length }} 只）</template> ｜ 三绿 {{ gateWatch.ready3 }} 只 ｜ 战法命中 {{ gateWatch.strategy_hits || 0 }} 只 ｜ 数据日 {{ gateWatch.data_date || (gateWatch.source === 'live' ? '实时' : '-') }}</span>
+      </div>
+      <!-- ★★ 2026-12-02：`ready3` 长期为 0 要解释清楚，否则用户以为池子坏了。
+           根因：市况 defensive ⇒ 买入闸门 C 条件不满足 ⇒ ready 封顶在 2。
+           实测 45 天快照从未出现过 ready=3（见 2026-12-02 回测记录）。 -->
+      <div v-if="!gateWatchLoading && !gateWatch.ready3 && gateWatch.total"
+        class="px-3 py-1.5 text-[11px] text-amber-300/80 border-b border-border bg-amber-500/[0.06] leading-relaxed">
+        当前市况 <b>{{ gateWatch.regime || '-' }}</b> ⇒ 买入闸门 <b>C 条件不满足</b>，
+        所以没有「三条件齐备」的票（<b>设计如此，不是数据坏了</b>）。
+        池子里全是「等状态」——A 主力根据 ✓ + B 不追高 ✓，只等市况转档。
       </div>
       <!-- ★ 双信号交叉（2026-09-22）：战法信号（图形）∩ 闸门 ready（主力/筹码/市况）
            —— 两个独立体系同时看中，比单信号更值得看。战法本身不推送（白名单空）。 -->
