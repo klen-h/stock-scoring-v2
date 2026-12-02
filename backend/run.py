@@ -19,6 +19,22 @@ import sys
 
 import uvicorn
 
+# ★★★ 2026-12-02（本地实测事故，比 reload 假死更根本）：
+#   **Windows 控制台默认 GBK**，而代码里有 7 处 `print` 带 `⇒ / → / ↑ / ↓`
+#   （`Select-String 'print\(.*[⇒→↑↓]'` 可复现）。
+#   GBK 编不了这些字符 ⇒ `UnicodeEncodeError`。
+#   ⚠️ 如果发生在 **lifespan / startup 阶段**（`main.py` 的 MALLOC_ARENA_MAX 那行），
+#      结果是 `Application startup failed. Exiting.` —— **后端根本起不来**，
+#      而端口可能仍被**旧进程**占着 ⇒ 表现为「端口在听、所有接口超时」，
+#      极易误判成"服务卡死/需要重启"，实际是**新进程压根没起来**。
+#   ⇒ 进程内强制 UTF-8（`errors=replace` 兜底），一次性覆盖现在与将来的所有日志。
+#   ⚠️ 只影响本启动脚本；线上 uvicorn 跑在 Linux（UTF-8），行为不变。
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception as _e:          # 老 Python / 非 tty 场景：忽略，不因此拒绝启动
+    print("[run] stdout reconfigure skipped: %s" % str(_e)[:60])
+
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 
 

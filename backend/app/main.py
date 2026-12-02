@@ -108,8 +108,14 @@ async def lifespan(app: FastAPI):
     if _arena:
         print(f"[main] MALLOC_ARENA_MAX={_arena}（已生效）")
     else:
-        print("[main] WARN MALLOC_ARENA_MAX 未设置：glibc 会按 CPU 数开多个 arena，"
-              "多线程下内存碎片不归还 OS ⇒ 建议在 Render 控制台设为 2")
+        # ★★★ 2026-12-02（本地起服务实测）：这里原先是 `⇒`（U+21D2），
+        #   **在 GBK 控制台下 `print` 直接抛 UnicodeEncodeError，导致
+        #   `Application startup failed`、后端根本起不来** ——
+        #   而端口可能仍被旧进程占着，表现为"端口在听、接口全超时"。
+        #   这正是项目铁律⑥（日志必须 ASCII）要防的事，之前漏了这一处。
+        print("[main] WARN MALLOC_ARENA_MAX not set: glibc opens arenas by CPU count; "
+              "memory fragments are not returned to OS under threads -> "
+              "set MALLOC_ARENA_MAX=2 in Render console")
 
     # 初始化数据库表结构
     from app.database import db
