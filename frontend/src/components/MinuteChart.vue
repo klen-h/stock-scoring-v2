@@ -378,8 +378,28 @@ function buildOption(times, prices, avgs, vols, macd, tPts, marks) {
   marks = marks || {}
   const pc = prevClose.value
   // 主图 y 轴范围把关键位一起框进来 —— 阻力/支撑画出来了才有对照意义（含做T预案的 T支撑/T阻力）
-  const all = [...prices, ...avgs, pc, props.resistance, props.support,
-    Number(props.tPlan?.support), Number(props.tPlan?.resistance)].filter(Number.isFinite)
+  //
+  // ★★ 2026-12-02（用户："个股盯盘有些突破大涨后就没看到阻力位，是离得比较远吗？比如 002164"）：
+  //   **真因不是"离得远"，是 y 轴被 support 撑开、整张图被压扁。**
+  //   实测 002164 连续 4 个涨停后：近 5 日低 support=20.12，而现价 25.60（差 27%），
+  //   下面这行把 support **无条件**算进 `all` ⇒ y 轴 20.12~26.79（33% 跨度），
+  //   当日分时实际只波动 7.7% ⇒ **分时线被压成一条窄带**，阻力线自然挤得看不出来。
+  //   ⇒ 改为：**y 轴以当日价格为主**，关键位只在「离当日价格 ±8% 内」才纳入坐标轴；
+  //     超出的不撑大坐标轴（ECharts 会裁掉超出范围的线 ⇒ 视觉上不显示，
+  //     但卡片上的阻力数值和「已突破」标记仍然准确 —— 那是独立渲染的）。
+  //   ⚠️ `pc`（昨收）**不过滤**：它是涨跌幅零轴，必须始终可见（涨停时也只差 10%）。
+  const KEY_NEAR_PCT = 0.08
+  const _priceArr = [...prices, ...avgs].filter(Number.isFinite)
+  const _pLo = _priceArr.length ? Math.min(..._priceArr) : pc
+  const _pHi = _priceArr.length ? Math.max(..._priceArr) : pc
+  const _nearKey = (v) => {
+    const n = Number(v)
+    return Number.isFinite(n) && _pLo > 0 &&
+      n >= _pLo * (1 - KEY_NEAR_PCT) && n <= _pHi * (1 + KEY_NEAR_PCT)
+  }
+  const _keyArr = [props.resistance, props.support,
+    Number(props.tPlan?.support), Number(props.tPlan?.resistance)].filter(_nearKey)
+  const all = [..._priceArr, pc, ..._keyArr].filter(Number.isFinite)
   const lo = Math.min(...all), hi = Math.max(...all)
   const pad = (hi - lo) * 0.08 || hi * 0.01
   const volMax = Math.max(1, ...vols)
@@ -597,22 +617,34 @@ function buildOption(times, prices, avgs, vols, macd, tPts, marks) {
       // ★ 做T 买卖点标记：▲买(绿=支撑/低吸) ▼卖(红=阻力/高抛)，带文字标签不歧义
       {
         name: '▲买/▼卖', type: 'scatter', xAxisIndex: 0, yAxisIndex: 0, z: 6,
-        symbol: 'triangle', symbolSize: 9,
+        symbol: 'triangle', symbolSize: 11,
         data: (tPts || []).map(pt => ({
           value: [times[pt.i], pt.price],
           symbol: 'triangle',
           symbolRotate: pt.kind === 'buy' ? 0 : 180,
-          symbolSize: 9,
-          // ★ weak（逆 VWAP 偏置/逆市况）⇒ 灰色空心降级显示，tooltip 标注降权原因
+          symbolSize: 11,
+          // ★★ 2026-12-02（用户："买标识是灰色的还是空心，不仔细看都发现不了，
+          //   改为绿色实心绿色字体"）：
+          //   原来 weak（逆 VWAP 偏置/逆市况）用 `transparent + 灰边框 + 灰字`，
+          //   实测在分时图上几乎看不见 —— 用户根本不知道这里有过一个买点。
+          //   ⇒ 改成 **半透明实心 + 正常色字**：
+          //      · 实心不透明 = 顺市况（可靠）
+          //      · 实心半透明 = 逆市况（降权，但**看得见**）
+          //   保留降权语义，但不再"藏起来"。tooltip 里仍有降权原因说明。
           itemStyle: pt.weak
-            ? { color: 'transparent', borderColor: C.muted, borderWidth: 1 }
-            : { color: pt.kind === 'buy' ? C.fall : C.rise },
+            ? { color: (pt.kind === 'buy' ? C.fall : C.rise),
+                opacity: 0.45,
+                borderColor: (pt.kind === 'buy' ? C.fall : C.rise),
+                borderWidth: 1 }
+            : { color: (pt.kind === 'buy' ? C.fall : C.rise) },
           label: {
             show: true,
             formatter: pt.kind === 'buy' ? '买' : '卖',
             position: pt.kind === 'buy' ? 'bottom' : 'top',
-            fontSize: 9,
-            color: pt.weak ? C.muted : (pt.kind === 'buy' ? C.fall : C.rise),
+            fontSize: 10,
+            fontWeight: 'bold',
+            // 字一律用正常色（绿买/红卖），不再因 weak 变灰
+            color: (pt.kind === 'buy' ? C.fall : C.rise),
           },
         })),
       },
