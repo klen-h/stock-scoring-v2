@@ -22,7 +22,21 @@ from datetime import datetime, timedelta
 # requests 是 Python 最常用的 HTTP 客户端，类似前端的 axios
 # 这里用 Session() 复用 TCP 连接，性能更好（类似 axios.create() 复用连接池）
 _session = requests.Session()
-_session.headers.update({"User-Agent": "Mozilla/5.0"})  # 伪装浏览器 UA，避免被接口拒绝
+# ★★ 2026-12-02（用户贴 CI 日志：`[WAF] K线请求被拦截 000001，全局冷却 120s`
+#   ⇒ 10 个战法全部 `skipped_waf` ⇒ `scanned=0` ⇒ 整批日批失败）：
+#   原 UA 是 **`"Mozilla/5.0"`（只有前缀）** —— 真实浏览器 UA 后面必然跟着
+#   `(Windows NT ...) AppleWebKit/... Chrome/xxx Safari/...`，**这个是爬虫特征里最经典的一条**。
+#   腾讯 WAF 一次 501 就全局冷却 120s，在 CI（数据中心 IP）上尤其容易被判。
+#   ⇒ 补齐完整 UA + Referer/Accept-Language（正常访问 `gu.qq.com` 的浏览器都会带）。
+#   ⚠️ 这只影响腾讯接口；东财/新浪等各自有自己的 session，不受牵连。
+_session.headers.update({
+    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                   "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"),
+    "Referer": "https://gu.qq.com/",
+    "Accept": "*/*",
+    "Accept-Language": "zh-CN,zh;q=0.9",
+    "Connection": "keep-alive",
+})
 
 
 # ===== A股代码表（静态生成）=====

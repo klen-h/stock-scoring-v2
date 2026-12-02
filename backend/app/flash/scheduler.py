@@ -1422,7 +1422,28 @@ def scan_all_strategies() -> dict:
     from app.tencent import get_kline
     expect_day = _latest_trading_day()
     probe = get_kline("000001", period="day", count=5)
-    if probe and (probe[-1].get("date") or "") < expect_day:
+    # ★★ 2026-12-02（用户贴 CI 日志：`[WAF] K线请求被拦截 000001` ⇒ 10 个战法全
+    #   `skipped_waf` ⇒ `scanned=0` ⇒ 日批整批失败）：
+    #   **probe 这一发如果是被 WAF 拦的（返回 `[]`），原代码什么都不做** ——
+    #   `if probe and ...` 短路成 False ⇒ 误判"K 线就绪" ⇒ 继续往下 ⇒ 每个战法
+    #   都撞上 `waf_cooldown_left() > 0` 全部 skip ⇒ 零落库 ⇒ 上层抛异常。
+    #   ⇒ probe 为空必须**显式判断原因**：
+    #     · 冷却中 ⇒ `waf_blocked`（外部限流，上层可判"跳过"而非"故障"）
+    #     · 非冷却 ⇒ 真空数据 ⇒ 仍按 `not_ready` 处理（等重试）
+    if not probe:
+        _left = waf_cooldown_left()
+        if _left > 0:
+            print(f"[strategies] WAF 冷却中（剩 {_left:.0f}s），本轮整体跳过且不落库"
+                  f"（保留上次结果，避免把「被限流」写成「0 只信号」）")
+            stats["waf_blocked"] = True
+            stats["waf_left"] = round(_left, 1)
+            return stats
+        print(f"[strategies] K 线探针返回空（非 WAF 冷却）⇒ 视为未就绪，等待重试")
+        stats["not_ready"] = True
+        stats["data_date"] = None
+        stats["expect_date"] = expect_day
+        return stats
+    if (probe[-1].get("date") or "") < expect_day:
         print(f"[strategies] 当日K线未就绪（数据源最新 {probe[-1].get('date')} "
               f"< 交易日 {expect_day}），本轮跳过，等待重试")
         stats["not_ready"] = True

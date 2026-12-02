@@ -477,10 +477,75 @@ def task_data_gap():
     return run_gap_check()
 
 
+def _trading_day_lag(latest: str, want: str) -> int:
+    """`latest` 落后 `want` 几个**交易日**（含边界差；空值视为严重落后）。
+
+    ★ 2026-12-02：用于区分「单次限流」和「长期断档」——
+      前者不该让整批日批红，后者必须报警。
+
+    ⚠️ **交易日历可能没加载**（实测本地 `trading_calendar.status()` 是
+      `loaded=False`，`trading_days_between` 返回 `[]`）⇒ 若只用日历会
+      **全部返回 0**，等于报警永远不触发。必须带自然日兜底。
+    """
+    if not latest:
+        return 99
+    # ⚠️ `strip()` 不能少：`MAX(scan_date)` 若被格式化过可能带空格/时间后缀，
+    #   直接切 `[:10]` 会得到 " 2026-11-3" ⇒ `fromisoformat` 抛错 ⇒ 兜底成 99。
+    l, w = str(latest).strip()[:10], str(want).strip()[:10]
+    if l >= w:
+        return 0
+    # ① 优先用交易日历（准确，能剔除周末/节假日）
+    try:
+        from app.trading_calendar import trading_days_between
+        days = trading_days_between(l, w) or []
+        if days:
+            return max(0, len(days) - 1)      # 闭区间 ⇒ 差 = 个数 - 1
+    except Exception:
+        pass
+    # ② 兜底：自然日差（A 股一周 5 个交易日 ⇒ 4 自然日 ≈ 2 交易日）
+    try:
+        from datetime import date
+        gap = (date.fromisoformat(w) - date.fromisoformat(l)).days
+        if gap <= 1:
+            return 0          # 隔天（含跨日盘后）
+        if gap <= 3:
+            return 1          # 周末/gap 1 个交易日
+        if gap <= 5:
+            return 2          # 连续 2 个交易日没更新
+        return 3              # 更久 ⇒ 一律按"严重"处理
+    except Exception:
+        return 99
+
+
 def task_strategy_scan():
     """战法全量扫描（各战法信号 + 共振验证 + 持久度）。"""
     from app.flash.scheduler import scan_all_strategies
     stats = scan_all_strategies()
+
+    # ★★ 2026-12-02（用户贴 CI 日志）：**WAF 冷却 ⇒ 跳过，不当故障**。
+    #   实测链路：`probe = get_kline("000001")` 撞腾讯 501 ⇒ 全局冷却 120s ⇒
+    #   10 个战法全部 `skipped_waf` ⇒ `scanned=0` ⇒ 原代码走「零落库」分支
+    #   **抛 RuntimeError** ⇒ 整批日批失败（CI 红）。
+    #   但根因是**外部限流**（可恢复），不是逻辑坏了 —— 两者的处置完全不同：
+    #     · 限流     ⇒ 保留上次结果，等重跑（`_mark_batch_done` 不写，天然会重跑）
+    #     · 逻辑故障 ⇒ 立即报警
+    #   ⚠️ 不能因此静默：2026-09-19 的教训是「连续 4 个交易日零落库没人发现」。
+    #   ⇒ 用 `_trading_day_lag` 兜底：**落后 ≥2 个交易日就升级为故障**。
+    if stats.get("waf_blocked") or stats.get("skipped_waf"):
+        from app.database import db
+        import app.flash.rules as _rules
+        row = db.fetch_one("SELECT MAX(scan_date) AS d FROM strategy_results")
+        latest = str((row or {}).get("d") or "")
+        want = _rules.latest_completed_trading_day()
+        lag = _trading_day_lag(latest, want)
+        if lag >= 2:
+            raise RuntimeError(
+                f"WAF 已连续跳过 {lag} 个交易日（strategy_results 停在 {latest}，"
+                f"应为 {want}）⇒ 数据源持续限流，战法页长期用旧快照。"
+                f"检查 UA/Referer（已改）、降频或换源。本轮统计: {stats}")
+        return (f"⚠ 战法扫描因 WAF 冷却跳过（{stats}）—— 保留上次结果"
+                f"（{latest or '无'}），本轮不落库，等待重跑")
+
     if stats.get("not_ready"):
         raise RuntimeError(f"当日K线未就绪: {stats.get('data_date')} < {stats.get('expect_date')}")
     # ★ 2026-09-19：**「零落库」不再算成功**。
