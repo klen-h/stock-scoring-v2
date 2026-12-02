@@ -254,14 +254,20 @@
         <span class="text-muted">阻力
           <b class="font-mono text-rise">{{ fmtP(t.resistance) }}</b>
           <span class="text-[10px]">（{{ t.r_src || '—' }}）</span>
-          <!-- ★ 现价越过关键位的状态标注（关键位是当日静态参考，跌破/突破要显式说） -->
-          <span v-if="Number(t.resistance) > 0 && snapOf(t.code) && snapOf(t.code).price > Number(t.resistance)"
+          <!-- ★ 现价越过关键位的状态标注（关键位是当日静态参考，跌破/突破要显式说）
+               ★★ 2026-12-02：涨停时不写"已突破"，改写「涨停」实心标 ——
+               阻力=昨收，涨停价=昨收×1.1，此时"突破"是恒等式，写"已突破"反而误导。 -->
+          <span v-if="isLimitUp(t.code)"
+            class="text-[10px] px-1 rounded bg-rise text-white font-semibold">涨停</span>
+          <span v-else-if="Number(t.resistance) > 0 && snapOf(t.code) && snapOf(t.code).price > Number(t.resistance)"
             class="text-[10px] text-rise font-semibold">已突破</span>
         </span>
         <span class="text-muted">支撑
           <b class="font-mono text-fall">{{ fmtP(t.support) }}</b>
           <span class="text-[10px]">（{{ t.s_src || '—' }}）</span>
-          <span v-if="Number(t.support) > 0 && snapOf(t.code) && snapOf(t.code).price < Number(t.support)"
+          <span v-if="isLimitDown(t.code)"
+            class="text-[10px] px-1 rounded bg-fall text-white font-semibold">跌停</span>
+          <span v-else-if="Number(t.support) > 0 && snapOf(t.code) && snapOf(t.code).price < Number(t.support)"
             class="text-[10px] text-fall font-semibold">已跌破</span>
         </span>
         <span v-if="snapOf(t.code)" class="text-muted">
@@ -477,6 +483,9 @@
         <li>· 突破/跌破阈值 {{ ((status.rules?.break_pct || 0.003) * 100).toFixed(1) }}%；
             压单阈值 max({{ fmtVol(status.rules?.wall_abs || 200000) }} 手, 每分钟均量×{{ status.rules?.wall_ratio || 3 }})</li>
         <li>· <b class="text-gray-300">压单需连续 2 次快照</b>才推送 —— 挂单随时可撤，单次快照多是幌骗</li>
+        <!-- ★★ 2026-12-02：涨停/跌停不判突破/跌破 —— 那是恒等式，不是信号 -->
+        <li>· <b class="text-gray-300">涨停/跌停不判突破/跌破</b>：阻力=昨收，涨停价=昨收×1.1，
+            「突破昨收」是恒等式、零信息量；连续涨停也不会天天刷"突破"（板数不同，按行情源的涨停价判定）</li>
         <li>· 每只票每类信号每日最多 1 条；盘中自动扫描间隔 {{ status.rules?.interval_sec || 60 }} 秒</li>
         <li>· ⚠️ <b class="text-gray-300">观察器，不是买卖建议</b>；阈值未回测校准，仅供盯盘参考</li>
       </ul>
@@ -994,6 +1003,23 @@ function mfAmtCls(code) {
   if (v > 20) return 'text-amber-300'      // 极端流入·陷阱区（ScoreRank 同口径）
   if (v > 5) return 'text-accent'          // 过峰值区
   return 'text-gray-100'
+}
+
+// ★★ 2026-12-02（用户："加一条涨停日不判突破"）：
+//   前端要和后端同口径 —— 涨停时不能说"已突破"。
+//   原因：阻力=昨收，涨停价=昨收×1.1，「突破昨收」是恒等式，不是信息。
+//   ⚠️ 容差 0.5%：涨停价有分位舍入，差一分钱不算没涨停（与后端 `scan_once` 一致）。
+function isLimitUp(code) {
+  const s = snapOf(code)
+  if (!s) return false
+  const lu = Number(s.limit_up), p = Number(s.price)
+  return lu > 0 && p > 0 && p >= lu * 0.995
+}
+function isLimitDown(code) {
+  const s = snapOf(code)
+  if (!s) return false
+  const ld = Number(s.limit_down), p = Number(s.price)
+  return ld > 0 && p > 0 && p <= ld * 1.005
 }
 
 // ★ 2026-11-29：盘口点位贴关键位标识（±0.2%，与做T触发贴价口径一致）—— 标签放价格前面。

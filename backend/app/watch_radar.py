@@ -424,13 +424,30 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
                 "cost": (port_map.get(code) or {}).get("cost") or None,
                 "shares": (port_map.get(code) or {}).get("shares") or None}
 
-        # ① 突破阻力
-        if R and price >= R * (1 + BREAK_PCT):
+        # ★★ 2026-12-02（用户："加一条涨停日不判突破，同时审视阻力=昨收是否合理"）：
+        #   【为什么涨停不能判"突破"】`resistance = 昨收` ⇒ 涨停时
+        #   `price = 昨收 × 1.1`，「突破昨收」是**恒等式**，零信息量；
+        #   更糟的是**连续涨停的票会天天推一条**，实测 002164 宁波东力
+        #   19.73 → 21.70 → 23.17 → 25.49 → 26.06 连拉 4 板，天天命中"突破"。
+        #   ⇒ 用快照自带的 `limit_up` 判定（**不自己算板幅**：主板 10% /
+        #     创业板·科创 20% / 北交所 30% / ST 5%，腾讯直接给价格，用它最准）。
+        #   ⚠️ 容差 0.5%：涨停价有分位舍入，`price == limit_up` 常差一分钱。
+        #   ⚠️ 跌停同理：`price = 昨收 × 0.9` 必然"跌破支撑"，也是恒等式。
+        _lu = float(q.get("limit_up") or 0)
+        _ld = float(q.get("limit_down") or 0)
+        _at_lu = bool(_lu > 0 and price >= _lu * 0.995)
+        _at_ld = bool(_ld > 0 and price <= _ld * 1.005)
+        # 供 AI 判断"这是涨停，不是突破"（否则它只会说"大涨站上阻力"）
+        if _at_lu or _at_ld:
+            base["涨跌停"] = "涨停" if _at_lu else "跌停"
+
+        # ① 突破阻力（涨停时不判 —— 见上方注释）
+        if R and not _at_lu and price >= R * (1 + BREAK_PCT):
             signals.append({**base, "kind": "breakout",
                             "detail": "现价 %.2f 突破阻力 %.2f（+%.2f%%）"
                                       % (price, R, (price / R - 1) * 100)})
-        # ② 跌破支撑
-        if S and price <= S * (1 - BREAK_PCT):
+        # ② 跌破支撑（跌停时不判）
+        if S and not _at_ld and price <= S * (1 - BREAK_PCT):
             signals.append({**base, "kind": "breakdown",
                             "detail": "现价 %.2f 跌破支撑 %.2f（%.2f%%）"
                                       % (price, S, (price / S - 1) * 100)})
@@ -648,6 +665,10 @@ _AI_SYSTEM = """你在帮一个人盯 A 股，角色是"有经验的朋友在旁
      （"突破阻力"就只说突破阻力，**阻力=昨收**，不是前高）
 7. 位置高低一律用给你的"距涨停%/距支撑%/距阻力%"判断，**不要自己减**。
    例如距涨停 4.7% 就不叫"接近涨停"。
+7.1 若事实里有 `涨跌停 = 涨停` 或 `跌停` ⇒ **这是"封板状态"，不是"突破/跌破"**：
+   · 涨停 ⇒ 说"涨停"，**不许说"突破阻力/强势站上/放量突破"**（昨收在下方 10%，突破是恒等式）
+   · 跌停 ⇒ 说"跌停"，不许说"跌破支撑"
+   · 封板时 `距阻力%` 会显示 +10% 这种大数，那是**板幅**不是"突破幅度"，别拿它吹强势
 8. **大盘**（有就给判断用，没有就一个字都别提）：
    · 若"数据已过时"为 true，或根本没有"大盘"字段 ⇒ **完全不要提大盘/指数/涨跌家数**
    · 上涨家数远多于下跌（普涨）⇒ 个股突破大概率随大流，可轻描淡写
@@ -859,6 +880,10 @@ def ai_comment(signals: List[Dict], day: str = None) -> str:
                 it["距支撑%"] = round((price / float(s["support"]) - 1) * 100, 2)
             if s.get("resistance") and price > 0:
                 it["距阻力%"] = round((price / float(s["resistance"]) - 1) * 100, 2)
+            # ★ 2026-12-02：涨停/跌停是一个**状态**，不是"突破"。
+            #   不给这个字段，AI 看到 `距阻力 +10%` 只会说"强势突破"，而真相是"涨停封板"。
+            if s.get("涨跌停"):
+                it["涨跌停"] = s["涨跌停"]
             # ★★ 2026-12-01（持仓视角）：有成本才是持仓票。
             #   同样遵守"需要减法就代码算好"—— 尤其"跌破支撑时盈亏%"，
             #   这是持仓人最关心的那个数（支撑 = min(昨收, 近5日低)），
