@@ -88,6 +88,13 @@ def want_reload(argv=None, env=None) -> bool:
       而本地开发恰恰是"高改代码"环境：一次会话改十几次后端文件 = 十几次整份重读。
       ⇒ 需要连续改代码时关掉它（改完自己重启一次），比开着 reload 省得多。
       ⚠️ 前端文件（`frontend/**`）不受影响：改 Vue 只触发 vite HMR，不重启后端。
+
+    ★★★ 2026-12-02 实测（Windows）：`--reload` 会让服务**假死** ——
+      端口仍在 LISTENING，但父进程 CPU 仅 0.48s、**不 accept 新连接** ⇒
+      所有接口超时（连 `/` 都 10s 无响应），前端表现为"页面所有数据都空"。
+      **排查口径**：`netstat` 有 LISTENING ≠ 服务活着；
+      要看父进程 CPU/内存（父进程 idle + worker 有内存 ⇒ 可能只是 worker 在跑，
+      但父进程卡住同样不转发）。**本地起服务优先 `--no-reload`**。
     """
     argv = sys.argv if argv is None else argv
     env = os.environ if env is None else env
