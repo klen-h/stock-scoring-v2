@@ -592,6 +592,18 @@ def task_defect_replay():
                (r.get("limit_identity") or {}).get("n_total"), n_open))
 
 
+def task_signal_backfill():
+    """盯盘信号历史回灌（★ 2026-12-02：样本 32 条 → 万级）。
+
+    **不排默认日批**：历史 K 线不变，重复跑只是幂等 upsert，白耗 60s + 触发 WAF。
+    只在「想扩样 / 股池变了 / 想刷新窗口」时手动触发一次。
+    """
+    from app import signal_backfill as sb
+    r = sb.run(days=120, sleep_sec=0.05)
+    return (f"回灌: {r.get('rows')} 行 / {r.get('ok_codes')} 票 "
+            f"/ {r.get('by_kind')}（失败 {r.get('failed')}）")
+
+
 def task_contradiction_scan():
     """L2 行为背离扫描（指数vs宽度 / 板块vs资金流 / 北向vs指数）。"""
     from app.contradictions.scanner import scan_all
@@ -2335,6 +2347,8 @@ ALIAS_TASKS = {
     "etf_share_watch": (task_etf_share_watch, "〔别名〕宽基 ETF 份额（单步）"),
     "policy_announcement_watch": (task_policy_announcement_watch, "〔别名〕增持公告（单步）"),
     "policy_bottom_watch": (task_policy_bottom_watch, "〔别名〕市场底清单（单步）"),
+    # ★★ 2026-12-02：历史回灌（手动/一次性）—— 不排默认日批，见函数注释
+    "signal_backfill": (task_signal_backfill, "〔别名〕盯盘信号历史回灌"),
 }
 TASKS.update(ALIAS_TASKS)
 
