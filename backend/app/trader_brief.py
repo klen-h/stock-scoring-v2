@@ -1482,6 +1482,65 @@ def build_decision_card(refresh: bool = False) -> dict:
 
     # ★（第 ③ 项的 `_crowded` 已在持仓扫描之前取，见上方注释）
 
+    # ★★★ 2026-12-02（用户："项目功能非常多，但还是不能清晰明了去利用，不知道主线、
+    #   题材方向；个股盯盘也是看到有感觉就加进去，完全不知道宏观微观环境"）：
+    #   **根因不是"没有主线数据"** —— `mainline.get_mainline_summary()` 早就在算
+    #   「近 N 个交易日 Top50 的行业聚类」，但它**只服务 `/mainline` 页面**，
+    #   决策卡一个字没引用 ⇒ 用户看到"电子信息 17 只进 Top50"，却不知道这跟自己什么关系，
+    #   加自选还是靠"有感觉"。
+    #   ⇒ 接进决策卡，并多算一层最关键的东西：**我的持仓落在主线内还是主线外**。
+    #   口径提醒（避免误读）：`avg` = 窗口内**日均上榜只数**（不是涨幅）；
+    #   `trend` = 后段 vs 前段日均（阈值 0.3 只）⇒ up/down/flat。
+    mainline_ctx = None
+    try:
+        from app import mainline as _ml
+        from app.industry_map import get_industry_map as _imap
+        _ms = _ml.get_mainline_summary(days=10)
+        if _ms.get("ok"):
+            _items = [{
+                "industry": m.get("industry"),
+                "appear": m.get("appear"),          # "10/10" 出现率
+                "avg": m.get("avg"),                # 日均上榜只数
+                "recent": m.get("recent"),          # 后段日均
+                "trend": m.get("trend"),            # up / down / flat
+                "latest_count": m.get("latest_count"),
+                "crowded": bool(m.get("crowded")),  # 拥挤（只减不加）
+                "samples": [x.get("name") for x in (m.get("latest_stocks") or [])
+                            if isinstance(x, dict)][:4],
+            } for m in (_ms.get("mainlines") or [])[:5]]
+            _rank = {it["industry"]: i + 1 for i, it in enumerate(_items)}
+            _im = _imap() or {}
+            # ★★ 2026-12-02 实测踩点：**「在不在主线榜」这个二分法不够用**。
+            #   京东方被归类为「电子器件」（123 只的细分小类），而主线是
+            #   「电子信息」（955 只）—— 两个都是同花顺的并列板块，不是上下级。
+            #   只输出"不在主线内"，用户会觉得"系统根本没看我的票"。
+            #   ⇒ 补上**当日该行业的 Top50 上榜只数**（含没进主线榜的）：
+            #     0 只 = 确实没资金关注（这才是有效信息），不是"不知道"。
+            _day_cnt = {}
+            try:
+                _ld = (_ms.get("dates") or [None])[-1]
+                if _ld:
+                    for _r in db.fetch(
+                            "SELECT industry, stock_count FROM industry_mainline "
+                            "WHERE date=%s", (_ld,)) or []:
+                        _day_cnt[str(_r.get("industry"))] = int(_r.get("stock_count") or 0)
+            except Exception:
+                pass
+            _mine = []
+            for p in (positions_scan or []):
+                c = str(p.get("code") or "")
+                ind = _im.get(c)
+                if not ind:
+                    continue
+                _mine.append({"code": c, "name": p.get("name"), "industry": ind,
+                              "in_mainline": ind in _rank, "rank": _rank.get(ind),
+                              "day_count": _day_cnt.get(ind, 0)})
+            mainline_ctx = {"window": _ms.get("dates"), "items": _items,
+                            "switches": (_ms.get("switches") or [])[:4],
+                            "mine": _mine}
+    except Exception as e:
+        print(f"[decision-card] mainline failed: {e}")              # ASCII（铁律⑥）
+
     res = {
         "date": data.get("date"),
         "prev_tomorrow_watch": data.get("prev_tomorrow_watch"),
@@ -1505,6 +1564,8 @@ def build_decision_card(refresh: bool = False) -> dict:
                         # ★★★ 2026-12-01：连续值风格读数（比 `state` 三档更能用，
                         #   见上方 `_style` 处的回测依据）。纯展示，不进闸门。
                         "style": _style},
+        # ★★★ 2026-12-02：今日主线（行业聚类）+ 我的持仓是否在主线内
+        "mainline": mainline_ctx,
         # ★★ 2026-11-30（第 ③ 项）：高位拥挤概况（risk=high 时前端要显眼提示）
         "crowded_watch": ({"risk": _crowded.get("risk"),
                            "verdict": _crowded.get("verdict"),
@@ -1604,6 +1665,59 @@ def verdict_text(card: dict, slot: str = "premarket") -> str:
         _sc = float(_st["score"])
         lines.append("风格：score %+.0f ⇒ 偏**%s**（%s 判定）"
                      % (_sc, _st.get("bias") or "—", _st.get("date") or "—"))
+
+    # ②.6 今日主线（★★★ 2026-12-02 用户："不知道主线、题材方向；
+    #      个股盯盘也是看到有感觉就加进去"）
+    #   **这是"今天钱在炒什么"**，也是自选该不该加的依据：
+    #   主线内的票才值得盯着，主线外的票涨了多半是随大流。
+    #   ⚠️ 只陈述"资金扎堆在哪"，**不推荐买什么**（项目红线）。
+    _ml = card.get("mainline") or {}
+    _mits = _ml.get("items") or []
+    if _mits:
+        _arrow = {"up": "↑", "down": "↓", "flat": "→"}
+        _seg = " · ".join(
+            "%s %s只%s" % (i.get("industry"),
+                           i.get("latest_count") or i.get("avg") or 0,
+                           _arrow.get(i.get("trend"), ""))
+            for i in _mits[:3])
+        # 拥挤主线**只减不加**（`mainline` 的口径），必须显式提醒 ——
+        # 否则用户看到"最强"就去追，正好接盘。
+        _crowded = [i.get("industry") for i in _mits if i.get("crowded")]
+        if _crowded:
+            _seg += "（⚠ %s 已拥挤，只减不加）" % "、".join(_crowded[:2])
+        lines.append("主线：" + _seg)
+        # ★ 持仓与主线的关系 —— 用户真正想知道的"我这些票对不对"
+        _mine = _ml.get("mine") or []
+        if _mine:
+            _in = [m for m in _mine if m.get("in_mainline")]
+            _out = [m for m in _mine if not m.get("in_mainline")]
+            if _in:
+                # ★★ 2026-12-02 实测踩点：`in_mainline=True` 但 `day_count=0` 是
+                #   **合法且重要**的状态 —— 例：金融行业 `appear=8/10`（近 10 日 8 天
+                #   上榜）但**今天 0 只进 Top50** ⇒ 主线**已退潮**，不是在主线里。
+                #   混在一起说"在主线内"会把退潮说成强势。
+                _hot = [m for m in _in if (m.get("day_count") or 0) > 0]
+                _fade = [m for m in _in if not (m.get("day_count") or 0) > 0]
+                _parts = []
+                if _hot:
+                    _parts.append("、".join(
+                        "%s·%s(今日%d只)" % (m["name"], m["industry"], m["day_count"])
+                        for m in _hot[:3]))
+                if _fade:
+                    _parts.append("、".join(
+                        "%s·%s(今日0只，主线已退潮)" % (m["name"], m["industry"])
+                        for m in _fade[:2]))
+                lines.append("持仓落点：%d/%d 在主线榜（%s）"
+                             % (len(_in), len(_mine), "；".join(_parts)))
+            else:
+                lines.append("持仓落点：**%d 只全在主线外**" % len(_mine))
+            # ★ 「Top50 上榜 N 只」是**有效信息**（0 只 = 确实没资金关注），
+            #   而不是"系统不知道" —— 见 `_day_cnt` 处的实测踩点。
+            if _out:
+                lines.append("主线外：%s" % "、".join(
+                    "%s（%s·当日Top50 %d只）"
+                    % (m.get("name"), m.get("industry"), m.get("day_count") or 0)
+                    for m in _out[:3]))
 
     # ③ 隔夜外盘（★★ 2026-12-01 用户："隔夜美股表现、A50、日韩这些数据也用上"）
     #   口径 = **自上次 A 股收盘以来**各品种累计涨跌（`macro.get_overnight_change`），

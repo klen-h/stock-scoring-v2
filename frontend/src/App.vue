@@ -29,14 +29,22 @@
                     {{ group.label }}<span class="text-[9px] leading-none">▼</span>
                   </button>
                   <div v-if="openMenu === group.label"
-                    class="absolute top-full left-0 pt-1 z-50 min-w-[104px]">
+                    class="absolute top-full left-0 pt-1 z-50 min-w-[240px]">
                     <div class="bg-card border border-border rounded shadow-lg py-1">
+                      <!-- ★★★ 2026-12-02（用户："功能非常多，但还是不能清晰明了去利用"）：
+                           **30 个页面只有名字，没有"这个页面是干什么的"** —— 用户得逐个点开才知道，
+                           于是回到"看到有感觉就加"的老路。
+                           ⇒ 每项右侧加一句话用途（`item.hint`），菜单宽度 104 → 240px。
+                           这是纯展示补充，不改任何逻辑。 -->
                       <router-link v-for="item in group.items" :key="item.path" :to="item.path"
                         target="_blank" rel="noopener"
                         @click="openMenu = null"
                         class="block px-3 py-2 text-xs transition-colors"
                         :class="isNavItemActive(item.path) ? 'text-accent bg-accent/10' : 'text-muted hover:text-gray-200 hover:bg-white/5'">
-                        {{ item.label }}
+                        <div class="flex items-baseline justify-between gap-4">
+                          <span class="whitespace-nowrap">{{ item.label }}</span>
+                          <span v-if="item.hint" class="text-[10px] text-muted/60 shrink-0 whitespace-nowrap">{{ item.hint }}</span>
+                        </div>
                       </router-link>
                     </div>
                   </div>
@@ -128,42 +136,46 @@ onMounted(() => {
 const navGroups = [
   { path: '/', label: '工作台' },
   { path: '/dashboard', label: '数据中心' },   // ★ 2026-09-25：工作台上线后原首页改名
+  // ★★★ 2026-12-02（用户："功能非常多，但还是不能清晰明了去利用"）：
+  //   每项补 `hint`（一句话用途），渲染在下拉菜单项右侧。
+  //   写作约束：**说"它回答什么问题"，不说"它有什么功能"** ——
+  //   用户找的是答案，不是模块名。
   { label: '市场', items: [
-    { path: '/market', label: '市场行情' },
-    { path: '/sector', label: '板块分化' },
-    { path: '/mainline', label: '行业主线' },
+    { path: '/market', label: '市场行情', hint: '指数·涨跌家数·成交额' },
+    { path: '/sector', label: '板块分化', hint: '哪个板块在涨' },
+    { path: '/mainline', label: '行业主线', hint: '近10日钱扎堆的行业' },
     // ★ 2026-11-28：题材轮动（独立页；风向标用途，非信号）
-    { path: '/rotation', label: '题材轮动' },
-    { path: '/capital', label: '资金流向' },
-    { path: '/lhb', label: '龙虎榜' },
+    { path: '/rotation', label: '题材轮动', hint: '题材冷热与切换' },
+    { path: '/capital', label: '资金流向', hint: '主力净流入排名' },
+    { path: '/lhb', label: '龙虎榜', hint: '游资·机构席位' },
     // ★ 2026-11-29：涨停复盘（梯队/清单/炸板/晋级独立页，替代 zzshare 外站跳转）
-    { path: '/limit-up', label: '涨停复盘' },
-    { path: '/monitor', label: '快讯监控' },
-    { path: '/calendar', label: '财经日历' },
+    { path: '/limit-up', label: '涨停复盘', hint: '梯队·炸板·晋级率' },
+    { path: '/monitor', label: '快讯监控', hint: '盘中消息流' },
+    { path: '/calendar', label: '财经日历', hint: '待公布的事件' },
   ]},
   { label: '选股', items: [
-    { path: '/score', label: '评分排行' },
-    { path: '/screener', label: '选股工作台' },
-    { path: '/strategies', label: '战法选股' },
-    { path: '/score/stats', label: '评分验证' },
+    { path: '/score', label: '评分排行', hint: '综合分排序' },
+    { path: '/screener', label: '选股工作台', hint: '按条件筛股' },
+    { path: '/strategies', label: '战法选股', hint: '形态信号命中' },
+    { path: '/score/stats', label: '评分验证', hint: '分数到底有没有用' },
   ]},
   { label: '交易', items: [
-    { path: '/watchlist', label: '自选股' },
-    { path: '/watch-radar', label: '个股盯盘' },
-    { path: '/trade-plans', label: '交易计划' },
-    { path: '/portfolio', label: '我的持仓' },
-    { path: '/paper', label: '模拟盘' },
+    { path: '/watchlist', label: '自选股', hint: '我关注的票' },
+    { path: '/watch-radar', label: '个股盯盘', hint: '实时关键位·AI解读' },
+    { path: '/trade-plans', label: '交易计划', hint: '买卖预案' },
+    { path: '/portfolio', label: '我的持仓', hint: '仓位·盈亏·风险' },
+    { path: '/paper', label: '模拟盘', hint: '纸上验证策略' },
     // ★ 2026-11-15：做T 交易台（独立大页面；工作台右栏只留摘要卡）
-    { path: '/t-trade', label: '做T 交易台' },
-    { path: '/coach', label: '交易教练' },
+    { path: '/t-trade', label: '做T 交易台', hint: '日内低吸高抛' },
+    { path: '/coach', label: '交易教练', hint: '这只票该不该买' },
   ]},
   { label: '复盘', items: [
-    { path: '/report', label: '每日日报' },
-    { path: '/contradictions', label: '矛盾扫描' },
-    { path: '/thesis', label: '推演复盘' },
-    { path: '/protocols', label: '动作协议' },
-    { path: '/backtest', label: '回测中心' },
-    { path: '/performance', label: '系统绩效' },
+    { path: '/report', label: '每日日报', hint: '盘后总结' },
+    { path: '/contradictions', label: '矛盾扫描', hint: '信号互相打架的地方' },
+    { path: '/thesis', label: '推演复盘', hint: '假设后来对没对' },
+    { path: '/protocols', label: '动作协议', hint: '操作纪律执行' },
+    { path: '/backtest', label: '回测中心', hint: '策略历史表现' },
+    { path: '/performance', label: '系统绩效', hint: '整体是否有效' },
   ]},
 ]
 const openMenu = ref(null)

@@ -2175,6 +2175,48 @@
                   ⚠ {{ dc.environment.regime_conflict }}
                 </span>
               </div>
+
+              <!-- ★★★ 2026-12-02（用户："项目功能非常多…不知道主线、题材方向；
+                   个股盯盘也是看到有感觉就加进去，完全不知道宏观微观环境"）：
+                   `mainline` 早就在算「近 10 日 Top50 的行业聚类」，但只服务 /mainline 页，
+                   决策卡里一个字没有 ⇒ 用户看得到股价，看不到"今天钱在炒什么"。
+                   这里给**两个数**：
+                     · 主线名 + 今日 Top50 只数（`latest_count`）+ 趋势箭头
+                     · **我的持仓落在哪**（在主线 / 主线外·当日 0 只）
+                   ⚠️ `crowded`（拥挤主线）用琥珀色 —— 口径是"只减不加"，看到最强别去追。 -->
+              <div v-if="(dc.mainline?.items || []).length"
+                   class="mb-2 rounded border border-border bg-white/5 px-2 py-1.5">
+                <div class="flex items-center gap-1.5 flex-wrap text-[11px]">
+                  <span class="text-muted shrink-0">今日主线</span>
+                  <span v-for="(it, i) in (dc.mainline.items || []).slice(0, 3)" :key="'ml' + i"
+                        class="px-1.5 py-0.5 rounded border shrink-0 cursor-help"
+                        :class="it.crowded
+                          ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                          : 'border-rise/25 bg-rise/10 text-rise'"
+                        :title="`近 10 日 ${it.appear} 上榜，日均 ${it.avg} 只；今日 ${it.latest_count} 只进 Top50${
+                          it.crowded ? '；⚠ 已拥挤（只减不加）' : ''}${
+                          (it.samples || []).length ? '；成分：' + it.samples.join('、') : ''}`">
+                    {{ it.industry }}
+                    <span class="font-mono">{{ it.latest_count != null ? it.latest_count : it.avg }}</span>
+                    <span class="opacity-70">{{ it.trend === 'up' ? '↑' : (it.trend === 'down' ? '↓' : '→') }}</span>
+                  </span>
+                  <span v-if="(dc.mainline.items || []).length > 3" class="text-[10px] text-muted">
+                    +{{ dc.mainline.items.length - 3 }}
+                  </span>
+                </div>
+                <!-- 我的持仓落点：这才是"我加的票对不对"的答案 -->
+                <div v-if="(dc.mainline.mine || []).length" class="mt-1 text-[10px] leading-snug flex flex-wrap gap-x-2 gap-y-0.5">
+                  <span class="text-muted shrink-0">持仓</span>
+                  <span class="text-muted shrink-0">
+                    {{ (dc.mainline.mine || []).filter(m => m.in_mainline && m.day_count > 0).length }}/{{ dc.mainline.mine.length }} 在主线
+                  </span>
+                  <span v-for="(m, i) in (dc.mainline.mine || [])" :key="'mm' + i"
+                        :class="m.in_mainline && m.day_count > 0 ? 'text-rise' : 'text-muted'">
+                    {{ m.name }}<span class="opacity-60">·{{ m.industry }}·{{ m.day_count || 0 }}只</span>
+                  </span>
+                </div>
+              </div>
+
               <!-- ★★ 2026-11-30（第 ③ 项）：**高位拥挤** —— 只在 risk=high 时出现。
                    判据是「高位题材堆积 × 板块广度转弱」，实测：
                      11-25 crowded 8 个 + 广度弱势(-3.13%) → high
