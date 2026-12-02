@@ -42,6 +42,10 @@
         </div>
       </div>
 
+      <!-- ★★ 2026-12-02 用户：系统推送到企微的信息，收集起来、展开收起、轮询实时获取。
+           放在时间线之上 —— 「系统今天推了什么」比「按时刻该干什么」更该第一眼看到。 -->
+      <PushLogCard :day="tl.day" :default-open="true" :interval-ms="30000" />
+
       <!-- 折叠卡片列表 -->
       <div class="space-y-2">
         <StageCard v-for="s in tl.stages" :key="s.key"
@@ -99,7 +103,9 @@
                   <div v-for="(x, i) in signalsOf(s).slice(0, 8)" :key="'g' + i"
                     class="flex items-baseline gap-2 text-[11px]">
                     <span class="font-mono text-muted shrink-0">{{ x.time }}</span>
-                    <span class="font-mono text-gray-300 shrink-0">{{ x.code }}</span>
+                    <!-- ★ 项目铁律（个股展示规范）：名称带代码、名称→详情、代码→雪球。
+                         原来这里只写了 `{{ x.code }}` —— 违反规范，已改用 StockName 组件。 -->
+                    <StockName :code="x.code" :name="x.name" class="shrink-0" />
                     <span class="shrink-0" :class="kindCls(x.kind)">{{ kindCn(x.kind) }}</span>
                     <span class="text-muted/70 truncate">{{ x.detail }}</span>
                   </div>
@@ -202,6 +208,8 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import StageCard from '../components/timeline/StageCard.vue'
+import PushLogCard from '../components/timeline/PushLogCard.vue'
+import StockName from '../components/StockName.vue'
 import { getTimeline, getPremarketBrief } from '../api/modules/system'
 // ⚠️ `getAmReview` 在 market 模块（/market/amreview），不在 system —— 写错过一次
 import { getAmReview } from '../api/modules/market'

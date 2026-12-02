@@ -282,3 +282,9 @@ export const getPremarketBrief = (refresh = false, day = null) =>
 export const getTimeline = (day = null) =>
   http.get('/system/timeline', { params: day ? { day } : {} })
 
+
+// ⚠️ 推送记录**不在这里**：项目已有 `/flash/push-log`（`api/modules/flash.js`），
+//   它埋在 `flash.wechat.push_markdown_batched`（全部业务推送的单点入口）⇒ 覆盖所有来源、
+//   不会漏。我最初在这里新写了一份「查 10 张表」的版本，实测只找到 13/24 条
+//   （漏了行业主线日报、持仓公告夜报、预期差告警…）⇒ 已删除，前端直接用 flash 那份。
+

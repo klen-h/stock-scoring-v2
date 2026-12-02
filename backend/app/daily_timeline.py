@@ -292,11 +292,17 @@ def _demo(day: str) -> Dict:
     out: Dict = {"day": day, "signals": [], "snapshots": [], "tables": {}}
 
     # 当日盯盘信号（时间点 + 类型）
+    # ★★★ 2026-12-02（个股展示规范，项目铁律）：`watch_signal_log` **没有 name 列**，
+    #   原先只下发 code ⇒ 前端只能显示代码，违反「名称带代码、名称跳详情、代码跳雪球」。
+    #   ⇒ 这里 LEFT JOIN `stock_industry` 补 name，前端用 `StockName` 组件渲染。
     try:
         rows = db.fetch(
-            "SELECT pushed_at, code, kind, detail FROM watch_signal_log "
-            "WHERE date=%s ORDER BY pushed_at", (day,)) or []
+            "SELECT s.pushed_at, s.code, s.kind, s.detail, i.name "
+            "FROM watch_signal_log s "
+            "LEFT JOIN stock_industry i ON i.code = s.code "
+            "WHERE s.date=%s ORDER BY s.pushed_at", (day,)) or []
         out["signals"] = [{"time": str(r["pushed_at"])[11:16], "code": r["code"],
+                           "name": r.get("name") or "",
                            "kind": r["kind"], "detail": str(r.get("detail") or "")[:40]}
                           for r in rows]
     except Exception as e:
@@ -325,3 +331,4 @@ def _demo(day: str) -> Dict:
         except Exception:
             out["tables"][label] = None
     return out
+
