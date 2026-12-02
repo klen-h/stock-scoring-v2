@@ -1,0 +1,173 @@
+<template>
+  <div class="max-w-[1200px] mx-auto p-4 space-y-3">
+    <!-- 头部 -->
+    <div class="flex items-center justify-between flex-wrap gap-2">
+      <div class="flex items-baseline gap-3 flex-wrap">
+        <h1 class="text-lg font-bold text-gray-100">盘前市场研判</h1>
+        <span v-if="brief.trade_day" class="text-xs text-muted">
+          {{ brief.trade_day }} · 生成于 {{ brief.generated_at_hhmm || '—' }}
+        </span>
+      </div>
+      <div class="flex items-center gap-2">
+        <span class="text-[10px] text-muted/70">检索 + 推演，不是盯盘</span>
+        <button @click="load(true)" :disabled="loading"
+          class="px-2.5 py-1 rounded text-xs border border-border text-muted hover:text-accent hover:border-accent/40 disabled:opacity-50">
+          {{ loading ? '推演中…' : '重新推演' }}
+        </button>
+      </div>
+    </div>
+
+    <div v-if="err" class="bg-card border border-fall/40 rounded-lg p-3 text-xs text-fall">
+      {{ err }}
+    </div>
+
+    <div v-else-if="!brief.sections" class="bg-card border border-border rounded-lg p-8 text-center text-xs text-muted">
+      {{ loading ? '正在汇集宏观、外盘、主线与回测证据…（首次约 30 秒）' : '暂无数据' }}
+    </div>
+
+    <template v-else>
+      <!-- 推演结论 -->
+      <div class="bg-card border rounded-lg p-4"
+        :class="biasCls.border">
+        <div class="flex items-center gap-4 flex-wrap">
+          <div class="flex items-baseline gap-2">
+            <span class="text-3xl font-bold" :class="biasCls.text">{{ v.bias }}</span>
+            <span class="text-xs text-muted">置信度 {{ v.confidence }}</span>
+          </div>
+          <div class="flex items-baseline gap-1">
+            <span class="text-[10px] text-muted">规则分</span>
+            <span class="text-xl font-mono font-bold"
+              :class="(v.score || 0) > 0 ? 'text-rise' : ((v.score || 0) < 0 ? 'text-fall' : 'text-muted')">
+              {{ fmtScore(v.score) }}
+            </span>
+          </div>
+          <div class="text-[10px] text-amber-400/80 leading-snug">
+            {{ v.score_note }}
+          </div>
+        </div>
+
+        <!-- 因子明细（可逐条核对，不是黑箱） -->
+        <div v-if="(v.terms || []).length" class="mt-3 flex flex-wrap gap-1.5">
+          <span v-for="(t, i) in v.terms" :key="'t' + i"
+            class="px-1.5 py-0.5 rounded border text-[10px]"
+            :class="t.weight > 0 ? 'border-rise/30 bg-rise/10 text-rise'
+              : (t.weight < 0 ? 'border-fall/30 bg-fall/10 text-fall'
+                              : 'border-border bg-white/5 text-muted')"
+            :title="t.why">
+            {{ t.factor }} {{ fmtSigned(t.value) }}
+            <span class="opacity-60">×{{ Math.abs(t.weight) }}</span>
+          </span>
+        </div>
+      </div>
+
+      <!-- 四层事实 -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        <div v-for="s in (brief.sections || [])" :key="s.key"
+          class="bg-card border border-border rounded-lg p-3">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-sm font-bold text-gray-100">{{ s.title }}</span>
+            <span v-if="s.base_time" class="text-[10px] text-muted">基准 {{ s.base_time }}</span>
+          </div>
+
+          <div v-if="!(s.items || []).length" class="text-[11px] text-muted">未取到数据</div>
+
+          <div v-else class="space-y-1.5">
+            <div v-for="(it, i) in s.items" :key="'i' + i"
+              class="text-[11px] leading-snug cursor-help"
+              :title="(it.source || '') + ' · ' + (it.asof || '')">
+              <div class="flex items-baseline gap-1.5 flex-wrap">
+                <span class="text-muted shrink-0">{{ it.label }}</span>
+                <span class="text-gray-200 font-mono break-all">{{ it.value }}</span>
+              </div>
+              <div v-if="it.read" class="text-[10px] text-muted/75 pl-0.5">{{ it.read }}</div>
+            </div>
+          </div>
+
+          <div v-if="s.note" class="mt-2 pt-1.5 border-t border-border/40 text-[10px] text-muted/70">
+            {{ s.note }}
+          </div>
+          <div v-if="s.caveat" class="mt-2 pt-1.5 border-t border-border/40 text-[10px] text-amber-400/70">
+            ⚠ {{ s.caveat }}
+          </div>
+        </div>
+      </div>
+
+      <!-- 可执行 / 失效条件 / 未支撑 -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div class="bg-card border border-rise/25 rounded-lg p-3">
+          <div class="text-xs font-bold text-rise mb-1.5">可执行</div>
+          <ul class="space-y-1">
+            <li v-for="(a, i) in (v.actions || [])" :key="'a' + i"
+              class="text-[11px] text-gray-300 leading-snug">· {{ a }}</li>
+          </ul>
+        </div>
+        <div class="bg-card border border-amber-500/25 rounded-lg p-3">
+          <div class="text-xs font-bold text-amber-300 mb-1.5">失效条件（可证伪）</div>
+          <ul class="space-y-1">
+            <li v-for="(a, i) in (v.invalidators || [])" :key="'v' + i"
+              class="text-[11px] text-gray-300 leading-snug">· {{ a }}</li>
+          </ul>
+        </div>
+        <div class="bg-card border border-border rounded-lg p-3">
+          <div class="text-xs font-bold text-muted mb-1.5">没有数据支撑的部分</div>
+          <ul class="space-y-1">
+            <li v-for="(a, i) in (v.unsupported || [])" :key="'u' + i"
+              class="text-[11px] text-muted leading-snug">· {{ a }}</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="text-[10px] text-muted/60 text-center pt-1">
+        {{ brief.disclaimer }}
+      </div>
+    </template>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, ref } from 'vue'
+import { getPremarketBrief } from '../api/modules/system'
+
+const brief = ref({})
+const loading = ref(false)
+const err = ref('')
+
+const v = computed(() => brief.value.verdict || {})
+
+const biasCls = computed(() => {
+  const b = String(v.value.bias || '')
+  if (b.includes('多')) return { text: 'text-rise', border: 'border-rise/40' }
+  if (b.includes('空')) return { text: 'text-fall', border: 'border-fall/40' }
+  return { text: 'text-gray-200', border: 'border-border' }
+})
+
+function fmtScore(x) {
+  const n = Number(x)
+  if (!Number.isFinite(n)) return '—'
+  return (n > 0 ? '+' : '') + n.toFixed(1)
+}
+function fmtSigned(x) {
+  const n = Number(x)
+  if (!Number.isFinite(n)) return '—'
+  return (n > 0 ? '+' : '') + n.toFixed(2)
+}
+
+async function load(refresh = false) {
+  loading.value = true
+  err.value = ''
+  try {
+    const { data } = await getPremarketBrief(refresh)
+    if (data?.error) {
+      err.value = '推演失败：' + data.error
+    } else {
+      brief.value = data || {}
+    }
+  } catch (e) {
+    err.value = '请求失败：' + (e?.message || '未知错误')
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(() => load(false))
+</script>

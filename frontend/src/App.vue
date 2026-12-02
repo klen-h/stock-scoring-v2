@@ -141,6 +141,8 @@ const navGroups = [
   //   写作约束：**说"它回答什么问题"，不说"它有什么功能"** ——
   //   用户找的是答案，不是模块名。
   { label: '市场', items: [
+    // ★★ 2026-12-02：盘前研判（开盘前唯一该先看的页面）
+    { path: '/premarket', label: '盘前研判', hint: '开盘前该看什么' },
     { path: '/market', label: '市场行情', hint: '指数·涨跌家数·成交额' },
     { path: '/sector', label: '板块分化', hint: '哪个板块在涨' },
     { path: '/mainline', label: '行业主线', hint: '近10日钱扎堆的行业' },

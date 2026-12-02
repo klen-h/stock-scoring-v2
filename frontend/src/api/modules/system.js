@@ -272,3 +272,9 @@ export const getStagflation = (date) => http.get('/system/stagflation', { params
 // ★ 2026-10-24：观察器 AI 解读（LLM 同步调用，按日缓存 + 数据指纹；默认点按钮才请求）
 
 export const getObserverReview = (date, refresh = false) => http.get('/system/observer-review', { params: { date, refresh }, timeout: 120000 })
+
+export const getPremarketBrief = (refresh = false, day = null) =>
+  http.get('/system/premarket/brief', {
+    params: { ...(refresh ? { refresh: true } : {}), ...(day ? { day } : {}) },
+    ...(refresh ? { timeout: 180000 } : {}) })
+

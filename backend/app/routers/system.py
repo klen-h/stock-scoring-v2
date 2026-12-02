@@ -1240,6 +1240,25 @@ def workbench_day(date: str = Query(..., description="YYYY-MM-DD"),
     return out
 
 
+@router.get("/premarket/brief")
+def premarket_brief_endpoint(user: dict = Depends(get_current_user),
+                             refresh: bool = Query(False),
+                             day: str = Query(None)) -> Dict:
+    """盘前市场研判（★★ 2026-12-02 立项）。
+
+    「无情的检索工具」：四层 = ① 隔夜美股 ② 外部环境 ③ A股自身 ④ 回测证据，
+    每条事实带 `source`（来源函数）+ `asof`（抽取时刻），可逐条回溯。
+    推演给 `bias / confidence / score` + **失效条件**（不可证伪的结论等于算命）。
+    ⚠️ `score` 是规则加权，**未回测校准**，不是胜率。
+    5 分钟缓存；`refresh=true` 强制重算（约 30s）。
+    """
+    from app.premarket_brief import build
+    try:
+        return build(day=day, refresh=refresh)
+    except Exception as e:
+        return {"error": str(e)[:200]}
+
+
 @router.get("/defect-registry")
 def defect_registry_endpoint(user: dict = Depends(get_current_user),
                              status: str = Query(None)) -> Dict:
