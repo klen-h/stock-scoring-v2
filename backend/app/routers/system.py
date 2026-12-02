@@ -1240,6 +1240,20 @@ def workbench_day(date: str = Query(..., description="YYYY-MM-DD"),
     return out
 
 
+@router.get("/defect-registry")
+def defect_registry_endpoint(user: dict = Depends(get_current_user),
+                             status: str = Query(None)) -> Dict:
+    """缺陷登记表（★★ 2026-12-02「推演-发现-优化-再验证」闭环的单一事实源）。
+
+    每日日批 `defect_replay` 用历史信号回放推演 → 达到登记阈值才写本表。
+    返回 summary（各状态计数 + top3 待修）；传 ?status=open 看明细。
+    """
+    from app import defect_registry
+    if status:
+        return {"items": defect_registry.list_defects(status=status, limit=100)}
+    return defect_registry.summary()
+
+
 @router.get("/workbench/decision-card")
 def workbench_decision_card(user: dict = Depends(get_current_user),
                             refresh: bool = Query(False)) -> Dict:

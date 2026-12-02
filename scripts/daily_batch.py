@@ -573,6 +573,25 @@ def task_strategy_scan():
     return f"战法扫描: {stats}"
 
 
+def task_defect_replay():
+    """回放推演 + 缺陷登记（★★ 2026-12-02 闭环第 1 步，用户立项）。
+
+    只读历史信号（watch_signal_log）→ 用日K回放 → 差异达登记阈值才写
+    defect_registry（幂等）。**失败静默**（register 内部全 try）——
+    登记任务永远不该把日批打挂；样本随运行自动积累，重跑即扩样。
+    """
+    from app import replay
+    r = replay.run_first_round()
+    s = r.get("registry_summary") or {}
+    n_open = int(s.get("open") or 0) + int(s.get("fixing") or 0)
+    a = (r.get("opening_window") or {})
+    return ("开盘窗口胜率 %s%% vs 盘中 %s%% · 涨停误报 %s/%s · 登记待修 %d 项"
+            % (a.get("opening", {}).get("win_rate"),
+               a.get("intraday", {}).get("win_rate"),
+               (r.get("limit_identity") or {}).get("n_limit"),
+               (r.get("limit_identity") or {}).get("n_total"), n_open))
+
+
 def task_contradiction_scan():
     """L2 行为背离扫描（指数vs宽度 / 板块vs资金流 / 北向vs指数）。"""
     from app.contradictions.scanner import scan_all
@@ -2039,6 +2058,9 @@ TASKS = {
     "backfill": (task_backfill, "回测价格回填（近5日必补）"),
     # ★★ 2026-11-04：老缺口回填独立成任务、**排日批最后**（慢但不阻塞下游）
     "backfill_rest": (task_backfill_rest, "回测价格回填（老缺口，慢，排末）"),
+    # ★★ 2026-12-02（用户立项）：推演-发现-优化-再验证闭环。只读 + 幂等登记，
+    #   失败静默（register 内部全 try）—— 登记任务永远不打挂日批。
+    "defect_replay": (task_defect_replay, "缺陷推演与登记（回放信号→缺陷表）"),
     # ★ 2026-10-26：kline_cache 紧凑收盘列（61 根，≈450B/行）——消费方 stock_facts
     #   用它算 ret5/ret20/距高点，避免整列读 15KB 的 kline_data（27MB/日 → 0.9MB）。
     "kline_closes": (task_kline_closes, "K线紧凑收盘列维护（closes61）"),
@@ -2295,6 +2317,7 @@ DEFAULT_ORDER = ["backfill",
                  "trader_brief", "retention", "egress_report",
                  # ★★ 2026-11-04：老缺口回填排最后 —— 实测 3440s（57 分钟）且不产当日
                  #   刚需数据，绝不能再占着 [1] 的位置把后面 48 个任务压住。
+                 "defect_replay",
                  "backfill_rest"]
 
 # ★★ 2026-10-26：**别名任务**（只注册、不进默认排单）。
