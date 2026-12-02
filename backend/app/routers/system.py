@@ -1240,6 +1240,23 @@ def workbench_day(date: str = Query(..., description="YYYY-MM-DD"),
     return out
 
 
+@router.get("/timeline")
+def timeline_endpoint(user: dict = Depends(get_current_user),
+                      day: str = Query(None)) -> Dict:
+    """A股全天时间线（★★ 2026-12-02 用户立项）。
+
+    12 个节点 × 「系统自动（轮询/推送）」×「你要做」×「注意」，
+    并附当日实例数据（实际信号、宏观快照时刻、各表是否落库）。
+    ⚠️ 轮询间隔**全部从代码常量读取**（`watch_radar.CHECK_INTERVAL` 等），
+    代码改了本页自动跟随 —— 不会出现「页面说 60 秒、实际 30 秒」的脱节。
+    """
+    from app.daily_timeline import build
+    try:
+        return build(day=day)
+    except Exception as e:
+        return {"error": str(e)[:200]}
+
+
 @router.get("/premarket/brief")
 def premarket_brief_endpoint(user: dict = Depends(get_current_user),
                              refresh: bool = Query(False),

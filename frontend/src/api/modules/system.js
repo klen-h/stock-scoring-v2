@@ -278,3 +278,7 @@ export const getPremarketBrief = (refresh = false, day = null) =>
     params: { ...(refresh ? { refresh: true } : {}), ...(day ? { day } : {}) },
     ...(refresh ? { timeout: 180000 } : {}) })
 
+
+export const getTimeline = (day = null) =>
+  http.get('/system/timeline', { params: day ? { day } : {} })
+

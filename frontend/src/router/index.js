@@ -6,6 +6,8 @@ const routes = [
   // ★ 2026-09-25 工作台上线：'/' 默认落在工作台；旧 Dashboard 保留为"数据中心"（导航入口已改名）
   { path: '/', name: 'Workbench', component: () => import('../views/Workbench.vue') },
   { path: '/dashboard', name: 'Dashboard', component: () => import('../views/Dashboard.vue') },
+  // ★★ 2026-12-02：A股全天时间线（时间节点×系统轮询×用户操作「一条龙」）
+  { path: '/timeline', name: 'Timeline', component: () => import('../views/TimelineView.vue') },
   // ★★ 2026-12-02：盘前市场研判（检索+推演，非盯盘）—— 放在市场组首位
   { path: '/premarket', name: 'Premarket', component: () => import('../views/PremarketView.vue') },
   { path: '/market', name: 'Market', component: () => import('../views/MarketView.vue') },
