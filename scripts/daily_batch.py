@@ -604,6 +604,22 @@ def task_signal_backfill():
             f"/ {r.get('by_kind')}（失败 {r.get('failed')}）")
 
 
+def task_premarket_validate():
+    """检验盘前研判 score 的预测力（★ 2026-12-02，手动/定期重跑）。
+
+    输出「对当日 IC / 对次日 IC」—— 次日 IC 决定了这个偏向该叫
+    「开盘缺口方向」还是「趋势判断」。样本随 macro_history 增长自动扩样。
+    """
+    from app import premarket_validate as pv
+    r = pv.run()
+    if not r.get("ok"):
+        return "检验失败: " + str(r.get("error"))[:80]
+    sc = r.get("score") or {}
+    nd = ((r.get("robustness") or {}).get("next_day") or {})
+    return ("IC(当日)=%s 胜率差=%spt | IC(次日)=%s | %s"
+            % (sc.get("ic"), sc.get("win_diff_pt"), nd.get("ic"), r.get("verdict")))
+
+
 def task_contradiction_scan():
     """L2 行为背离扫描（指数vs宽度 / 板块vs资金流 / 北向vs指数）。"""
     from app.contradictions.scanner import scan_all
@@ -2349,6 +2365,8 @@ ALIAS_TASKS = {
     "policy_bottom_watch": (task_policy_bottom_watch, "〔别名〕市场底清单（单步）"),
     # ★★ 2026-12-02：历史回灌（手动/一次性）—— 不排默认日批，见函数注释
     "signal_backfill": (task_signal_backfill, "〔别名〕盯盘信号历史回灌"),
+    # ★ 2026-12-02：盘前研判判据的预测力检验（手动/定期）
+    "premarket_validate": (task_premarket_validate, "〔别名〕盘前研判 score 检验"),
 }
 TASKS.update(ALIAS_TASKS)
 

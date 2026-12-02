@@ -339,6 +339,26 @@ def _section_evidence() -> Dict:
                 "read": "三档几乎相同 ⇒ **按幅度调阈值没有意义**，别再纠结 0.3% 还是 1%",
                 "source": "signal_backfill（回灌）",
                 "asof": "%s~%s" % (span.get("mn") or "—", span.get("mx") or "—")})
+        # ★★★ 判据自身的有效性（IC）—— 让用户看到「这个偏向是怎么被检验的」，
+        #   而不是只看到一个数字。检验模块 `premarket_validate` 可独立重跑。
+        try:
+            from app import premarket_validate as _pv
+            _v = _pv.run(days=120)
+            if _v.get("ok"):
+                _sc = _v.get("score") or {}
+                _nd = (_v.get("robustness") or {}).get("next_day") or {}
+                _span = _v.get("span") or []
+                items.append({
+                    "label": "本判据的历史检验（IC）",
+                    "value": "对当日 IC=%s · 胜率差 %s pt｜对次日 IC=%s" % (
+                        _sc.get("ic"), _sc.get("win_diff_pt"), _nd.get("ic")),
+                    "read": ("**只对开盘缺口有效**：当日强、次日≈0 ⇒ "
+                             "「偏向」是开盘方向，不是趋势判断"),
+                    "source": "premarket_validate.run",
+                    "asof": ("%s~%s" % (_span[0], _span[1])) if len(_span) == 2 else "",
+                })
+        except Exception as e:
+            print(f"[premarket] validate failed: {str(e)[:70]}")          # ASCII（铁律⑥）
     except Exception as e:
         print(f"[premarket] evidence failed: {str(e)[:80]}")             # ASCII（铁律⑥）
 
@@ -415,6 +435,10 @@ def _verdict(sections: Dict[str, Dict]) -> Dict:
                for t in terms if t["weight"] != 0]
 
     actions, invalidators, unsupported = [], [], []
+    # ★★ 2026-12-02：**首要动作是"不要误用这个结论"**。
+    #   检验表明它只对开盘缺口有效（次日 IC 0.007）⇒ 把它当开仓理由会直接用错。
+    actions.append("「偏向」**只用于预判开盘高开/低开/平开**，"
+                   "**不构成开仓理由** —— 日内是否交易仍看市况档位与个股条件")
     actions.append("仓位按市况档位执行（见决策卡 stance）；**本研判不改任何仓位上限**")
 
     ev = (sections.get("evidence") or {}).get("items") or []
@@ -438,7 +462,18 @@ def _verdict(sections: Dict[str, Dict]) -> Dict:
 
     return {
         "bias": bias, "confidence": conf, "score": round(score, 2),
-        "score_note": "**规则加权，未回测校准** —— 只作可解释的倾向，不是胜率",
+        # ★★★ 2026-12-02 检验结论（`premarket_validate.run()`，样本 48 天）：
+        #   对**当日**涨跌 IC=0.422 / 胜率差 57.3pt（强）
+        #   对**次日**涨跌 IC=0.007 / 胜率差 -12.4pt（≈0）
+        #   ⇒ 这个「偏向」**不是趋势预测**，而是「**开盘缺口方向**」：
+        #     A50/纳指期货在 A 股开盘前已完成定价，A 股开盘会向它靠拢，
+        #     这个靠拢在开盘那一刻基本完成，之后与隔夜外盘无关。
+        #   ⇒ 语义必须写死，否则用户会把「偏多」读成「今天能做多」。
+        "target": "**开盘缺口方向**（A 股开盘向隔夜外盘靠拢）",
+        "target_caution": ("**不是日内趋势、也不是次日方向** —— "
+                           "实测对次日 IC 仅 0.007（≈随机）；"
+                           "开盘缺口补完后的日内走势，本判据不提供信息"),
+        "score_note": "**规则加权 + 已做历史检验** —— 但对次日无预测力（见 target_caution）",
         "terms": terms, "reasons": reasons,
         "actions": actions, "invalidators": invalidators,
         "unsupported": unsupported,

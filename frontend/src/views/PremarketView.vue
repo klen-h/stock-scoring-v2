@@ -41,8 +41,12 @@
               {{ fmtScore(v.score) }}
             </span>
           </div>
-          <div class="text-[10px] text-amber-400/80 leading-snug">
-            {{ v.score_note }}
+          <!-- ★★ 2026-12-02 检验后必须显式说明适用范围：
+               对次日 IC 仅 0.007 ⇒ 「偏多」只代表开盘缺口，不代表能做多 -->
+          <div class="text-[10px] leading-snug space-y-0.5">
+            <div v-if="v.target" class="text-gray-200 font-semibold">{{ v.target }}</div>
+            <div v-if="v.target_caution" class="text-amber-400/85">{{ v.target_caution }}</div>
+            <div v-if="v.score_note" class="text-muted/70">{{ v.score_note }}</div>
           </div>
         </div>
 
