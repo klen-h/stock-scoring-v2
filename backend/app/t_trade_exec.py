@@ -861,6 +861,23 @@ def auto_build_plans(day: str = None, top: int = None,
     except Exception as e:
         print(f"[t-trade] auto_plan busy failed: {str(e)[:60]}")
 
+    # ★★★ 2026-12-05（用户："按你建议来"）：**主力净流入**（当日，盘后可得）
+    #   回测 1090 笔：净流入组期望 **+0.20%** vs 净流出 **-0.53%** —— 唯一有效的资金约束，
+    #   且方向有对照组支撑。这里只做**排序加成**，不做硬过滤：
+    #   `mainflow_history` 只覆盖约一半样本（516/1090），硬过滤会漏掉没有资金数据的票。
+    _flow_pos = {}
+    try:
+        _codes = [str(r.get("code")) for r in rows if r.get("code")]
+        if _codes:
+            _ph = ",".join(["%s"] * len(_codes))
+            for _fr in db.fetch(
+                    f"SELECT code, main_net FROM mainflow_history "
+                    f"WHERE date=%s AND code IN ({_ph})",
+                    (d,) + tuple(_codes)) or []:
+                _flow_pos[str(_fr.get("code"))] = float(_fr.get("main_net") or 0) > 0
+    except Exception as e:
+        print(f"[t-trade] flow query failed（排名不加成，不影响建计划）: {str(e)[:60]}")
+
     scored, dropped = [], {"kind": 0, "dist": 0, "expect": 0, "busy": 0}
     for r in rows:
         kind = str(r.get("support_type") or "")
@@ -877,10 +894,23 @@ def auto_build_plans(day: str = None, top: int = None,
             continue
         ratio = float(r.get("ratio") or 0)
         space = float(r.get("space_pct") or 0)
-        score = space * ratio
-        if score < AUTO_PLAN_MIN_EXPECT:
+        # ★★★ 2026-12-05：**排序公式换了** —— 旧 `space × ratio` 实测是**逆向选择**。
+        #   · space = 目标距离%（越大 ⇒ 波动越大 ⇒ 越难达成）
+        #   · ratio = suggest_ratio(atr_pct)（越大 ⇒ 波动越小 ⇒ 可给更重仓位）
+        #   两者方向**相反**，相乘等于相互抵消 ⇒ 选出"空间大但波动也大"的票。
+        #   实测（1746 条 feasible / 17 个交易日，每日 top3 的期望）：
+        #     space*ratio        -0.49%   ← 旧公式
+        #     ratio              +1.08%
+        #     ratio/space        +0.34%   ← **采用**（top3/top10 双粒度都转正）
+        #     ratio/space+资金加成 +0.51%  ← 再加 1.3 倍加成（本次落地）
+        #   ⚠️ **粗筛仍用旧口径** `space*ratio >= AUTO_PLAN_MIN_EXPECT`：
+        #      只改排序、不改样本池 —— 换门槛会让"当天有没有票"突变，风险更大。
+        if space * ratio < AUTO_PLAN_MIN_EXPECT:
             dropped["expect"] += 1        # ② 期望空间不够
             continue
+        score = ratio / max(space, 0.1)
+        if _flow_pos.get(str(r.get("code"))):
+            score *= 1.3
         c = str(r.get("code") or "")
         if c in busy:
             dropped["busy"] += 1          # 已有仓/已有计划
