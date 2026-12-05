@@ -98,6 +98,12 @@
       <div class="flex items-center justify-between flex-wrap gap-2 mb-3">
         <div class="flex items-center gap-2">
           <h3 class="text-sm font-semibold">分级观察</h3>
+          <!-- ★★★ 2026-12-06（H3）：口径标识 —— 本页的"支撑/阻力"是**箱体上下沿**，
+               与个股详情页的"策略关键位"（多档密集成交）不是同一回事。 -->
+          <span class="px-1.5 py-0.5 rounded text-[10px] border"
+                :class="levelSourceCls('range')" :title="LEVEL_SOURCE.range.desc">
+            {{ LEVEL_SOURCE.range.short }}
+          </span>
           <span v-if="tierCounts.alert" class="px-2 py-0.5 rounded-full text-[10px] bg-red-500/20 text-red-400">
             {{ tierCounts.alert }} 警戒
           </span>
@@ -535,7 +541,7 @@ import {
   enabled as notifEnabled, requestPermission, disable as disableNotification,
   checkAndNotify,
 } from '../composables/useNotifications'
-import { xqUrl, POSITION_KIND } from '../composables/displayMeta'
+import { xqUrl, POSITION_KIND, LEVEL_SOURCE, levelSourceCls } from '../composables/displayMeta'
 import { generatePrediction } from '../utils/predictionEngine'
 import { calcTrendHealth } from '../utils/trendHealth'
 

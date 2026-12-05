@@ -23,6 +23,9 @@
             </span>
           </div>
           <p class="text-xs text-muted mt-0.5">
+            <!-- ★ 2026-12-06（H3）：口径标识（本页是最简的"阻力=昨收"，别与策略关键位混用） -->
+            <span class="px-1.5 py-0 rounded text-[10px] border"
+                  :class="levelSourceCls('radar')" :title="LEVEL_SOURCE.radar.desc">{{ LEVEL_SOURCE.radar.short }}</span>
             最多 <b class="text-gray-300">{{ status.max_codes || 5 }}</b> 只 ·
             阻力=昨收 · 支撑=min(昨收, 近5日最低) · 盘中 60 秒一刷 ·
             突破/跌破/大额压单推企微
@@ -508,7 +511,7 @@ import StockName from '../components/StockName.vue'
 import MinuteChart from '../components/MinuteChart.vue'
 import WorkbenchTopBar from '../components/workbench/WorkbenchTopBar.vue'
 // displayMeta 导出的是 pctClass（TopicRotation 里的 pctCls 是它自己的本地函数）
-import { pctClass as pctCls, signNum } from '../composables/displayMeta'
+import { pctClass as pctCls, signNum, LEVEL_SOURCE, levelSourceCls } from '../composables/displayMeta'
 import {
   getWatchRadar, addWatchTarget, removeWatchTarget, scanWatchRadar,
   watchRadarLlmReview, getWatchRadarExtras, getWatchQuotes,

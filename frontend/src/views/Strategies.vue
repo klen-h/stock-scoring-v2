@@ -898,7 +898,13 @@
 
           <!-- 支撑阻力位 -->
           <div v-if="supportResistance" class="bg-white/5 rounded-lg p-3">
-            <div class="text-sm text-muted mb-2">支撑阻力分析</div>
+            <div class="text-sm text-muted mb-2 flex items-center gap-1.5">
+          支撑阻力分析
+          <!-- ★ 2026-12-06（H3）：与详情页同一 API（策略关键位），标注避免与
+               持仓页「箱体上下沿」/ 盯盘「阻力=昨收」混淆 -->
+          <span class="px-1.5 py-0 rounded text-[10px] border"
+                :class="levelSourceCls('strategy')" :title="LEVEL_SOURCE.strategy.desc">{{ LEVEL_SOURCE.strategy.short }}</span>
+        </div>
             <div class="space-y-2 text-xs">
               <div class="flex justify-between items-center">
                 <span>当前位置</span>
@@ -995,7 +1001,7 @@ import {
 } from '../api'
 import { addWatch } from '../composables/useWatchlist'
 import { addPlan } from '../composables/useTradePlans'
-import { xqUrl } from '../composables/displayMeta'
+import { xqUrl, LEVEL_SOURCE, levelSourceCls } from '../composables/displayMeta'
 
 // ── 状态 ──
 const strategies = ref([])

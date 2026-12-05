@@ -208,7 +208,13 @@
             <th class="text-right px-3 py-1.5">涨跌</th>
             <th class="text-right px-3 py-1.5">量比</th>
             <th class="text-right px-3 py-1.5">换手</th>
-            <th class="text-right px-3 py-1.5">支撑</th>
+            <!-- ★ 2026-12-06（H3）：口径标识 —— 本表是**做T预案位**（含 ATR 空间），
+                 不能当趋势目标位用；与详情页「策略关键位」、持仓页「箱体上下沿」不同。 -->
+            <th class="text-right px-3 py-1.5">
+              支撑
+              <span class="ml-0.5 px-1 py-0 rounded text-[9px] border align-middle"
+                    :class="levelSourceCls('tplan')" :title="LEVEL_SOURCE.tplan.desc">{{ LEVEL_SOURCE.tplan.short }}</span>
+            </th>
             <th class="text-right px-3 py-1.5">阻力</th>
             <th class="text-right px-3 py-1.5">空间</th>
             <th class="text-right px-3 py-1.5">×ATR</th>
@@ -646,7 +652,7 @@ import {
 // ★ 2026-11-15（用户："点击代码跳转雪球，名称跳转个股详情页"）：
 //   雪球链接复用项目唯一实现 `xqUrl`（`composables/displayMeta`），
 //   不在本页自己拼 URL —— 与评分榜/持仓页同款，避免两处各写一份。
-import { xqUrl, POSITION_KIND } from '../composables/displayMeta'
+import { xqUrl, POSITION_KIND, LEVEL_SOURCE, levelSourceCls } from '../composables/displayMeta'
 // ★ 2026-12-05（P1）：summary 三页共享缓存（同标签去重 + 跨标签 localStorage）
 import { useTTradeSummary } from '../composables/useTTradeSummary'
 const { refresh: refreshSummary } = useTTradeSummary()

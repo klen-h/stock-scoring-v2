@@ -77,6 +77,13 @@
     <div v-if="supportResistance?.levels?.length" class="bg-card border border-border rounded-lg p-3">
       <div class="flex items-center gap-x-4 gap-y-3 flex-wrap">
         <span class="text-sm font-bold text-muted shrink-0">关键价位</span>
+        <!-- ★★★ 2026-12-06（H3）：**口径标识** —— 站内 4 处都叫"支撑/阻力"但定义不同
+             （本页=策略多档位 / 持仓页=箱体上下沿 / 盯盘=阻力昨收 / 做T台=预案位），
+             不标出来源用户会当成同一个价位。hover 看完整说明。 -->
+        <span class="px-1.5 py-0.5 rounded text-[10px] border shrink-0"
+              :class="levelSourceCls('strategy')" :title="LEVEL_SOURCE.strategy.desc">
+          {{ LEVEL_SOURCE.strategy.short }}
+        </span>
 
         <!-- 阻力位（由近及远） -->
         <div class="flex items-center gap-2 flex-wrap">
@@ -697,7 +704,7 @@ import { loadLocalKline, computeLocalScore } from '../composables/useFrontendSco
 import { setRegimeState, setGateRules } from '../utils/scoringEngine'
 // ★ 2026-10-10（P1-2）：连续主力净流入分档配色（**共享源**，与榜单页/工作台观察池同一份；
 //   文案用后端下发的 `flow_consec_cn`，前端不拼天数——见 displayMeta 注释）。
-import { CONSEC_STYLE } from '../composables/displayMeta'
+import { CONSEC_STYLE, LEVEL_SOURCE, levelSourceCls } from '../composables/displayMeta'
 // ★ 2026-10-11（L1/L2）：一页纸诊断 / 事实问答的正文此前是 `whitespace-pre-wrap` 裸文本
 //   （`**现状**` 会原样显示星号）；现统一交给「观点卡」（内含全站唯一渲染器）。
 import InsightBody from '../components/InsightBody.vue'

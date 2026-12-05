@@ -285,3 +285,33 @@ export const POSITION_KIND = {
 
 /** 仓位标识符号（供各页标题/汇总卡复用，避免各写一份文案）。 */
 export const positionKindMark = (kind) => POSITION_KIND[kind]?.mark || '·'
+
+// ── 支撑/阻力**口径**标识（2026-12-06，H3 信息架构）──
+// 【为什么需要】站内 4 处都叫"支撑/阻力"，但**定义完全不同**，数值可能差很多：
+//   · StockDetail / Strategies → getSupportResistance()：历史密集成交/摆动点，**多档**
+//   · Portfolio → getTierWatch()："箱体下沿/上沿"，判断"涨是正常还是套人"
+//   · WatchRadar → getWatchRadar()："阻力=昨收，支撑=min(昨收,近5日最低)"，盘中突破口径
+//   · TTrade → 做T预案的 support/resistance（含 ATR 空间）
+// 用户会把它们当成同一个价位 ⇒ 必须在**展示处**标出来源，否则是认知错误。
+// ⚠️ 本轮只统一"标签"，**不动后端算法**（算法统一是更大的工程）。
+export const LEVEL_SOURCE = {
+  strategy: {
+    label: '策略关键位', short: '策略', cls: 'text-cyan-300 border-cyan-500/30 bg-cyan-500/10',
+    desc: '历史密集成交/摆动高低点识别出的多档位。与「箱体上下沿」不是同一口径，数值可能不同',
+  },
+  range: {
+    label: '箱体上下沿', short: '箱体', cls: 'text-violet-300 border-violet-500/30 bg-violet-500/10',
+    desc: '近 N 日高低点形成的箱体边界。用来判断"涨是正常还是套人"，不是精确买卖点',
+  },
+  radar: {
+    label: '盯盘关键位', short: '盯盘', cls: 'text-amber-300 border-amber-500/30 bg-amber-500/10',
+    desc: '阻力=昨收；支撑=min(昨收, 近5日最低)。盘中突破/跌破的最简口径，刻意粗糙',
+  },
+  tplan: {
+    label: '做T预案位', short: '做T', cls: 'text-emerald-300 border-emerald-500/30 bg-emerald-500/10',
+    desc: '做T预案的支撑/阻力（含 ATR 空间）。用于日内低吸高抛，**不可当作趋势目标位**',
+  },
+}
+
+/** 口径 badge 的 class（各页直接绑定，避免重复拼接）。 */
+export const levelSourceCls = (key) => LEVEL_SOURCE[key]?.cls || 'text-muted border-border bg-white/5'
