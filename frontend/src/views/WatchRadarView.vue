@@ -68,6 +68,15 @@
       <span class="text-[10px] mt-1 inline-block">
         搜索代码 / 名称添加（最多 {{ status.max_codes || 20 }} 只）；清单与持仓自动合并展示
       </span>
+      <!-- ★ 2026-12-06（M3）：自选 ↔ 盯盘打通 —— 此前用户要在两页各加一次，
+           这里直接从前 5 只自选导入（盯盘硬上限 5 只）。 -->
+      <div class="mt-3">
+        <button type="button" @click="importFromWatchlist" :disabled="importing"
+          class="px-3 py-1 rounded text-xs border border-cyan-400/40 text-cyan-300
+                 hover:bg-cyan-400/10 disabled:opacity-50 transition-colors">
+          {{ importing ? '导入中…' : '从自选股导入（前 5 只）' }}
+        </button>
+      </div>
     </div>
 
     <!-- ★★ 2026-11-29：布局 = 左盘面速览 aside（竖排长条，xl 粘性）+ 右盯盘卡流；
@@ -503,10 +512,17 @@ import { pctClass as pctCls, signNum } from '../composables/displayMeta'
 import {
   getWatchRadar, addWatchTarget, removeWatchTarget, scanWatchRadar,
   watchRadarLlmReview, getWatchRadarExtras, getWatchQuotes,
-  getMarketOverview, getMarketEmotion, getAmountRealtime,
-  getMacroSnapshot, getMarketTemperature, getMarketRegime,
+  getMarketEmotion, getAmountRealtime,
+  getMacroSnapshot, getMarketRegime,
   } from '../api/modules/market'
 import { searchStock } from '../api/modules/stock'
+// ★ 2026-12-06（M3）：空态"从自选股导入"需要读自选清单
+import { getUserWatchlist } from '../api/modules/portfolio'
+// ★ 2026-12-06（H4 补漏）：本页也读市场状态，统一走共享缓存
+import {
+  getMarketOverviewCached as getMarketOverview,
+  getMarketTemperatureCached as getMarketTemperature,
+} from '../composables/useMarketSessionState'
 // ★ 2026-12-05（P1）：做T summary 三页共享缓存（原 getTTradeSummary 直接调用）
 import { useTTradeSummary } from '../composables/useTTradeSummary'
 
@@ -897,6 +913,32 @@ async function loadTopBar(withCN = true) {
 //   浮盈口径：正T=(现价−开仓)×股数、反T=(开仓−现价)×股数；已平笔的 pnl 为后端净利（含费用）。
 //   刷新节奏：页面加载 + 每轮扫描（盘中 60s，与 t_trade_loop 的开平仓节奏对齐）。
 const tSummary = ref(null)
+// ★ 2026-12-06（M3）：自选股导入状态
+const importing = ref(false)
+/** 从自选股导入前 N 只到盯盘（盯盘硬上限 5 只，逐个 add 并容忍已存在） */
+async function importFromWatchlist() {
+  importing.value = true
+  try {
+    const { data } = await getUserWatchlist()
+    const list = (data && (data.data || data)) || []
+    const codes = list.slice(0, 5)
+    if (!codes.length) { alert('自选股是空的，先去「自选股」添加'); return }
+    let ok = 0
+    for (const w of codes) {
+      try {
+        await addWatchTarget(String(w.code), w.name || '')
+        ok++
+      } catch { /* 已存在/超上限：跳过，不中断整批 */ }
+    }
+    await reload()   // 本页加载函数名是 reload（不是 loadStatus）
+    alert(ok ? `已导入 ${ok} 只到盯盘` : '没有新增（可能已在盯盘，或已达 5 只上限）')
+  } catch (e) {
+    alert('导入失败：' + (e?.message || '未知错误'))
+  } finally {
+    importing.value = false
+  }
+}
+
 // ★ 2026-12-05（P1）：共享缓存（同标签去重 + 跨标签 localStorage）
 const { refresh: refreshTTradeSummary } = useTTradeSummary()
 async function loadTSummary() {

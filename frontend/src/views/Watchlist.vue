@@ -200,6 +200,11 @@
             </td>
             <!-- 操作 -->
             <td class="py-2 px-3 text-center whitespace-nowrap">
+              <!-- ★ 2026-12-06（M3）：自选 ↔ 盯盘打通 —— 此前同一只票要在两页各加一次，
+                   且自选页不知道自己有没有在盯盘。盯盘硬上限 5 只，超了给明确提示。 -->
+              <button @click="addToRadar(row.item)"
+                class="text-xs text-cyan-300 hover:underline mr-2"
+                title="加入「个股盯盘」（实时关键位 + 盘口大单，最多 5 只）">盯盘</button>
               <button @click="editItem(row.item)"
                 class="text-xs text-accent hover:underline mr-2">编辑</button>
               <button @click="confirmRemove(row.item)"
@@ -223,13 +228,41 @@
         <div class="text-gray-300">提示：目标价可选——设了才会触发价格提醒，不设则只看评分变化。通知权限与持仓页共享，无需重复开启。</div>
       </div>
     </div>
+
+    <!-- ★ 2026-12-06（M3）：加入盯盘的反馈（复用详情页/战法页同款底部 Toast） -->
+    <div v-if="radarToast" class="fixed bottom-6 left-1/2 -translate-x-1/2 px-4 py-2 rounded-lg
+                bg-gray-800 text-sm text-white shadow-lg z-[60] border border-border">
+      {{ radarToast }}
+    </div>
   </div>
 </template>
 
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { getStockRealtime, getStockScore, searchStock } from '../api'
+import { getStockRealtime, getStockScore, searchStock, addWatchTarget } from '../api'
+// ★ 2026-12-06（M3）：自选 → 盯盘的快捷入口
+const radarToast = ref('')
+let _radarTimer = null
+function showRadarToast(msg) {
+  radarToast.value = msg
+  clearTimeout(_radarTimer)
+  _radarTimer = setTimeout(() => { radarToast.value = '' }, 2600)
+}
+async function addToRadar(item) {
+  if (!item?.code) return
+  try {
+    await addWatchTarget(String(item.code), item.name || '')
+    showRadarToast(`已加入盯盘：${item.name || item.code}（去「个股盯盘」查看）`)
+  } catch (e) {
+    // 后端硬上限 5 只 ⇒ 400；给出可操作的提示（而不是裸报错）
+    const detail = e?.response?.data?.detail || e?.message || '添加失败'
+    showRadarToast(/上限|最多|5/.test(String(detail))
+      ? '盯盘清单已满（最多 5 只），请先到「个股盯盘」移除一只'
+      : `加入盯盘失败：${detail}`)
+  }
+}
+onBeforeUnmount(() => clearTimeout(_radarTimer))
 import {
   useWatchlist, addWatch, removeWatch, updateWatch,
   evaluateBuySignals, calcTargetDeviation, useWatchlistSummary,
