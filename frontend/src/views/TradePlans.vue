@@ -64,7 +64,9 @@
         class="px-3 py-1 rounded text-xs border transition-colors">
         时间线 <span class="opacity-60">模拟 + 做T</span>
       </button>
-      <span v-if="view === 'timeline'" class="text-[10px] text-muted">按时刻升序 · 精确到分</span>
+      <span v-if="view === 'timeline'" class="text-[10px] text-muted">
+        最近交易日 {{ tl.latest_day || '—' }} · 按时刻{{ tlOrder === 'asc' ? '升序' : '降序' }}
+      </span>
     </div>
 
     <!-- ══════════════════════════════════════════════════════════════════
@@ -93,6 +95,11 @@
           <option value="sim">仅模拟仓</option>
           <option value="t">仅做T</option>
         </select>
+        <!-- ★ 2026-12-05（用户："按时刻升序降序"）：切换展示方向（前端 reverse，不重新请求） -->
+        <button @click="tlOrder = tlOrder === 'asc' ? 'desc' : 'asc'"
+          class="px-2 py-0.5 rounded text-[11px] border border-border text-muted hover:text-accent hover:border-accent/40">
+          {{ tlOrder === 'asc' ? '↑ 时刻升序' : '↓ 时刻降序' }}
+        </button>
         <button @click="loadTimeline" :disabled="tlLoading"
           class="px-2 py-0.5 rounded text-[11px] bg-accent/15 text-accent hover:bg-accent/25 disabled:opacity-50">
           {{ tlLoading ? '...' : '查询' }}
@@ -114,7 +121,7 @@
       <div v-if="tl.events.length" class="relative">
         <!-- 竖轴位置 = 时间列宽 96px + gap 12px + 轴列中心 10px = 118px -->
         <div class="absolute top-0 bottom-0 w-px bg-border/70" style="left: 118px"></div>
-        <div v-for="(e, i) in tl.events" :key="i"
+        <div v-for="(e, i) in tlEvents" :key="i"
              class="flex items-start gap-3 py-2"
              :class="i > 0 && isDayStart(i) ? 'border-t border-border/40 mt-1 pt-2' : ''">
           <!-- 时间列：**日期 + 时分**（`MM-DD HH:MM`）
@@ -417,13 +424,24 @@ const view = ref('plans')
 const tl = ref({ events: [], stats: { total: 0, sim_pnl: 0, t_pnl: 0 } })
 const tlLoading = ref(false)
 const tlFilter = reactive({ from: '', to: '', code: '', kinds: '', quick: 'all' })
+// ★ 2026-12-05（用户："按时刻升序降序"）：排序方向可切换（后端固定升序，
+//   前端 reverse 即可，不重复请求）。
+const tlOrder = ref('asc')   // asc | desc
 
 const tlQuick = [
-  { key: 'today', label: '今日', days: 0 },
+  // ★ 2026-12-05（用户："今日改为最近交易日"）：周末/节假日点"今日"必空
+  //   （实测 12-05 周六），改为用后端返回的 `latest_day`（= backtest_prices MAX(date)，
+  //   实测 2026-12-04）当"最近交易日"。
+  { key: 'latest', label: '最近交易日', days: 0 },
   { key: '7d', label: '近7日', days: 7 },
   { key: '30d', label: '近30日', days: 30 },
   { key: 'all', label: '全部', days: null },
 ]
+
+// 展示顺序：后端升序 → 需要降序时前端 reverse（浅拷贝，不改原数组）
+const tlEvents = computed(() =>
+  tlOrder.value === 'desc' ? (tl.value.events || []).slice().reverse()
+                           : (tl.value.events || []))
 
 function _localDate(d) {
   const p = (n) => String(n).padStart(2, '0')
@@ -437,14 +455,16 @@ function applyQuick(key) {
     tlFilter.from = ''
     tlFilter.to = ''
   } else {
-    const now = new Date()
-    const to = _localDate(now)
+    // "最近交易日"：用后端给的数据日（周末/节假日也不会查空）
+    const to = (key === 'latest' && tl.value.latest_day)
+      ? tl.value.latest_day
+      : _localDate(new Date())
     if (q.days === 0) {
       tlFilter.from = to
       tlFilter.to = to
     } else {
-      const f = new Date(now)
-      f.setDate(now.getDate() - q.days)
+      const f = new Date(to + 'T00:00:00')
+      f.setDate(f.getDate() - q.days)
       tlFilter.from = _localDate(f)
       tlFilter.to = to
     }
@@ -467,6 +487,8 @@ async function loadTimeline() {
       events: d.events || [],
       // 统计由后端基于**过滤后全量**算（不受 limit 截断影响）
       stats: Object.assign({ total: 0, sim_pnl: 0, t_pnl: 0 }, d.stats || {}),
+      // ★ 最近交易日（"今日"快捷按钮用；周末/节假日回落到有数据那天）
+      latest_day: d.latest_day || tl.value.latest_day || '',
     }
   } catch (e) {
     console.error('loadTimeline failed', e)
@@ -489,7 +511,8 @@ function dotClass(kind) {
 // 是否"某一天的第一条"（决定日期加粗 + 上方分隔线）
 //   时间线跨多天，只在**日期切换处**加视觉分隔；首条也算"一天的开始"（加粗）
 function isDayStart(i) {
-  const arr = tl.value.events
+  // ★ 用**展示顺序**（tlEvents）：降序时"日分隔"也要跟着反过来
+  const arr = tlEvents.value
   if (!arr.length || i < 0 || i >= arr.length) return false
   if (i === 0) return true
   const cur = String(arr[i].ts || '').slice(0, 10)

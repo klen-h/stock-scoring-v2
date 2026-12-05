@@ -1471,6 +1471,11 @@ def history(limit: int = 200, day_from: Optional[str] = None) -> Dict:
 #     实测有记录显示成 `2026-12-05 07:44`，而真实平仓是 12-03。
 #   · 做T：`open_time` / `close_time` 本来就精确到秒。
 TL_KINDS = ("sim_open", "sim_close", "t_open", "t_close")
+# ★ 2026-12-05：原因枚举 → 中文（`target`/`stop` 是库里存的英文）
+_TL_REASON_CN = {
+    "target": "达目标", "stop": "破止损", "manual": "手动平仓",
+    "expire": "过期", "t_plus_1": "T+1", "t0_invalid": "当日平仓(无效)",
+}
 TL_LABEL = {
     "sim_open": "模拟建仓",
     "sim_close": "模拟平仓",
@@ -1539,7 +1544,12 @@ def timeline(day_from: str = None, day_to: str = None, code: str = None,
                         "code": _c, "name": _n, "price": px, "shares": sh,
                         "amount": round(float(px or 0) * float(sh or 0), 2),
                         "pnl": r.get("pnl"), "pnl_pct": r.get("pnl_pct"),
-                        "reason": r.get("close_reason") or "模拟平仓",
+                        # ★ 2026-12-05（用户："文字 target 改为中文"）：
+                        #   库里 close_reason 存的是英文枚举 `target`/`stop`/`manual`，
+                        #   直接展示会显得像没翻译。统一映射成中文（**保留原值**在 ref 里）。
+                        "reason": _TL_REASON_CN.get(
+                            str(r.get("close_reason") or ""),
+                            str(r.get("close_reason") or "模拟平仓")),
                         "ref": r.get("plan_id") or "", "status": r.get("status"),
                     })
 
@@ -1611,6 +1621,15 @@ def timeline(day_from: str = None, day_to: str = None, code: str = None,
         "sim_pnl": round(_sim_pnl, 2),      # 模拟底仓已实现盈亏
         "t_pnl": round(_t_pnl, 2),          # 做T已实现盈亏（净额，含费用）
     }
-    return {"events": evs, "stats": stats,
+    # ★ 2026-12-05（用户："今日改为最近交易日"）：
+    #   周末/节假日点"今日"会查空。把**最近交易日**一并返回，前端快捷按钮直接用它
+    #   （`backtest_prices` MAX(date) 就是数据口径的最近交易日，实测 2026-12-04）。
+    try:
+        _lr = db.fetch_one("SELECT MAX(date) AS d FROM backtest_prices")
+        _latest_day = str((_lr or {}).get("d") or "")[:10] or None
+    except Exception:
+        _latest_day = None
+
+    return {"events": evs, "stats": stats, "latest_day": _latest_day,
             "scope": {"day_from": day_from, "day_to": day_to, "code": code,
                       "kinds": sorted(_k) if _k else None, "limit": limit}}

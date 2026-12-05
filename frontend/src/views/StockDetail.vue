@@ -1054,7 +1054,11 @@ function changePeriod(p) {
 
 async function loadKline() {
   loadPositionLines()   // 参考线随 K 线页签加载（失败静默）
-  loadTradePoints()     // ★ 2026-12-05：成交点（建/清/做T）随 K 线加载
+  // ★★★ 2026-12-05（用户："个股的日K没有看到建仓点（模拟建仓也显示）"）：
+  //   **必须是 `await`** —— 原来没等它返回就 `renderKline()`，此时 `tradePoints` 还是
+  //   `[]`，`renderKline()` 里的 `if (tradePoints.value.length)` 直接跳过 ⇒
+  //   所有建仓/清仓/做T点都不画。API 返回后也没有二次 render ⇒ 永远不显示。
+  await loadTradePoints()
   // ★ 本地优先（PLAN_PACK_MIGRATION Phase 2）：K 线包在本地时零后端请求，
   //   消除 /api/stock/kline 的并发爆发（Render OOM 触发点）。
   //   仅日 K 走本地（周K/月K 需重采样，回退后端）；失败自动回退后端接口。

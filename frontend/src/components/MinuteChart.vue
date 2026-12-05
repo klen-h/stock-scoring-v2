@@ -423,14 +423,20 @@ function buildOption(times, prices, avgs, vols, macd, tPts, marks) {
       label: { formatter: label, color, fontSize: 10, position: pos },
     })
   }
-  addLine(pc, `昨收 ${pc.toFixed(2)}`, C.muted, 'insideStartTop')
-  addLine(props.resistance, `阻力 ${props.resistance.toFixed(2)}`, C.rise, 'insideEndTop')
-  addLine(props.support, `支撑 ${props.support.toFixed(2)}`, C.fall, 'insideEndBottom')
+  // ★★★ 2026-12-05（用户："分时加载失败：Cannot read properties of null (reading 'toFixed')"）：
+  //   `props.resistance`/`props.support` 默认 **null**（详情页只传 code），
+  //   旧代码直接 `props.resistance.toFixed(2)` ⇒ null.toFixed 抛错 ⇒ 整张分时图挂掉。
+  //   `addLine()` 内部本就用 `Number.isFinite(v)` 跳过无效值 —— 这里补一个**安全的**
+  //   标签格式化：只在有限数时保留 2 位，否则给 '—'（该行会被 addLine 跳过，标签不显示）。
+  const _f2 = (v) => Number.isFinite(v) ? Number(v).toFixed(2) : '—'
+  addLine(pc, `昨收 ${_f2(pc)}`, C.muted, 'insideStartTop')
+  addLine(props.resistance, `阻力 ${_f2(props.resistance)}`, C.rise, 'insideEndTop')
+  addLine(props.support, `支撑 ${_f2(props.support)}`, C.fall, 'insideEndBottom')
   // ★ 做T预案的支撑/阻力（点线 + T 前缀，区别于盯盘口径的虚线）—— 买卖点标记就落在这两条线上
   if (props.tPlan) {
     const tpS = Number(props.tPlan.support), tpR = Number(props.tPlan.resistance)
-    addLine(tpS, `T支撑 ${tpS.toFixed(2)}`, C.fall, 'insideStartBottom', 'dotted')
-    addLine(tpR, `T阻力 ${tpR.toFixed(2)}`, C.rise, 'insideStartTop', 'dotted')
+    addLine(tpS, `T支撑 ${_f2(tpS)}`, C.fall, 'insideStartBottom', 'dotted')
+    addLine(tpR, `T阻力 ${_f2(tpR)}`, C.rise, 'insideStartTop', 'dotted')
   }
   // ★ 校准行文本：每类已显示标记的后30分钟方向胜率（w/n；样本=本日已显示标记）
   const calibText = (() => {
