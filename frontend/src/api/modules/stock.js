@@ -49,3 +49,7 @@ export const getAnomalies = (watchCodes) => http.get('/stock/anomalies', { param
 // 资金流向
 
 export const getPositionLines = (code) => http.get(`/stock/${code}/position-lines`, { timeout: 15000 })
+// ★ 2026-12-05（用户："在个股详情页的日K线图中，标注建仓点、清仓点及做T点"）：
+//   后端复用 `t_trade_exec.timeline(code=...)` 拍平的成交事件，
+//   返回 `{points: [{date, kind, label, price, shares, pnl, pnl_pct, ts}]}`。
+export const getStockTradePoints = (code) => http.get(`/stock/${code}/trade-points`, { timeout: 20000 })

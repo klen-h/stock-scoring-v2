@@ -104,32 +104,38 @@
         </span>
       </div>
 
-      <!-- 线性时间流程 -->
-      <div v-if="tl.events.length" class="relative pl-[7.5rem]">
-        <!-- 竖轴 -->
-        <div class="absolute left-[6.5rem] top-1 bottom-1 w-px bg-border"></div>
-        <div v-for="(e, i) in tl.events" :key="i" class="relative py-1.5 flex items-start">
+      <!-- 线性时间流程
+           ★★ 2026-12-05 用户截图反馈"时间与标签重叠"：
+           原实现用 `absolute left-0` 定位时间列，但父容器有 `pl-[7.5rem]`
+           ⇒ **absolute 相对 padding-box 定位**，`left-0` 落在内容区起点（120px）
+           ⇒ 时间列被推进内容里，与 `[模拟建仓]` 标签和圆点全部叠在一起。
+           ⇒ 改用 **flex 布局**（时间列/轴列/内容列三等分），不再依赖绝对定位；
+              通长竖轴由外层一个 absolute 元素画（`left: 70px` = 48 + 12 + 10，精确对齐轴列中心）。 -->
+      <div v-if="tl.events.length" class="relative">
+        <div class="absolute top-0 bottom-0 w-px bg-border/70" style="left: 70px"></div>
+        <div v-for="(e, i) in tl.events" :key="i" class="flex items-start gap-3 py-2">
           <!-- 时间列（时:分） -->
-          <span class="absolute left-0 w-[5.6rem] text-right font-mono text-[11px] text-muted leading-5">
+          <span class="w-12 shrink-0 text-right font-mono text-[12px] text-muted leading-6 tabular-nums">
             {{ String(e.ts).slice(11, 16) }}
           </span>
-          <!-- 轴上的点 -->
-          <span class="absolute left-[6.06rem] top-2.5 w-2.5 h-2.5 rounded-full ring-2 ring-bg"
-            :class="dotClass(e.kind)"></span>
-          <!-- 内容 -->
-          <div class="ml-4 flex-1 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px] leading-5">
-            <span class="px-1.5 py-0.5 rounded text-[10px] shrink-0" :class="tagClass(e.kind)">{{ e.label }}</span>
-            <span class="font-mono text-accent">{{ e.code }}</span>
-            <span class="text-gray-300 shrink-0">{{ e.name }}</span>
-            <span class="font-mono">{{ e.price }}</span>
+          <!-- 轴列：圆点居中于竖轴 -->
+          <span class="w-5 shrink-0 flex justify-center">
+            <span class="mt-[7px] w-2.5 h-2.5 rounded-full ring-2 ring-bg shrink-0"
+              :class="dotClass(e.kind)"></span>
+          </span>
+          <!-- 内容列 -->
+          <div class="flex-1 min-w-0 flex items-center flex-wrap gap-x-2 gap-y-1 text-[12px] leading-6">
+            <span class="px-1.5 py-0.5 rounded text-[11px] shrink-0 font-medium" :class="tagClass(e.kind)">{{ e.label }}</span>
+            <StockName :code="e.code" :name="e.name" />
+            <span class="font-mono text-gray-200">{{ e.price }}</span>
             <span class="text-muted">×{{ e.shares }}</span>
             <span v-if="e.amount" class="text-muted opacity-70">≈{{ e.amount }}</span>
             <span v-if="e.pnl != null" class="font-mono font-semibold"
               :class="Number(e.pnl) >= 0 ? 'text-rise' : 'text-fall'">
               {{ Number(e.pnl) >= 0 ? '+' : '' }}{{ e.pnl }}
-              <span class="text-[10px] opacity-70">({{ e.pnl_pct }}%)</span>
+              <span class="text-[11px] opacity-70">({{ e.pnl_pct }}%)</span>
             </span>
-            <span class="text-[10px] text-muted opacity-70">{{ e.reason }}</span>
+            <span class="text-[11px] text-muted opacity-70">{{ e.reason }}</span>
           </div>
         </div>
       </div>
@@ -368,6 +374,9 @@ import {
   checkPlansNotify,
 } from '../composables/useNotifications'
 import { xqUrl } from '../composables/displayMeta'
+// ★ 2026-12-05：个股展示统一用 StockName（名称带代码、名称跳详情、代码跳雪球）
+//   规范见 .codebuddy/skills/个股展示规范 —— 手写 code/name 两段很容易漏代码。
+import StockName from '../components/StockName.vue'
 
 const router = useRouter()
 const { plans } = useTradePlans()

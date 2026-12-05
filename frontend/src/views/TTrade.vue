@@ -254,19 +254,49 @@
 
     <!-- ── ② 全市场可行 ── -->
     <div v-show="tab === 'market'" class="space-y-2">
-      <div class="flex items-center gap-2 text-xs text-muted">
+      <!-- ★ 2026-12-05（用户："做T 交易台也做下筛选"）：4 个正交筛选 + 排序 -->
+      <div class="flex items-center gap-2 text-xs text-muted flex-wrap">
         <input v-model.trim="kw" type="text" placeholder="按代码/名称筛选"
                class="px-2 py-1 rounded bg-transparent border border-border text-xs
-                      text-gray-200 placeholder:text-muted focus:border-accent/50 outline-none w-52" />
-        <span>共 {{ filteredMarket.length }} 只（按空间/ATR 降序）</span>
+                      text-gray-200 placeholder:text-muted focus:border-accent/50 outline-none w-44" />
+        <select v-model="mkFilter"
+          class="px-2 py-1 rounded bg-transparent border border-border text-xs text-gray-200 outline-none">
+          <option value="all">全部</option>
+          <option value="pool">仅池内</option>
+          <option value="notpool">仅池外</option>
+          <option value="noPlan">仅无预案</option>
+        </select>
+        <select v-model="minSpace"
+          class="px-2 py-1 rounded bg-transparent border border-border text-xs text-gray-200 outline-none">
+          <option value="0">空间不限</option>
+          <option value="2">空间 ≥2%</option>
+          <option value="3">空间 ≥3%</option>
+          <option value="4">空间 ≥4%</option>
+          <option value="5">空间 ≥5%</option>
+        </select>
+        <select v-model="mkSort"
+          class="px-2 py-1 rounded bg-transparent border border-border text-xs text-gray-200 outline-none">
+          <option value="space_desc">空间降序</option>
+          <option value="space_asc">空间升序</option>
+          <option value="atr_desc">×ATR 降序</option>
+          <option value="chg_desc">涨幅降序</option>
+        </select>
+        <button v-if="kw || mkFilter !== 'all' || minSpace !== '0'"
+          @click="kw = ''; mkFilter = 'all'; minSpace = '0'; mkSort = 'space_desc'"
+          class="px-2 py-1 rounded border border-border text-[11px] hover:text-gray-200">
+          重置
+        </button>
+        <span>共 {{ filteredMarket.length }} 只</span>
         <span class="opacity-70">· 已在池中 {{ inPoolCount }} 只</span>
       </div>
       <div class="bg-card border border-border rounded-lg overflow-hidden">
         <table class="w-full text-xs">
           <thead class="text-muted border-b border-border">
             <tr>
-              <th class="text-left px-3 py-1.5">代码</th>
-              <th class="text-left px-3 py-1.5">名称</th>
+              <!-- ★ 2026-12-05（用户："确保股票名称与股票代码始终成对显示"）：
+                   原为「代码」「名称」两列分开，滚动到右侧时名称会脱离代码。
+                   合并为一列，用 StockName（名称带代码、名称跳详情、代码跳雪球）。 -->
+              <th class="text-left px-3 py-1.5">标的</th>
               <th class="text-right px-3 py-1.5">现价</th>
               <th class="text-right px-3 py-1.5">涨跌</th>
               <th class="text-right px-3 py-1.5">量比</th>
@@ -283,12 +313,7 @@
           <tbody>
             <tr v-for="r in pagedMarket" :key="r.code" class="border-b border-border/50 hover:bg-white/5">
               <td class="px-3 py-1.5">
-                <a :href="xqUrl(r.code)" target="_blank" rel="noopener"
-                   class="font-mono hover:text-accent hover:underline" title="在雪球查看">{{ r.code }}</a>
-              </td>
-              <td class="px-3 py-1.5">
-                <router-link :to="'/stock/' + r.code" class="hover:text-accent hover:underline"
-                             :title="`查看 ${r.name || r.code} 详情`">{{ r.name || '—' }}</router-link>
+                <StockName :code="r.code" :name="r.name" />
               </td>
               <td class="px-3 py-1.5 text-right font-mono">
                 {{ quoteOf(r.code).price != null ? Number(quoteOf(r.code).price).toFixed(2) : fmt(r.price_ref) }}
@@ -571,6 +596,8 @@ import {
 //   雪球链接复用项目唯一实现 `xqUrl`（`composables/displayMeta`），
 //   不在本页自己拼 URL —— 与评分榜/持仓页同款，避免两处各写一份。
 import { xqUrl } from '../composables/displayMeta'
+// ★ 2026-12-05：个股展示统一 StockName（名称带代码、名称跳详情、代码跳雪球）
+import StockName from '../components/StockName.vue'
 
 // ★ 2026-11-24（用户："把成本模型加进 t_trades 的盈亏计算"）：
 //   后端新记录带 `pnl_net`（毛利 − 佣金/印花税/过户费），
@@ -613,6 +640,12 @@ const marketTotal = ref(0)
 const poolList = ref([])
 
 const kw = ref('')
+// ★★★ 2026-12-05（用户："做T 交易台也做下筛选"）：
+//   原来只有代码/名称关键字一个维度，几十只票翻页很难定位。
+//   补三个正交维度：**池状态**（池内/池外/无预案）、**最小空间**、**排序方式**。
+const mkFilter = ref('all')      // all | pool | notpool | noPlan
+const minSpace = ref('0')        // 0 表示不限
+const mkSort = ref('space_desc') // space_desc | space_asc | atr_desc | chg_desc
 const page = ref(0)
 const pageSize = 40
 
@@ -696,9 +729,26 @@ const poolRows = computed(() => {
 
 const filteredMarket = computed(() => {
   const k = kw.value.trim()
-  if (!k) return marketPlans.value
-  return marketPlans.value.filter((p) =>
-    String(p.code).includes(k) || String(p.name || '').includes(k))
+  const sp = Number(minSpace.value) || 0
+  const NO_PLAN = '今日无可行预案（空间不足或数据缺失）'
+  const arr = marketPlans.value.filter((p) => {
+    if (k && !(String(p.code).includes(k) || String(p.name || '').includes(k))) return false
+    if (mkFilter.value === 'pool' && !poolCodes.value.has(p.code)) return false
+    if (mkFilter.value === 'notpool' && poolCodes.value.has(p.code)) return false
+    if (mkFilter.value === 'noPlan' && String(p.reason || '') !== NO_PLAN) return false
+    if (sp > 0 && Number(p.space_pct || 0) < sp) return false
+    return true
+  })
+  // 排序：稳定副本，不改原数组
+  const by = mkSort.value
+  const sorters = {
+    space_desc: (a, b) => (b.space_pct || 0) - (a.space_pct || 0),
+    space_asc: (a, b) => (a.space_pct || 0) - (b.space_pct || 0),
+    atr_desc: (a, b) => (b.space_atr_mult || 0) - (a.space_atr_mult || 0),
+    chg_desc: (a, b) =>
+      (quoteOf(b.code).change_pct || 0) - (quoteOf(a.code).change_pct || 0),
+  }
+  return arr.slice().sort(sorters[by] || sorters.space_desc)
 })
 const totalPages = computed(() => Math.max(1, Math.ceil(filteredMarket.value.length / pageSize)))
 const pagedMarket = computed(() =>

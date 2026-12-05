@@ -1119,3 +1119,53 @@ def stock_position_lines(symbol: str, user: dict = Depends(get_current_user)):
     except Exception as e:
         print(f"[position-lines] portfolio failed: {e}")
     return {"ok": True, "code": code, "lines": lines}
+
+
+@router.get("/stock/{symbol}/trade-points")
+def stock_trade_points(symbol: str, user: dict = Depends(get_current_user)):
+    """该票的**成交点**（模拟建/平 + 做T开/平），供**日K标注**使用。
+
+    ★★★ 2026-12-05（用户："在个股详情页的日K线图中，标注建仓点、清仓点及做T点"）：
+
+      【为什么不新写查询】数据直接复用 `t_trade_exec.timeline(code=...)` ——
+      时间线已经把两张表（`t_sim_positions` / `t_trades`）拍平成统一结构，
+      含 `ts`（精确到秒）、`price`、`shares`、`pnl`、`pnl_pct`、`kind`。
+      这里只是把 `ts` 截成 `date`，让前端能对齐 K 线的 category 轴。
+
+      【同日多点】K 线是日频，同一天可能有多个成交（例如上午建仓、下午做T平），
+      前端用 `scatter` 按 `(date, price)` 落点即可并排显示，不会互相覆盖。
+
+      【kind 语义】
+        sim_open   模拟建仓   → 图上标「建」
+        sim_close  模拟平仓   → 标「清」
+        t_open     做T开仓    → 标「T买」/「T卖」
+        t_close    做T平仓    → 标「T平」
+    """
+    from app import t_trade_exec as TX
+    code = str(symbol or "").strip()[-6:]
+    try:
+        r = TX.timeline(code=code, limit=800)
+    except Exception as e:
+        return {"ok": False, "code": code, "points": [],
+                "error": str(e)[:120]}
+    pts = []
+    for e in (r.get("events") or []):
+        px = e.get("price")
+        if px is None:
+            continue
+        try:
+            px = float(px)
+        except (TypeError, ValueError):
+            continue
+        pts.append({
+            "date": str(e.get("ts") or "")[:10],
+            "ts": e.get("ts"),
+            "kind": e.get("kind"),
+            "label": e.get("label"),
+            "price": px,
+            "shares": e.get("shares"),
+            "pnl": e.get("pnl"),
+            "pnl_pct": e.get("pnl_pct"),
+            "reason": e.get("reason"),
+        })
+    return {"ok": True, "code": code, "points": pts, "count": len(pts)}

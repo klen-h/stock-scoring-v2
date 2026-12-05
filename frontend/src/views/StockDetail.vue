@@ -499,16 +499,31 @@
     <template v-else-if="activeTab === 'kline'">
       <div class="bg-card border border-border rounded-lg p-4">
         <div class="flex gap-2 mb-3 flex-wrap">
-          <button v-for="p in ['day','week','month']" :key="p" @click="changePeriod(p)"
+          <!-- ★ 2026-12-05（用户："支持点击K线切换显示分时图"）：
+               `分时` 作为**第 1 个**周期按钮（最常用），切到它时用 `MinuteChart` 替换 ECharts。 -->
+          <button v-for="p in ['minute','day','week','month']" :key="p" @click="changePeriod(p)"
             :class="period === p ? 'bg-accent/20 text-accent' : 'bg-white/5 text-muted hover:text-gray-200'"
-            class="px-3 py-1 rounded text-xs transition-colors">{{ {day:'日K',week:'周K',month:'月K'}[p] }}</button>
-          <div class="ml-auto flex gap-2">
+            class="px-3 py-1 rounded text-xs transition-colors">{{ {minute:'分时',day:'日K',week:'周K',month:'月K'}[p] }}</button>
+          <!-- 分时没有 MA/BOLL/成交量副图 ⇒ 指标按钮只对 K 线周期显示，避免点了没反应 -->
+          <div v-if="period !== 'minute'" class="ml-auto flex gap-2">
             <button v-for="ind in indicators" :key="ind.key" @click="toggleIndicator(ind.key)"
               :class="activeIndicators.includes(ind.key) ? 'bg-accent/20 text-accent' : 'bg-white/5 text-muted'"
               class="px-2 py-1 rounded text-xs transition-colors">{{ ind.label }}</button>
           </div>
         </div>
-        <div ref="klineChartRef" class="h-[500px]"></div>
+        <!-- 分时：组件自带 30s 轮询，不依赖本页 K 线请求 -->
+        <MinuteChart v-if="period === 'minute'" :code="code" class="block" />
+        <div v-else ref="klineChartRef" class="h-[500px]"></div>
+        <!-- 标记图例：只在 K 线周期且有点位时显示 -->
+        <div v-if="period !== 'minute' && tradePoints.length"
+          class="mt-2 flex items-center flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted">
+          <span class="text-gray-400">成交标记</span>
+          <span><span class="text-sky-400">▲建</span></span>
+          <span><span class="text-sky-600">▼清</span></span>
+          <span><span class="text-amber-400">●T</span> 做T开</span>
+          <span><span class="text-emerald-400">♦T平</span> 做T平</span>
+          <span class="opacity-60">（同一日多笔按价位分开显示）</span>
+        </div>
       </div>
 
     </template>
@@ -637,7 +652,10 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import * as echarts from 'echarts'
-import { getStockKline, getStockRealtime, getStockFundamental, getStockTechnical, getStockScore, getScoreContext, getSupportResistance, getRSISignals, getStockNews, getStockNewsHistory, getRankHistory, getStockFinance, getScoreWeights, getStockAnomalySignals, getStockAnomalyAnalysis, getStockDiag, askStock, getPositionLines } from '../api'
+// ★ 2026-12-05（用户："支持点击K线切换显示分时图"）：复用盯盘页的分时组件，
+//   自带 30s 轮询 + 关键位/做T点标注，不重复造轮子。
+import MinuteChart from '../components/MinuteChart.vue'
+import { getStockKline, getStockRealtime, getStockFundamental, getStockTechnical, getStockScore, getScoreContext, getSupportResistance, getRSISignals, getStockNews, getStockNewsHistory, getRankHistory, getStockFinance, getScoreWeights, getStockAnomalySignals, getStockAnomalyAnalysis, getStockDiag, askStock, getPositionLines, getStockTradePoints } from '../api'
 import { loadLocalKline, computeLocalScore } from '../composables/useFrontendScoring'
 // ★ 2026-11-01：本地评分补 gate —— 判据（阈值/允许市况/条目名）由后端
 //   `/score/weights` 下发，前端只做布尔组合（`buildGate`），**与线上同口径**。
@@ -660,6 +678,11 @@ const code = route.params.code
 
 const stockInfo = ref({})
 const klineData = ref([])
+// ★★★ 2026-12-05（用户："在个股详情页的日K线图中，标注建仓点、清仓点及做T点"）：
+//   本票的**成交点**（`sim_open` 建 / `sim_close` 清 / `t_open` 做T开 / `t_close` 做T平）。
+//   后端复用 `t_trade_exec.timeline(code=...)` —— 同一只票可能有多次建/平 + 多次做T，
+//   全部落在一个数组里，按 `date` 对齐 K 线的 category 轴（同日多点靠 price 区分）。
+const tradePoints = ref([])
 // ★ 2026-11-08（盯盘计划 G1）：持仓参考线（成本/止损/目标位）——K线横线叠加
 const posLines = ref([])
 const technicalData = ref([])
@@ -1022,11 +1045,16 @@ function toggleIndicator(key) {
 
 function changePeriod(p) {
   period.value = p
+  // ★★ 2026-12-05（用户："支持点击K线切换显示分时图"）：
+  //   `minute` 不是 K 线周期 —— 分时由 `MinuteChart` 自己拉数（30s 轮询），
+  //   这里**直接 return**，否则会去打 `/stock/kline?period=minute`（后端不支持）⇒ 空图。
+  if (p === 'minute') return
   loadKline()
 }
 
 async function loadKline() {
   loadPositionLines()   // 参考线随 K 线页签加载（失败静默）
+  loadTradePoints()     // ★ 2026-12-05：成交点（建/清/做T）随 K 线加载
   // ★ 本地优先（PLAN_PACK_MIGRATION Phase 2）：K 线包在本地时零后端请求，
   //   消除 /api/stock/kline 的并发爆发（Render OOM 触发点）。
   //   仅日 K 走本地（周K/月K 需重采样，回退后端）；失败自动回退后端接口。
@@ -1083,6 +1111,17 @@ async function loadPositionLines() {
   } catch { posLines.value = [] }
 }
 
+// ★ 2026-12-05：成交点（模拟建/清 + 做T开/平）。后端从 `timeline()` 拍平，
+//   已按 ts 升序，含 date/kind/price/shares/pnl。
+async function loadTradePoints() {
+  try {
+    const { data } = await getStockTradePoints(code)
+    tradePoints.value = (data?.points || []).filter(p => p.date && p.price > 0)
+  } catch {
+    tradePoints.value = []
+  }
+}
+
 function renderKline() {
   if (!klineChartRef.value || !klineData.value.length) return
 
@@ -1114,6 +1153,60 @@ function renderKline() {
         })),
       },
     })
+  }
+
+  // ★★★ 2026-12-05（用户："在个股详情页的日K线图中，标注建仓点、清仓点及做T点"）：
+  //   用 **scatter** 落点（x = date 对齐 category 轴，y = 成交价）。
+  //   同日多笔靠不同 price 自然分开；不同 kind 用不同符号/颜色/文字。
+  //   ⚠️ 只画**落在当前 K 线区间内**的点（`dateSet`），否则 ECharts 会把
+  //      category 轴外扩，导致 K 线被挤到一边。
+  if (tradePoints.value.length) {
+    const dateSet = new Set(dates)
+    // kind → { 文字, 颜色, 符号, 旋转 }
+    //   sim_open  建仓：天蓝 ▲
+    //   sim_close 清仓：深蓝 ▼
+    //   t_open    做T开：琥珀 ●（买）/ ◆（卖）
+    //   t_close   做T平：翠绿 ●
+    const styles = [
+      { kind: 'sim_open', label: '建', color: '#38bdf8', symbol: 'triangle', rotate: 0 },
+      { kind: 'sim_close', label: '清', color: '#0284c7', symbol: 'triangle', rotate: 180 },
+      { kind: 't_open', label: 'T', color: '#fbbf24', symbol: 'circle', rotate: 0 },
+      { kind: 't_close', label: 'T平', color: '#34d399', symbol: 'diamond', rotate: 0 },
+    ]
+    for (const st of styles) {
+      const pts = tradePoints.value
+        .filter((p) => p.kind === st.kind && dateSet.has(p.date))
+        .map((p) => ({ value: [p.date, p.price], raw: p }))
+      if (!pts.length) continue
+      seriesCfg.push({
+        name: st.label,
+        type: 'scatter',
+        xAxisIndex: 0,
+        yAxisIndex: 0,
+        z: 9,
+        symbol: st.symbol,
+        symbolSize: 14,
+        symbolRotate: st.rotate,
+        itemStyle: { color: st.color, borderColor: '#0d1117', borderWidth: 1 },
+        label: {
+          show: true, formatter: st.label, position: 'top',
+          fontSize: 9, fontWeight: 'bold', color: st.color,
+        },
+        tooltip: {
+          formatter: (o) => {
+            const p = (o && o.data && o.data.raw) || {}
+            const pnl = (p.pnl === null || p.pnl === undefined)
+              ? ''
+              : `　<b>${Number(p.pnl) >= 0 ? '+' : ''}${p.pnl}</b> 元（${p.pnl_pct}%）`
+            const hhmm = String(p.ts || '').slice(11, 16)
+            return `${hhmm} <b>${p.label || ''}</b><br/>`
+              + `成交 ${p.price} × ${p.shares || '-'} 股${pnl}<br/>`
+              + `<span style="opacity:.7">${p.reason || ''}</span>`
+          },
+        },
+        data: pts,
+      })
+    }
   }
 
   let gridIdx = 1
