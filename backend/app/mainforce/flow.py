@@ -278,28 +278,64 @@ def _num(v, div: float = 1.0):
         return None
 
 
-def fetch_flow_snapshot_all(max_pages: int = 80, gap: float = 0.15) -> dict:
-    """全市场**当日**主力资金流 `{code: {name, main_net, ...}}`（~55 请求）。"""
+def fetch_flow_snapshot_all(max_pages: int = 80, gap: float = 0.6) -> dict:
+    """全市场**当日**主力资金流 `{code: {name, main_net, ...}}`（~55 请求）。
+
+    ★★★ 2026-12-05（用户："修，交易计划是不是得重跑"）：
+      实测 2026-12-03/04 只拿到 **192~459 只**（正常应 ~5000），且**按代码顺序截断**
+      （`000001, 000002, 000006, ...`）⇒ `mainflow_history` 覆盖率从 93% 掉到 17%。
+
+      **根因**：原实现里任何一页**重试 3 次仍失败就 `break`** —— 后面的页全部丢弃，
+      而且**从返回值看不出来**（`out` 小一点而已）。
+
+      ⇒ 改成：
+        ① 记录 `fail_pages`，**失败页不 `break`**，继续下一页（尽量多拿）；
+        ② **连续 2 页失败**才停（说明接口整体不可用，继续请求只是浪费配额）；
+        ③ 结束时若 `fail_pages` 非空或总量异常，打印**显式 WARN**，
+           让"截断"在日志里一眼可见（不再依赖有人去数行数）。
+
+      ⚠️ 返回值仍是 `{code: {...}}`（不改签名）—— `backfill_today` 等调用方
+        无需改动；完整性判断交给调用方用"写入数 / 缺口数"自己算。
+    """
     out = {}
     pn = 1
+    fail_pages = []
+    consecutive_fail = 0
     while pn <= max_pages:
         params = {
             "pn": pn, "pz": 100, "po": 0, "np": 1, "fltt": 2,
             "fs": _SNAPSHOT_FS, "fields": _SNAPSHOT_FIELDS, "fid": "f12",
         }
         rows = []
-        for attempt in range(3):        # 单页重试：一次网络抖动不该让整批静默归零
+        page_ok = False
+        # ★ 2026-12-05：重试 3→4 次，退避 0.8/1.6 → 1.5/3.5/7（东财频控是
+        #   "连续快速请求就断连"，短退避根本等不回来，实测第二次跑立刻全失败）
+        for attempt in range(4):
             try:
                 r = _SESSION.get(_CLIST_URL, params=params, timeout=15)
                 rows = (r.json().get("data") or {}).get("diff") or []
+                page_ok = True
                 break
             except Exception as e:
-                if attempt == 2:
-                    print(f"[mainflow] 全市场快照第 {pn} 页失败（已重试 3 次）: {str(e)[:60]}")
+                if attempt == 3:
+                    print(f"[mainflow] 全市场快照第 {pn} 页失败（已重试 4 次）: {str(e)[:60]}")
                 else:
-                    time.sleep(0.8 * (attempt + 1))
+                    time.sleep([1.5, 3.5, 7.0][attempt])
+
         if not rows:
-            break
+            if not page_ok:
+                # ★ 请求失败（不是"到末尾"）⇒ 记录 + 跳过本页，继续下一页
+                fail_pages.append(pn)
+                consecutive_fail += 1
+                if consecutive_fail >= 2:
+                    print(f"[mainflow] 连续 {consecutive_fail} 页失败 ⇒ 停止翻页"
+                          f"（接口疑似限流/不可用，已有 {len(out)} 只）")
+                    break
+                pn += 1
+                continue
+            break                       # 请求成功但没数据 ⇒ 正常到末尾
+
+        consecutive_fail = 0
         for row in rows:
             code = str(row.get("f12") or "")
             if len(code) != 6:
@@ -318,7 +354,17 @@ def fetch_flow_snapshot_all(max_pages: int = 80, gap: float = 0.15) -> dict:
             break
         pn += 1
         time.sleep(gap)
-    print(f"[mainflow] 全市场当日资金流: {len(out)} 只（{pn} 页）")
+
+    print(f"[mainflow] 全市场当日资金流: {len(out)} 只（翻到第 {pn} 页"
+          f"{'，失败页 ' + str(fail_pages) if fail_pages else ''}）")
+    # ★ 显式 WARN：A 股约 5000+ 只，明显偏少就是截断（2026-12-04 只拿到 393）
+    if fail_pages:
+        print(f"[mainflow] WARN 有 {len(fail_pages)} 页重试后仍失败"
+              f"（{fail_pages[:5]}…）⇒ 当日资金流**不完整**，覆盖率会低于正常值")
+    # ⚠️ 只在**没人为限制页数**时才判"不完整"，否则调试 `max_pages=12` 会误报
+    if len(out) < 3000 and max_pages >= 60:
+        print(f"[mainflow] WARN 全市场只拿到 {len(out)} 只（正常应 5000+）"
+              f" ⇒ 上游接口可能限流，依赖资金流的排序加成会自动降级")
     return out
 
 
