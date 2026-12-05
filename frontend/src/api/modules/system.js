@@ -117,6 +117,14 @@ export const buildTTradePlan = (code) =>
 // ★ 2026-11-16（用户："价格到位，系统自动处理"）：**模拟底仓**
 //   建仓点命中后系统自动在 `t_sim_positions` 建一笔（不真实下单、不写真实持仓），
 //   于是这只票立刻"有底仓"⇒ 盘中的做T 循环能对它工作。
+// ★★★ 2026-12-05（用户："实现模拟持仓与做T记录的展示，整体呈现为线性时间流程，
+//   每笔成交需标注具体时和分；页面需提供筛选入口，支持按条件过滤"）：
+//   把 `t_sim_positions`（模拟底仓）和 `t_trades`（做T流水）拍平成**一条事件流**，
+//   按时刻升序。原来两张表两个视图，看不到"建模拟底仓 → 做T买 → 做T平 → 模拟平仓"
+//   这条因果链。
+//   筛选：day_from / day_to（日期）、code（单票）、kinds（sim|t|具体类型）、limit
+export const getTTradeTimeline = (params = {}) =>
+  http.get('/t-trade/timeline', { params, timeout: 30000 })
 export const getTTradeSim = () => http.get('/t-trade/sim')
 export const delTTradeSim = (code) => http.delete(`/t-trade/sim/${code}`)
 // ★★ 2026-11-19（用户："池子系统通过挑选自动加入池"）：立即自动选池。

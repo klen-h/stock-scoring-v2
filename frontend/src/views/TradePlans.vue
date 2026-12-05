@@ -46,6 +46,103 @@
       </div>
     </div>
 
+    <!-- ★★★ 2026-12-05（用户："实现模拟持仓与做T记录的展示，整体呈现为线性时间流程，
+         每笔成交需标注具体时和分；页面需提供筛选入口"）：**视图切换**
+         原来只有「计划列表」，模拟仓和做T流水割裂在两个页面 ⇒ 看不到时间上的因果。 -->
+    <div class="flex items-center gap-2 flex-wrap">
+      <button @click="view = 'plans'"
+        :class="view === 'plans'
+          ? 'bg-accent/20 text-accent border-accent/40'
+          : 'bg-white/5 text-muted border-border hover:text-gray-200'"
+        class="px-3 py-1 rounded text-xs border transition-colors">
+        计划列表 <span class="opacity-60">{{ plans.length }}</span>
+      </button>
+      <button @click="view = 'timeline'"
+        :class="view === 'timeline'
+          ? 'bg-accent/20 text-accent border-accent/40'
+          : 'bg-white/5 text-muted border-border hover:text-gray-200'"
+        class="px-3 py-1 rounded text-xs border transition-colors">
+        时间线 <span class="opacity-60">模拟 + 做T</span>
+      </button>
+      <span v-if="view === 'timeline'" class="text-[10px] text-muted">按时刻升序 · 精确到分</span>
+    </div>
+
+    <!-- ══════════════════════════════════════════════════════════════════
+         时间线视图（模拟建仓/平仓 + 做T开/平，一条线）
+         ══════════════════════════════════════════════════════════════════ -->
+    <div v-if="view === 'timeline'" class="bg-card border border-border rounded-lg p-4 space-y-3">
+      <!-- 筛选入口 -->
+      <div class="flex items-center flex-wrap gap-2">
+        <div class="flex gap-1">
+          <button v-for="q in tlQuick" :key="q.key" @click="applyQuick(q.key)"
+            :class="tlFilter.quick === q.key
+              ? 'bg-accent/20 text-accent'
+              : 'bg-white/5 text-muted hover:text-gray-200'"
+            class="px-2 py-0.5 rounded text-[11px] transition-colors">{{ q.label }}</button>
+        </div>
+        <input type="date" v-model="tlFilter.from" @change="tlFilter.quick = ''; loadTimeline()"
+          class="bg-bg border border-border rounded px-2 py-0.5 text-[11px]"/>
+        <span class="text-[10px] text-muted">至</span>
+        <input type="date" v-model="tlFilter.to" @change="tlFilter.quick = ''; loadTimeline()"
+          class="bg-bg border border-border rounded px-2 py-0.5 text-[11px]"/>
+        <input v-model="tlFilter.code" @keyup.enter="loadTimeline" placeholder="代码筛选"
+          class="w-24 bg-bg border border-border rounded px-2 py-0.5 text-[11px]"/>
+        <select v-model="tlFilter.kinds" @change="loadTimeline"
+          class="bg-bg border border-border rounded px-2 py-0.5 text-[11px]">
+          <option value="">全部类型</option>
+          <option value="sim">仅模拟仓</option>
+          <option value="t">仅做T</option>
+        </select>
+        <button @click="loadTimeline" :disabled="tlLoading"
+          class="px-2 py-0.5 rounded text-[11px] bg-accent/15 text-accent hover:bg-accent/25 disabled:opacity-50">
+          {{ tlLoading ? '...' : '查询' }}
+        </button>
+        <span class="text-[10px] text-muted ml-auto flex items-center gap-2">
+          <span>共 {{ tl.stats.total }} 条</span>
+          <span class="text-sky-300">模拟 {{ Number(tl.stats.sim_pnl) >= 0 ? '+' : '' }}{{ tl.stats.sim_pnl }}</span>
+          <span class="text-emerald-400">做T {{ Number(tl.stats.t_pnl) >= 0 ? '+' : '' }}{{ tl.stats.t_pnl }}</span>
+        </span>
+      </div>
+
+      <!-- 线性时间流程 -->
+      <div v-if="tl.events.length" class="relative pl-[7.5rem]">
+        <!-- 竖轴 -->
+        <div class="absolute left-[6.5rem] top-1 bottom-1 w-px bg-border"></div>
+        <div v-for="(e, i) in tl.events" :key="i" class="relative py-1.5 flex items-start">
+          <!-- 时间列（时:分） -->
+          <span class="absolute left-0 w-[5.6rem] text-right font-mono text-[11px] text-muted leading-5">
+            {{ String(e.ts).slice(11, 16) }}
+          </span>
+          <!-- 轴上的点 -->
+          <span class="absolute left-[6.06rem] top-2.5 w-2.5 h-2.5 rounded-full ring-2 ring-bg"
+            :class="dotClass(e.kind)"></span>
+          <!-- 内容 -->
+          <div class="ml-4 flex-1 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px] leading-5">
+            <span class="px-1.5 py-0.5 rounded text-[10px] shrink-0" :class="tagClass(e.kind)">{{ e.label }}</span>
+            <span class="font-mono text-accent">{{ e.code }}</span>
+            <span class="text-gray-300 shrink-0">{{ e.name }}</span>
+            <span class="font-mono">{{ e.price }}</span>
+            <span class="text-muted">×{{ e.shares }}</span>
+            <span v-if="e.amount" class="text-muted opacity-70">≈{{ e.amount }}</span>
+            <span v-if="e.pnl != null" class="font-mono font-semibold"
+              :class="Number(e.pnl) >= 0 ? 'text-rise' : 'text-fall'">
+              {{ Number(e.pnl) >= 0 ? '+' : '' }}{{ e.pnl }}
+              <span class="text-[10px] opacity-70">({{ e.pnl_pct }}%)</span>
+            </span>
+            <span class="text-[10px] text-muted opacity-70">{{ e.reason }}</span>
+          </div>
+        </div>
+      </div>
+      <div v-else class="text-center text-xs text-muted py-8">
+        该筛选条件下没有成交记录（试试放宽日期范围）
+      </div>
+    </div>
+
+    <!-- ══════════════════════════════════════════════════════════════════
+         计划列表（原内容，用 template 包裹以便整块切换）
+         ══════════════════════════════════════════════════════════════════ -->
+    <template v-if="view === 'plans'">
+
     <!-- 添加/编辑表单 -->
     <div v-if="showAddForm" class="bg-card border border-border rounded-lg p-4 fade-in">
       <h3 class="text-sm font-semibold mb-3">新建交易计划</h3>
@@ -251,13 +348,14 @@
         </div>
       </div>
     </div>
+    </template><!-- /计划列表 -->
   </div>
 </template>
 
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { getStockRealtime, searchStock, getTTradeSim } from '../api'
+import { getStockRealtime, searchStock, getTTradeSim, getTTradeTimeline } from '../api'
 import {
   useTradePlans, addPlan, removePlan, evaluatePlanStatus,
   calcRiskReward, calcDistanceToBuy, calcT1Performance,
@@ -282,6 +380,109 @@ const tradingNow = ref(isTradingTime())
 let timer = null
 
 const summary = usePlansSummary(realtimeMap)
+
+// ══════════════════════════════════════════════════════════════════════════
+//  时间线（模拟持仓 + 做T 的统一事件流）—— 2026-12-05
+//
+//  【为什么要有】
+//    `t_sim_positions`（模拟底仓）和 `t_trades`（做T流水）是两套数据：
+//    这里看到"模拟仓持有中"，做T 页看到"今日 3 笔已平"，**但看不出二者的因果** ——
+//    "09:37 按计划建底仓 → 11:07 对它做T买入 → 14:50 做T平仓 → 次日 10:20 模拟平仓"。
+//    本视图把两类事件按 `ts`（精确到秒）排成一条线。
+//
+//  【筛选维度（4 个 + 快捷区间）】
+//    · 快捷：今日 / 近7日 / 近30日 / 全部
+//    · 日期范围  from ~ to（自定义时清空快捷）
+//    · 股票代码
+//    · 类型      全部 / 仅模拟仓 / 仅做T
+// ══════════════════════════════════════════════════════════════════════════
+const view = ref('plans')
+const tl = ref({ events: [], stats: { total: 0, sim_pnl: 0, t_pnl: 0 } })
+const tlLoading = ref(false)
+const tlFilter = reactive({ from: '', to: '', code: '', kinds: '', quick: 'all' })
+
+const tlQuick = [
+  { key: 'today', label: '今日', days: 0 },
+  { key: '7d', label: '近7日', days: 7 },
+  { key: '30d', label: '近30日', days: 30 },
+  { key: 'all', label: '全部', days: null },
+]
+
+function _localDate(d) {
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+function applyQuick(key) {
+  const q = tlQuick.find((x) => x.key === key)
+  tlFilter.quick = key
+  if (!q || q.days == null) {
+    tlFilter.from = ''
+    tlFilter.to = ''
+  } else {
+    const now = new Date()
+    const to = _localDate(now)
+    if (q.days === 0) {
+      tlFilter.from = to
+      tlFilter.to = to
+    } else {
+      const f = new Date(now)
+      f.setDate(now.getDate() - q.days)
+      tlFilter.from = _localDate(f)
+      tlFilter.to = to
+    }
+  }
+  loadTimeline()
+}
+
+async function loadTimeline() {
+  tlLoading.value = true
+  try {
+    const r = await getTTradeTimeline({
+      day_from: tlFilter.from || undefined,
+      day_to: tlFilter.to || undefined,
+      code: tlFilter.code || undefined,
+      kinds: tlFilter.kinds || undefined,
+      limit: 500,
+    })
+    const d = (r && r.data) || r || {}
+    tl.value = {
+      events: d.events || [],
+      // 统计由后端基于**过滤后全量**算（不受 limit 截断影响）
+      stats: Object.assign({ total: 0, sim_pnl: 0, t_pnl: 0 }, d.stats || {}),
+    }
+  } catch (e) {
+    console.error('loadTimeline failed', e)
+    tl.value = { events: [], stats: { total: 0, sim_pnl: 0, t_pnl: 0 } }
+  } finally {
+    tlLoading.value = false
+  }
+}
+
+function dotClass(kind) {
+  const m = {
+    sim_open: 'bg-sky-400',
+    sim_close: 'bg-sky-600',
+    t_open: 'bg-amber-400',
+    t_close: 'bg-emerald-400',
+  }
+  return m[kind] || 'bg-gray-500'
+}
+
+function tagClass(kind) {
+  const m = {
+    sim_open: 'bg-sky-500/15 text-sky-300',
+    sim_close: 'bg-sky-600/20 text-sky-200',
+    t_open: 'bg-amber-500/15 text-amber-300',
+    t_close: 'bg-emerald-500/15 text-emerald-300',
+  }
+  return m[kind] || 'bg-white/5 text-muted'
+}
+
+// 首次切到时间线才请求（不拖慢计划页首屏）
+watch(view, (v) => {
+  if (v === 'timeline' && !tl.value.events.length) loadTimeline()
+})
 // ★ 2026-11-18：模拟仓（按 plan_id 索引）。系统自动建平、自动记账，不花真钱。
 //   与页面本地状态机的"达目标✓"不同 —— 这一列是**真实模拟成交**的结果。
 const simByPlan = ref({})

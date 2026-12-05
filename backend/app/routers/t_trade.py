@@ -406,6 +406,36 @@ def get_history(limit: int = 200, day_from: str = None,
     return TX.history(limit=limit, day_from=day_from)
 
 
+@router.get("/timeline")
+def get_timeline(day_from: str = None, day_to: str = None,
+                 code: str = None, kinds: str = None, limit: int = 500,
+                 user: dict = Depends(get_current_user)):
+    """**统一时间线**：模拟建仓/平仓 + 做T开/平，按时刻**升序**。
+
+    ★★★ 2026-12-05（用户："实现模拟持仓与做T记录的展示，整体呈现为线性时间流程，
+      每笔成交需标注具体时和分；页面需提供筛选入口，支持按条件过滤"）：
+
+      【原设计的问题】`t_sim_positions`（模拟底仓）和 `t_trades`（做T流水）是两张表、
+      两个视图：`/sim` 只给"当前持仓状态"，`/history` 只给做T流水 —— 用户看不到
+      "09:37 按计划建模拟底仓 → 11:07 做T买入 → 14:50 做T平仓 → 次日 10:20 模拟平仓"
+      这样一条**因果链**，也不知道某笔模拟仓期间到底做过几次T。
+
+      【本端点】把两类事件按 `ts`（精确到秒）排成一条线，并提供 4 个筛选维度。
+
+    【筛选维度】
+      · `day_from` / `day_to`  事件日期范围（含端点，`YYYY-MM-DD`）
+      · `code`                 单只票
+      · `kinds`                `sim` / `t` / `sim_open,t_close`（逗号分隔）
+      · `limit`                最多返回条数（保留**最新**的，输出仍升序）
+
+    【返回】`{events: [...], stats: {...}, scope: {...}}`
+      `stats.sim_pnl` 与 `stats.t_pnl` **分开**统计 —— 模拟底仓盈亏和做T盈亏
+      混在一起会让人误以为做T赚了/亏了更多。
+    """
+    return TX.timeline(day_from=day_from, day_to=day_to, code=code,
+                       kinds=kinds, limit=limit)
+
+
 @router.post("/scan")
 def trigger_scan(background: BackgroundTasks, date: str = None,
                  user: dict = Depends(get_current_user)):

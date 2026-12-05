@@ -208,14 +208,29 @@ def ensure_tables() -> None:
         #   老表只有开仓信息（cost/open_price/status），平仓只能把 status 改成 closed，
         #   **赚了多少完全没记** ⇒ 界面仍只是"达目标✓"这种纸面状态，
         #   无法回答"模拟仓到底盈利多少"。补列走幂等 ALTER（老库自动升级）。
+        # ★★★ 2026-12-05（用户："需要实现模拟持仓与做T记录的展示，整体呈现为线性时间流程，
+        #   每笔成交需标注具体时和分"）：
+        #   `updated_at` **不能当平仓时刻** —— 任何一次 UPDATE（含 12-05 那次 T+1 回滚）
+        #   都会改写它，实测有记录显示成 `2026-12-05 07:44`（回滚时刻），而真实平仓是 12-03。
+        #   ⇒ 新增 `closed_at`（真正的平仓时刻，精确到秒），供时间线排序用。
+        #   `created_at` 已经是建仓时刻（`_now()` = "YYYY-MM-DD HH:MM:SS"），可直接用。
         for _col in ("close_price REAL", "close_date TEXT", "close_reason TEXT",
-                     "pnl REAL", "pnl_pct REAL"):
+                     "pnl REAL", "pnl_pct REAL", "closed_at TEXT"):
             try:
                 db.execute(f"ALTER TABLE {_T_SIM_TABLE} ADD COLUMN {_col}")
             except Exception as e:
                 # 列已存在 = 幂等升级的正常路径；但吞异常必须可见（GUARDRAILS #11）
                 if "duplicate column" not in str(e).lower():
                     print(f"[t-trade] add column {_col} failed: {str(e)[:90]}")
+        # 历史回填：`closed_at` 用 `updated_at` 近似（那一批平仓发生在有本列之前）。
+        #   ⚠️ 只处理 `closed_at IS NULL`，幂等；带时区后缀的旧值原样保留（排序时字符串比较
+        #   可能退化为按日期前缀，量很小不影响）。
+        try:
+            db.execute(f"UPDATE {_T_SIM_TABLE} SET closed_at = updated_at "
+                       f"WHERE status='closed' AND closed_at IS NULL "
+                       f"AND updated_at IS NOT NULL")
+        except Exception as e:
+            print(f"[t-trade] backfill closed_at failed: {str(e)[:90]}")
         _ready = True
     except Exception as e:
         # 吞异常必须可见（GUARDRAILS #11）
@@ -1184,9 +1199,9 @@ def close_sim_by_plan(plan_id: str, price: float, reason: str = "") -> Optional[
         n = db.execute(
             f"UPDATE {_T_SIM_TABLE} SET status='closed', close_price=%s, "
             f"close_date=%s, close_reason=%s, pnl=%s, pnl_pct=%s, "
-            f"updated_at=%s, note=%s "
+            f"closed_at=%s, updated_at=%s, note=%s "
             f"WHERE plan_id=%s AND status='holding'",
-            (round(px, 3), _today(), reason or "", pnl, pnl_pct, _now(),
+            (round(px, 3), _today(), reason or "", pnl, pnl_pct, _now(), _now(),
              reason or "", pid))
         if not n:                      # 并发下另一路已平 ⇒ 不重复记账
             return None
@@ -1209,9 +1224,9 @@ def close_sim(code: str, note: str = "") -> bool:
     try:
         db.execute(
             f"UPDATE {_T_SIM_TABLE} SET status='closed', close_date=%s, "
-            f"close_reason=%s, updated_at=%s, note=%s "
+            f"close_reason=%s, closed_at=%s, updated_at=%s, note=%s "
             f"WHERE code=%s AND status='holding'",
-            (_today(), "manual", _now(), note or "", str(code)))
+            (_today(), "manual", _now(), _now(), note or "", str(code)))
         return True
     except Exception as e:
         print(f"[t-trade] close_sim failed: {str(e)[:80]}")
@@ -1437,3 +1452,165 @@ def history(limit: int = 200, day_from: Optional[str] = None) -> Dict:
         },
         "scope": ("自 %s 起" % str(day_from)[:10]) if day_from else "全部历史",
     }
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  统一时间线（2026-12-05）—— 模拟持仓 + 做T 拍平成一条事件流
+# ══════════════════════════════════════════════════════════════════════════
+#
+# 【为什么需要这个函数】
+#   `t_sim_positions`（模拟底仓）和 `t_trades`（做T流水）是两张表、两个视图：
+#   计划页看到"模拟仓持有中"，做T页看到"今日 3 笔已平"，**但看不到它们之间的关系** ——
+#   例如"09:37 按计划建了模拟底仓 → 11:07 对它做T买入 → 14:50 做T平仓 → 次日 10:20 模拟平仓"。
+#   用户要的"线性时间流程"就是把这两类事件按**时刻**排到一条线上。
+#
+# 【字段来源（为什么 closed_at 才是平仓时刻）】
+#   · 建仓：`created_at`（`_now()` 写入，精确到秒）
+#   · 平仓：`closed_at`（★ 2026-12-05 新增）—— **不能用 `updated_at`**：
+#     任何一次 UPDATE（例如 12-05 那次 T+1 回滚）都会改写它，
+#     实测有记录显示成 `2026-12-05 07:44`，而真实平仓是 12-03。
+#   · 做T：`open_time` / `close_time` 本来就精确到秒。
+TL_KINDS = ("sim_open", "sim_close", "t_open", "t_close")
+TL_LABEL = {
+    "sim_open": "模拟建仓",
+    "sim_close": "模拟平仓",
+    "t_open": "做T开仓",
+    "t_close": "做T平仓",
+}
+
+
+def timeline(day_from: str = None, day_to: str = None, code: str = None,
+             kinds: str = None, limit: int = 500) -> Dict:
+    """模拟持仓 + 做T 的**统一事件流**，按时刻`升序`（线性时间流程）。
+
+    【筛选维度】
+      · `day_from` / `day_to`  按事件发生在的**日期**过滤（含端点，`YYYY-MM-DD`）
+      · `code`                 单只票
+      · `kinds`                `sim` / `t` / `sim_open,t_close` 等（逗号分隔）
+      · `limit`                最多返回多少条（保留**最新**的，输出仍升序）
+
+    【返回】
+      events  事件数组（升序，每条含 `ts` 精确到秒）
+      stats   按类型的计数 + 模拟/做T 已实现盈亏（分开算，不混）
+      scope   回显筛选条件
+    """
+    ensure_tables()
+    _k = None
+    if kinds:
+        _k = {x.strip() for x in str(kinds).split(",") if x.strip()}
+
+    def _want(t: str) -> bool:
+        """`sim` 覆盖 sim_open/sim_close；也支持点名具体类型。"""
+        return (not _k) or (t in _k) or (t.split("_")[0] in _k)
+
+    def _ts(v) -> str:
+        # "YYYY-MM-DD HH:MM:SS"。毫秒/时区后缀统一截断（历史行有 `+00` 尾巴）
+        return str(v or "")[:19] or ""
+
+    evs = []
+
+    # ---------- 模拟仓 ----------
+    if _want("sim_open") or _want("sim_close"):
+        sql = f"SELECT * FROM {_T_SIM_TABLE}"
+        ps = ()
+        if code:
+            sql += " WHERE code=%s"
+            ps = (str(code),)
+        for r in db.fetch(sql, ps) or []:
+            _c, _n = r.get("code"), r.get("name")
+            if _want("sim_open"):
+                ts = _ts(r.get("created_at"))
+                if ts:
+                    px, sh = r.get("open_price"), r.get("shares")
+                    evs.append({
+                        "ts": ts, "kind": "sim_open", "label": TL_LABEL["sim_open"],
+                        "code": _c, "name": _n, "price": px, "shares": sh,
+                        "amount": round(float(px or 0) * float(sh or 0), 2),
+                        "pnl": None, "pnl_pct": None,
+                        "reason": "按计划建模拟底仓", "ref": r.get("plan_id") or "",
+                        "status": r.get("status"),
+                    })
+            if _want("sim_close"):
+                ts = _ts(r.get("closed_at"))
+                if ts:
+                    px, sh = r.get("close_price"), r.get("shares")
+                    evs.append({
+                        "ts": ts, "kind": "sim_close", "label": TL_LABEL["sim_close"],
+                        "code": _c, "name": _n, "price": px, "shares": sh,
+                        "amount": round(float(px or 0) * float(sh or 0), 2),
+                        "pnl": r.get("pnl"), "pnl_pct": r.get("pnl_pct"),
+                        "reason": r.get("close_reason") or "模拟平仓",
+                        "ref": r.get("plan_id") or "", "status": r.get("status"),
+                    })
+
+    # ---------- 做T ----------
+    if _want("t_open") or _want("t_close"):
+        sql = f"SELECT * FROM {_T_TRADE_TABLE}"
+        ps = ()
+        if code:
+            sql += " WHERE code=%s"
+            ps = (str(code),)
+        for r in db.fetch(sql, ps) or []:
+            _c, _n = r.get("code"), r.get("name")
+            _d = str(r.get("direction") or "")
+            _side = "买入" if _d in ("long_t", "buy") else "卖出"
+            _sh = r.get("open_shares")
+            if _want("t_open"):
+                ts = _ts(r.get("open_time"))
+                if ts:
+                    px = r.get("open_price")
+                    evs.append({
+                        "ts": ts, "kind": "t_open", "label": TL_LABEL["t_open"],
+                        "code": _c, "name": _n, "price": px, "shares": _sh,
+                        "amount": round(float(px or 0) * float(_sh or 0), 2),
+                        "pnl": None, "pnl_pct": None,
+                        "reason": f"做T{_side}", "ref": _d, "status": r.get("status"),
+                    })
+            if _want("t_close"):
+                ts = _ts(r.get("close_time"))
+                if ts:
+                    px = r.get("close_price")
+                    _net = r.get("pnl_net")
+                    evs.append({
+                        "ts": ts, "kind": "t_close", "label": TL_LABEL["t_close"],
+                        "code": _c, "name": _n, "price": px, "shares": _sh,
+                        "amount": round(float(px or 0) * float(_sh or 0), 2),
+                        "pnl": _net if _net is not None else r.get("pnl"),
+                        "pnl_pct": r.get("pnl_pct"),
+                        "reason": f"做T平（{_side}仓）", "ref": _d,
+                        "status": r.get("status"),
+                    })
+
+    # ---------- 过滤 + 排序 ----------
+    if day_from:
+        _f = str(day_from)[:10]
+        evs = [e for e in evs if e["ts"][:10] >= _f]
+    if day_to:
+        _t = str(day_to)[:10]
+        evs = [e for e in evs if e["ts"][:10] <= _t]
+    evs.sort(key=lambda e: e["ts"])
+    total = len(evs)
+    # ★ 统计必须基于**过滤后全量**，不能基于截断后的 —— 否则 limit=12 时
+    #   `sim_pnl` 只反映最近 12 条里的平仓，会被误读成"总盈亏"。
+    _all = evs
+    if limit and total > int(limit):
+        evs = evs[-int(limit):]          # 保留最新的，但仍升序输出
+
+    # ---------- 统计（模拟与做T**分开**，混算会误导） ----------
+    _sim_pnl = sum(float(e["pnl"] or 0) for e in _all
+                   if e["kind"] == "sim_close" and e.get("pnl") is not None)
+    _t_pnl = sum(float(e["pnl"] or 0) for e in _all
+                 if e["kind"] == "t_close" and e.get("pnl") is not None)
+    stats = {
+        "total": total,
+        "returned": len(evs),
+        "sim_open": sum(1 for e in evs if e["kind"] == "sim_open"),
+        "sim_close": sum(1 for e in evs if e["kind"] == "sim_close"),
+        "t_open": sum(1 for e in evs if e["kind"] == "t_open"),
+        "t_close": sum(1 for e in evs if e["kind"] == "t_close"),
+        "sim_pnl": round(_sim_pnl, 2),      # 模拟底仓已实现盈亏
+        "t_pnl": round(_t_pnl, 2),          # 做T已实现盈亏（净额，含费用）
+    }
+    return {"events": evs, "stats": stats,
+            "scope": {"day_from": day_from, "day_to": day_to, "code": code,
+                      "kinds": sorted(_k) if _k else None, "limit": limit}}
