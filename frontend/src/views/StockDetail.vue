@@ -44,6 +44,34 @@
       </div>
     </div>
 
+    <!-- ★★★ 2026-12-05（P0-1，信息架构优化）：**交易操作条**
+         详情页此前是「信息终点」——所有交易页都跳到这里，这里却没有任何反向操作
+         ⇒ 用户想建计划/加池/录模拟盘，必须再切回对应菜单。
+         ⇒ 在头部卡片下方常驻三个动作，复用与战法页同一套 API/口径。
+         ⚠️ 只做**幂等或显式确认**的动作：加池幂等、模拟盘是用户明确点击、
+            交易计划用当前价+支撑/阻力预填（状态 waiting，之后可在计划页改）。 -->
+    <div class="bg-card border border-border rounded-lg p-3 flex items-center gap-2 flex-wrap">
+      <span class="text-sm font-bold text-muted shrink-0">交易操作</span>
+      <span class="text-[11px] text-muted opacity-70 shrink-0">基于 {{ code }} 当前行情</span>
+      <div class="ml-auto flex items-center gap-2 flex-wrap">
+        <button type="button" @click="actAddPlan"
+          class="px-2.5 py-1 rounded text-xs border border-accent/40 text-accent hover:bg-accent/10 transition-colors"
+          title="用当前价/支撑/阻力预填，创建一张 waiting 状态的交易计划（可在计划页修改）">
+          + 交易计划
+        </button>
+        <button type="button" @click="actAddPool"
+          class="px-2.5 py-1 rounded text-xs border border-violet-400/40 text-violet-300 hover:bg-violet-400/10 transition-colors"
+          title="加入做T池（幂等，重复点击不会重复加）">
+          + 做T池
+        </button>
+        <button type="button" @click="actIngestPaper"
+          class="px-2.5 py-1 rounded text-xs border border-amber-400/40 text-amber-300 hover:bg-amber-400/10 transition-colors"
+          title="录入模拟盘（纸面交易，不会真实下单）">
+          + 模拟盘
+        </button>
+      </div>
+    </div>
+
     <!-- ② 关键价位（支撑/阻力）：买卖决策的核心参考，提到页签之上常驻，
          不再藏在 K 线页签里——看评分时同样需要对照价位 -->
     <div v-if="supportResistance?.levels?.length" class="bg-card border border-border rounded-lg p-3">
@@ -646,6 +674,11 @@
     </template>
   </div>
   <div v-else class="flex items-center justify-center py-32"><div class="loading-spinner"></div></div>
+  <!-- ★ 2026-12-05（P0-1）：交易操作反馈（复用战法页同款底部 Toast 样式） -->
+  <div v-if="tradeToast" class="fixed bottom-6 left-1/2 -translate-x-1/2 px-4 py-2 rounded-lg
+              bg-gray-800 text-sm text-white shadow-lg z-[60] border border-border">
+    {{ tradeToast }}
+  </div>
 </template>
 
 <script setup>
@@ -655,7 +688,9 @@ import * as echarts from 'echarts'
 // ★ 2026-12-05（用户："支持点击K线切换显示分时图"）：复用盯盘页的分时组件，
 //   自带 30s 轮询 + 关键位/做T点标注，不重复造轮子。
 import MinuteChart from '../components/MinuteChart.vue'
-import { getStockKline, getStockRealtime, getStockFundamental, getStockTechnical, getStockScore, getScoreContext, getSupportResistance, getRSISignals, getStockNews, getStockNewsHistory, getRankHistory, getStockFinance, getScoreWeights, getStockAnomalySignals, getStockAnomalyAnalysis, getStockDiag, askStock, getPositionLines, getStockTradePoints } from '../api'
+import { getStockKline, getStockRealtime, getStockFundamental, getStockTechnical, getStockScore, getScoreContext, getSupportResistance, getRSISignals, getStockNews, getStockNewsHistory, getRankHistory, getStockFinance, getScoreWeights, getStockAnomalySignals, getStockAnomalyAnalysis, getStockDiag, askStock, getPositionLines, getStockTradePoints, addTTradePool, manualIngestPaper } from '../api'
+// ★ 2026-12-05（P0-1）：详情页补交易操作入口 —— 复用与战法页同一套 addPlan
+import { addPlan } from '../composables/useTradePlans'
 import { loadLocalKline, computeLocalScore } from '../composables/useFrontendScoring'
 // ★ 2026-11-01：本地评分补 gate —— 判据（阈值/允许市况/条目名）由后端
 //   `/score/weights` 下发，前端只做布尔组合（`buildGate`），**与线上同口径**。
@@ -677,6 +712,14 @@ const route = useRoute()
 const code = route.params.code
 
 const stockInfo = ref({})
+// ★ 2026-12-05（P0-1）：交易操作条反馈
+const tradeToast = ref('')
+let _toastTimer = null
+function showTradeToast(msg) {
+  tradeToast.value = msg
+  clearTimeout(_toastTimer)
+  _toastTimer = setTimeout(() => { tradeToast.value = '' }, 2600)
+}
 const klineData = ref([])
 // ★★★ 2026-12-05（用户："在个股详情页的日K线图中，标注建仓点、清仓点及做T点"）：
 //   本票的**成交点**（`sim_open` 建 / `sim_close` 清 / `t_open` 做T开 / `t_close` 做T平）。
@@ -1521,10 +1564,55 @@ onMounted(async () => {
   window.addEventListener('resize', () => charts.forEach(c => c && c.resize()))
 })
 
+// ══════════════════════════════════════════════════════════════════════════
+// ★ 2026-12-05（P0-1）：详情页交易操作条 —— 从"信息终点"变"操作枢纽"
+//   全部复用战法页同款 API 与口径，不引入新的数据模型。
+// ══════════════════════════════════════════════════════════════════════════
+function actAddPlan() {
+  const price = Number(stockInfo.value.price || 0)
+  if (!(price > 0)) { showTradeToast('现价未就绪，稍后再试'); return }
+  // 支撑/阻力取**最近的那一档**（computed 已排序）；没有就用现价 ±3%
+  //   ⚠️ `supportResistance` 顶层没有 support/resistance 标量字段 ——
+  //       只有 `levels[]`，别再读错（会在计划里建出 0 元止损）。
+  const sup = Number(supportLevels.value?.[0]?.price || 0) || price * 0.97
+  const res = Number(resistanceLevels.value?.[0]?.price || 0) || price * 1.03
+  const stop = sup < price ? sup : price * 0.98
+  const target = res > price ? res : price * 1.035
+  addPlan({
+    code,
+    name: stockInfo.value.name || code,
+    buy_price: price,
+    stop_loss: Number(stop.toFixed(2)),
+    target: Number(target.toFixed(2)),
+    reason: `个股详情页快捷建计划（${new Date().toLocaleDateString('zh-CN')}）`,
+    expected: `目标涨幅 ${((target - price) / price * 100).toFixed(1)}%`,
+  })
+  showTradeToast(`已创建交易计划：${stockInfo.value.name || code}`)
+}
+
+async function actAddPool() {
+  try {
+    await addTTradePool([code], `详情页加入 ${new Date().toLocaleDateString('zh-CN')}`)
+    showTradeToast(`已加入做T池：${stockInfo.value.name || code}`)
+  } catch (e) {
+    showTradeToast(e?.response?.data?.detail || '加入做T池失败')
+  }
+}
+
+async function actIngestPaper() {
+  try {
+    await manualIngestPaper({ strategy_name: '详情页录入', code })
+    showTradeToast(`已录入模拟盘：${stockInfo.value.name || code}`)
+  } catch (e) {
+    showTradeToast(e?.response?.data?.detail || '录入模拟盘失败')
+  }
+}
+
 onBeforeUnmount(() => {
   // ★ 2026-11-01：必须停订阅，否则离开页面后仍占着全站那条 12 秒调度器
   //   （`useFastQuotes` 靠引用计数决定是否清定时器，不停会一直有订阅者）
   fastQuotes.stop()
+  clearTimeout(_toastTimer)   // ★ 2026-12-05：交易操作 Toast
   charts.forEach(c => c && c.dispose())
   charts = []
 })
