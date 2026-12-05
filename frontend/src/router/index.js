@@ -28,6 +28,8 @@ const routes = [
   { path: '/t-trade', name: 'TTrade', component: () => import('../views/TTrade.vue') },
   { path: '/coach', name: 'Coach', component: () => import('../views/CoachView.vue') },
   { path: '/portfolio', name: 'Portfolio', component: () => import('../views/Portfolio.vue') },
+  // ★ 2026-12-05（信息架构 P2）：交易总览 —— 一屏回答"能做什么/手里有什么/做对了没有"
+  { path: '/trade-overview', name: 'TradeOverview', component: () => import('../views/TradeOverview.vue') },
   { path: '/watchlist', name: 'Watchlist', component: () => import('../views/Watchlist.vue') },
   { path: '/trade-plans', name: 'TradePlans', component: () => import('../views/TradePlans.vue') },
   { path: '/capital', name: 'Capital', component: () => import('../views/CapitalView.vue') },
