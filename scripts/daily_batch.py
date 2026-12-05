@@ -2547,6 +2547,24 @@ def _ensure_batch_runs():
             source TEXT
         )
     """)
+    # ★★★ 2026-12-05（用户：\"12-04 19:06 的战法失败，但第二天重新全跑，
+    #   流量消耗翻倍，只对失败的进行重跑即可\"）：
+    #   原表只存 n_fail，**不存\"哪些失败了\"** ⇒ 失败后没有可续跑的清单，
+    #   下一次触发只能整批重来（50+ 任务 ≈ 47 分钟 + 一轮全量取数）。
+    #   ⇒ 补 `failed_tasks`（逗号分隔任务名）/ `total`（本次应跑任务数）：
+    #     下次触发时若 `n_fail>0` 且有清单，就**只跑这些**。
+    #   ⚠️ `ADD COLUMN IF NOT EXISTS` 是 PG 9.6+ 语法；老库/其他后端可能不支持
+    #     ⇒ 失败静默（列补不上也不该拦住日批，只是退化成原来的全量重跑）。
+    for _col, _ddl in (
+        ("failed_tasks",
+         "ALTER TABLE batch_runs ADD COLUMN IF NOT EXISTS failed_tasks TEXT"),
+        ("total",
+         "ALTER TABLE batch_runs ADD COLUMN IF NOT EXISTS total INTEGER"),
+    ):
+        try:
+            db.execute(_ddl)
+        except Exception as _e:
+            print(f"  [batch_runs] 补列 {_col} 失败（忽略）: {str(_e)[:60]}")
 
 
 def _batch_already_done(day: str) -> bool:
@@ -2577,18 +2595,50 @@ def _batch_already_done(day: str) -> bool:
         return False        # 查不到 ⇒ **不拦**（宁可多跑一次，不能因判据故障漏跑）
 
 
-def _mark_batch_done(day: str, n_ok: int) -> None:
-    """全量日批**成功跑完**才写标记（失败不写 ⇒ 后续触发仍会重跑）。"""
+def _mark_batch_done(day: str, n_ok: int, n_fail: int = 0,
+                     failed_tasks=None, total=None) -> None:
+    """全量日批跑完就写标记 —— **成功和失败都写**。
+
+    ★★★ 2026-12-05（用户：\"12-04 19:06 的战法失败，但第二天重新全跑，
+      流量消耗翻倍，只对失败的进行重跑即可\"）：
+      原来是「只在全成功时写」，失败连记录都没有 ⇒ 下一次触发只能整批重来。
+      ⇒ 改成**失败也写**，把失败任务名落库，供下次增量重跑。
+      ⚠️ 守卫语义不变：`_batch_already_done` 仍然只认 `n_fail = 0`
+        ⇒ 「有失败 ⇒ 不算完成」这条守恒没动，只是多了个可续跑的清单。
+    """
     try:
         _ensure_batch_runs()
         from app.database import db
         db.upsert("batch_runs", {
             "data_day": str(day)[:10],
             "finished_at": datetime.now().isoformat(),
-            "n_ok": int(n_ok), "n_fail": 0, "source": "daily_batch",
+            "n_ok": int(n_ok), "n_fail": int(n_fail),
+            "source": "daily_batch",
+            "failed_tasks": ",".join(failed_tasks or []) or None,
+            "total": int(total) if total is not None else None,
         }, conflict_columns=["data_day"])
     except Exception as e:
-        print(f"  [batch_runs] 写完成标记失败（忽略）: {e}")
+        print(f"  [batch_runs] 写批记录失败（忽略）: {e}")
+
+
+def _failed_tasks_of(day: str):
+    """读该数据日**上次失败的**任务名（无记录/已完成 ⇒ `[]`）。"""
+    try:
+        _ensure_batch_runs()
+        from app.database import db
+        r = db.fetch_one(
+            "SELECT failed_tasks, n_fail FROM batch_runs WHERE data_day = %s",
+            (str(day)[:10],))
+        if not r:
+            return []
+        raw = str((r or {}).get("failed_tasks") or "").strip()
+        if not raw:
+            return []
+        return [x.strip() for x in raw.split(",")
+                if x.strip() and x.strip() in TASKS]
+    except Exception as e:
+        print(f"  [batch_runs] 读失败清单出错（按全量处理）: {str(e)[:60]}")
+        return []
 
 
 def main():
@@ -2610,6 +2660,10 @@ def main():
     ap.add_argument("--max-wait", type=float, default=30,
                     help="等待数据包更新到今天的最长分钟数（默认 30）")
     ap.add_argument("--list", action="store_true", help="列出所有任务")
+    # ★★★ 2026-12-05（用户：\"18:06 的战法失败，但第二天重新全跑，流量消耗翻倍，
+    #   只对失败的进行重跑即可\"）：只重跑「上次失败的任务」。
+    ap.add_argument("--resume", action="store_true",
+                    help="只重跑上次失败的任务（读 batch_runs.failed_tasks）")
     args = ap.parse_args()
 
     if args.list:
@@ -2667,6 +2721,35 @@ def main():
                   "如需重跑请手动 dispatch 或加 --force。")
             return 0
 
+    # ★★★ 2026-12-05（用户：\"12-04 19:06 的战法失败，但第二天重新全跑，
+    #   流量消耗翻倍，只对失败的进行重跑即可\"）：
+    #   **增量重跑** —— 上次跑过但有任务失败 ⇒ 本次只跑那几个。
+    #   实测代价：全量 50+ 任务 ≈ 47 分钟 + 一轮全量取数（K线/资金流/榜单…），
+    #   而失败通常只有 1~2 个任务（如 `strategy_scan` 被 WAF 拦），
+    #   为它重跑全量等于白烧 45 分钟和一份配额。
+    #   ⚠️ 触发条件刻意收紧，避免误伤：
+    #     · 仅 `--tasks all`（显式点名任务时不干预）且非 `--force`
+    #     · 仅「自动触发(workflow_run)」或「显式 --resume」
+    #     · 必须有失败清单（`failed_tasks` 非空）
+    #   手动 `--tasks all`（dispatch 不带 resume）仍按原样全量，行为不变。
+    _resume_names = None
+    if args.tasks.strip() == "all" and not args.force:
+        _d_inc = _batch_trading_day().isoformat()
+        _auto = os.environ.get("GITHUB_EVENT_NAME") == "workflow_run"
+        if _auto or args.resume:
+            _fails = _failed_tasks_of(_d_inc)
+            if _fails:
+                _skipped = [n for n in names if n not in _fails]
+                print(f"\n♻️ 增量重跑：{_d_inc} 上次有 {len(_fails)} 个任务失败"
+                      f"（共 {len(names)} 个）")
+                print(f"   只跑: {', '.join(_fails)}")
+                print(f"   跳过已成功的 {len(_skipped)} 个任务"
+                      f"（要强制全量请加 --force）")
+                _resume_names = _fails
+                names = list(_fails)
+            elif args.resume:
+                print(f"\n♻️ --resume：{_d_inc} 没有失败记录 ⇒ 按全量执行")
+
     if not args.no_pack_check:
         print("\n[0] 校验数据包新鲜度...")
         # ★ 2026-09-23：**接住返回值并中止**。原实现丢弃返回值 ⇒ 校验失败也只是打个
@@ -2716,7 +2799,9 @@ def main():
                 if _use_alarm:
                     signal.alarm(0)
             cost = time.time() - t0
-            ok_list.append((desc, cost))
+            # ★ 2026-12-05：**记任务名**（原来只记 desc）—— 失败清单要靠它续跑，
+            #   desc 是中文展示文案，不能当任务键反查 TASKS。
+            ok_list.append((name, desc, cost))
             print(f"  ✅ {desc} 完成（{cost:.0f}s）: {summary}", flush=True)
             # ★★ 2026-10-26（⑦ 推广 sync_meta）：每个任务**成功后**统一打版本号。
             #   key=任务名；note 以**数据日**开头（与 pattern_scan / mainflow / defensive_group
@@ -2730,9 +2815,23 @@ def main():
                 print(f"  [sync_meta] {name} 版本写入失败（不影响数据）: {str(e)[:80]}")
         except Exception as e:
             cost = time.time() - t0
-            fail_list.append((desc, str(e)[:200]))
+            fail_list.append((name, desc, str(e)[:200]))
             print(f"  ❌ {desc} 失败（{cost:.0f}s）: {e}", flush=True)
             traceback.print_exc()
+            # ★★ 2026-12-05：**失败即时落库**（不等循环结束）。
+            #   原因：workflow 有 180 分钟上限，整批跑到一半被 kill 时，
+            #   收尾处的 `_mark_batch_done` 根本执行不到 ⇒ 失败清单丢失 ⇒
+            #   下次只能全量重跑（正是用户反馈的那个问题）。
+            #   代价：每失败一次一次 upsert（几十字节），可忽略。
+            try:
+                if args.tasks.strip() == "all" or _resume_names:
+                    _mark_batch_done(
+                        _batch_trading_day().isoformat(), len(ok_list),
+                        n_fail=len(fail_list),
+                        failed_tasks=[_n for _n, _d, _e in fail_list],
+                        total=len(names))
+            except Exception as _e2:
+                print(f"  [batch_runs] 失败清单落库出错（忽略）: {str(_e2)[:60]}")
 
     # ★ 2026-09-13（时序审计）：LLM 影子线程是 daemon——日批最后一个任务
     #   （trader_brief）的影子调用会在进程退出时被直接杀死，盘后简报的新模型
@@ -2744,18 +2843,33 @@ def main():
         print(f"  ⚠️ 影子线程等待失败（忽略）: {e}")
 
     print(f"\n=== 汇总: 成功 {len(ok_list)} / 失败 {len(fail_list)} ===")
-    for desc, cost in ok_list:
+    for _n, desc, cost in ok_list:
         print(f"  ✅ {desc} ({cost:.0f}s)")
+
+    _day_now = _batch_trading_day().isoformat()
+    # 「全量」包括：--tasks all，或本轮是增量续跑（续跑跑完也要更新标记）
+    _is_full = args.tasks.strip() == "all" or bool(_resume_names)
+
     if fail_list:
-        lines = "\n".join(f"> {d}：{e}" for d, e in fail_list)
+        lines = "\n".join(f"> {d}：{e}" for _n, d, e in fail_list)
+        _failed_names = ",".join(n for n, _d, _e in fail_list)
         print("\n失败明细:\n" + lines)
-        print("::error::日批存在失败任务，见上方明细")
-        _notify(f"日批 {datetime.now():%m-%d %H:%M} 完成，失败 {len(fail_list)} 项：\n{lines}")
+        print(f"::error::日批存在失败任务（{_failed_names}），见上方明细")
+        # ★★★ 2026-12-05（用户：\"只对失败的进行重跑即可\"）：
+        #   **失败也落库**（带失败任务名）⇒ 下次触发只重跑这几个任务，
+        #   不再整批重来（全量 50+ 任务 ≈ 47 分钟 + 一轮全量取数）。
+        if _is_full:
+            _mark_batch_done(_day_now, len(ok_list), n_fail=len(fail_list),
+                             failed_tasks=[n for n, _d, _e in fail_list],
+                             total=len(names))
+        _notify(f"日批 {datetime.now():%m-%d %H:%M} 完成，失败 {len(fail_list)} 项"
+                f"（下次自动只重跑这些，加 --force 可强制全量）：\n{lines}")
         return 1
-    # ★ 全量且无失败 ⇒ 写"本数据日已完成"标记（只由本脚本写，供同日重复触发守卫用）。
-    #   ⚠️ 只在**全量**时写：单任务重算不代表整批完成。
-    if args.tasks.strip() == "all":
-        _mark_batch_done(_batch_trading_day().isoformat(), len(ok_list))
+
+    # ★ 无失败 ⇒ 写"本数据日已完成"标记（守卫 `_batch_already_done` 只认 n_fail=0）。
+    #   ⚠️ 只在**全量/续跑**时写：单任务重算不代表整批完成。
+    if _is_full:
+        _mark_batch_done(_day_now, len(ok_list), n_fail=0, total=len(names))
     return 0
 
 
