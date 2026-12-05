@@ -878,6 +878,20 @@ def auto_build_plans(day: str = None, top: int = None,
     except Exception as e:
         print(f"[t-trade] flow query failed（排名不加成，不影响建计划）: {str(e)[:60]}")
 
+    # ★★★ 2026-12-05（用户："没有资金数据的票是指哪些？"）：
+    #   **覆盖率保护** —— 实测 2026-12-03/04 的资金数据从 93% 断崖到 17~20%
+    #   （`backfill_today` 的 `snap.get(code)` 缺失时静默 `continue`，见
+    #   `mainforce/flow.py`）。在这种残缺数据下按"有没有数据"加分，
+    #   等价于**随机偏好 17% 的票**，会引入噪声而不是信号。
+    #   ⇒ 当日覆盖率 < 50% 就**整体关闭加成**（仍可建计划，只是按技术面排序）。
+    _cov = (len(_flow_pos) / len(_codes)) if _codes else 0.0
+    _use_flow = _cov >= 0.5
+    if _codes and not _use_flow:
+        print(f"[t-trade] 当日资金覆盖率 {_cov:.0%} < 50% "
+              f"⇒ 本轮**不加**资金权重（数据残缺，加分会变成随机偏好）")
+    elif _codes:
+        print(f"[t-trade] 资金覆盖率 {_cov:.0%} ⇒ 启用净流入加成(+30%)")
+
     scored, dropped = [], {"kind": 0, "dist": 0, "expect": 0, "busy": 0}
     for r in rows:
         kind = str(r.get("support_type") or "")
@@ -909,7 +923,7 @@ def auto_build_plans(day: str = None, top: int = None,
             dropped["expect"] += 1        # ② 期望空间不够
             continue
         score = ratio / max(space, 0.1)
-        if _flow_pos.get(str(r.get("code"))):
+        if _use_flow and _flow_pos.get(str(r.get("code"))):
             score *= 1.3
         c = str(r.get("code") or "")
         if c in busy:
