@@ -9,6 +9,10 @@
           <span v-if="summary.pending > 0" class="px-2 py-0.5 rounded-full text-xs bg-blue-500/20 text-blue-400">{{ summary.pending }} 待验证</span>
           <span v-if="summary.targeted > 0" class="px-2 py-0.5 rounded-full text-xs bg-emerald-500/20 text-emerald-400">{{ summary.targeted }} 达目标✓</span>
           <span v-if="summary.stopped > 0" class="px-2 py-0.5 rounded-full text-xs bg-red-500/20 text-red-400">{{ summary.stopped }} 破止损✗</span>
+        <!-- ★★ 2026-12-05：holding 此前**完全不在统计里** ⇒ badge 相加 ≠ 总数。
+             且 T+1 修复后「当天建仓、当天到目标」会停在这个态（卖不掉），
+             必须能看见，否则用户以为计划丢了。 -->
+        <span v-if="summary.holding > 0" class="px-2 py-0.5 rounded-full text-xs bg-amber-500/20 text-amber-400">{{ summary.holding }} 持仓中</span>
         </div>
         <div class="flex items-center gap-2">
           <button v-if="notifSupported"

@@ -249,11 +249,18 @@ export function usePlansSummary(realtimeMap) {
     let targeted = 0   // 达目标 ✓
     let stopped = 0    // 破止损 ✗
     let expired = 0    // 错过
+    // ★★ 2026-12-05（用户：\"交易计划 54 个 / 13 待验证 / 21 达目标 / 13 破止损\"，
+    //   但 21+13+13=47 ≠ 总数）：**`holding` 状态根本没被统计** ——
+    //   建仓后进入 holding 的那批计划在 badge 上\"消失\"了，用户数不上账。
+    //   且它正是 T+1 修复后的关键态：当天建仓、当天到目标 ⇒ **保持 holding**
+    //   （卖不掉），必须能看见，否则用户以为计划丢了。
+    let holding = 0    // 已建仓、持有中（未平）
     for (const p of plans.value) {
       if (p.status === 'waiting' || p.status === 'hit') pending++
       else if (p.status === 'targeted') targeted++
       else if (p.status === 'stopped') stopped++
       else if (p.status === 'expired') expired++
+      else if (p.status === 'holding') holding++
     }
     return {
       count: plans.value.length,
@@ -261,6 +268,7 @@ export function usePlansSummary(realtimeMap) {
       targeted,
       stopped,
       expired,
+      holding,
     }
   })
 }

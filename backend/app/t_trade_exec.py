@@ -1090,6 +1090,18 @@ def close_sim_by_plan(plan_id: str, price: float, reason: str = "") -> Optional[
     cost, shares = float(row.get("cost") or 0), float(row.get("shares") or 0)
     if cost <= 0 or shares <= 0:
         return None
+    # ★★★ 2026-12-05（用户：\"我发现出现了当天建底仓，当天卖出的情况，而市场是 T+1\"）：
+    #   **T+1 铁律在此处缺失。** 实测 `t_sim_positions` 28 笔已平仓里有 **7 笔**
+    #   `open_date == close_date`（6 笔还是「达目标」），把整体胜率从 47.6% 抬到 57.1%。
+    #   链路：`buy` 触发 `_plan_auto_build` 建仓（open_date=今天）⇒ 60 秒后下一轮
+    #   扫描价格到 target/stop ⇒ 这里直接平仓（close_date=今天）。
+    #   ⇒ 实盘当天买的**卖不掉**，这笔盈亏不可能实现 ⇒ 统计虚高。
+    #   ⚠️ 返回 `skipped` 而不是 None：调用方要能区分「没有仓」（None）
+    #      和「有仓但 T+1 不能卖」（skipped），后者必须**保持计划在 holding 状态**，
+    #      否则计划被置终态、仓位还在 ⇒ 永远没人再判它。
+    if str(row.get("open_date") or "")[:10] >= _today():
+        return {"skipped": True, "reason": "t_plus_1",
+                "code": row.get("code"), "open_date": row.get("open_date")}
     pnl = round((px - cost) * shares, 2)
     pnl_pct = round((px / cost - 1) * 100, 2)
     try:
@@ -1110,13 +1122,20 @@ def close_sim_by_plan(plan_id: str, price: float, reason: str = "") -> Optional[
 
 
 def close_sim(code: str, note: str = "") -> bool:
-    """平掉**模拟底仓**（仅标记 status，不删历史）。"""
+    """平掉**模拟底仓**（仅标记 status，不删历史）。
+
+    ★ 2026-12-05：补写 `close_date` / `close_reason` ——
+      原来只改 `status` 和 `note`，`close_date` 留空 ⇒ **无法审计**
+      \"这笔是什么时候平的\"，也统计不进\"持有几天\"。
+      （手动清除是用户明确意图，不强加 T+1；但必须留下真实日期。）
+    """
     ensure_tables()
     try:
         db.execute(
-            f"UPDATE {_T_SIM_TABLE} SET status='closed', updated_at=%s, "
-            f"note=%s WHERE code=%s AND status='holding'",
-            (_now(), note or "", str(code)))
+            f"UPDATE {_T_SIM_TABLE} SET status='closed', close_date=%s, "
+            f"close_reason=%s, updated_at=%s, note=%s "
+            f"WHERE code=%s AND status='holding'",
+            (_today(), "manual", _now(), note or "", str(code)))
         return True
     except Exception as e:
         print(f"[t-trade] close_sim failed: {str(e)[:80]}")

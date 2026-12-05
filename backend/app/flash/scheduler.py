@@ -1900,20 +1900,30 @@ async def trade_plan_trigger_loop():
                                 #   到目标/止损 ⇒ **自动平掉模拟仓并记账**，
                                 #   把真实盈亏写进推送（不是只把状态改成"达目标✓"）。
                                 closed = TX.close_sim_by_plan(p["id"], price, kind)
-                                if closed:
-                                    _sg = "+" if closed["pnl"] >= 0 else ""
+                                # ★★★ 2026-12-05（用户：\"当天建底仓、当天卖出，而市场是 T+1\"）：
+                                #   今日建的仓**当天不能卖** ⇒ 不平仓、**不置终态**。
+                                #   ⚠️ 不置终态是关键：若置成 targeted/stopped，上层就再也
+                                #      不会捞到它 ⇒ 仓位永远挂着没人管。保持 holding，
+                                #      明天 `_PLAN_TRIGGER_DEDUPE` 的 key 带日期会重新触发。
+                                if closed and closed.get("skipped"):
                                     text = (
-                                        text + "\n**模拟仓已平** %d股 %.2f→%.2f，"
-                                        "模拟盈亏 %s%.2f 元（%s%.2f%%）"
-                                        "（纯模拟，未真实下单）"
-                                        % (int(closed["shares"]), closed["cost"],
-                                           closed["close"], _sg, closed["pnl"],
-                                           _sg, closed["pnl_pct"]))
-                                # 闭环成终态（不再被上层的 waiting/holding 查询捞到）
-                                _end = "targeted" if kind == "target" else "stopped"
-                                db.execute(
-                                    "UPDATE user_trade_plans SET status=%s, hit_at=%s "
-                                    "WHERE id=%s", (_end, now.isoformat(), p["id"]))
+                                        text + "\n⚠️ **T+1 不可当日平仓**（今日刚建仓 "
+                                        "%s）—— 保持模拟持仓，明日再判" % closed.get("open_date"))
+                                else:
+                                    if closed:
+                                        _sg = "+" if closed["pnl"] >= 0 else ""
+                                        text = (
+                                            text + "\n**模拟仓已平** %d股 %.2f→%.2f，"
+                                            "模拟盈亏 %s%.2f 元（%s%.2f%%）"
+                                            "（纯模拟，未真实下单）"
+                                            % (int(closed["shares"]), closed["cost"],
+                                               closed["close"], _sg, closed["pnl"],
+                                               _sg, closed["pnl_pct"]))
+                                    # 闭环成终态（不再被上层的 waiting/holding 查询捞到）
+                                    _end = "targeted" if kind == "target" else "stopped"
+                                    db.execute(
+                                        "UPDATE user_trade_plans SET status=%s, hit_at=%s "
+                                        "WHERE id=%s", (_end, now.isoformat(), p["id"]))
                             elif built.get("built") or built.get("skipped"):
                                 # ★ 2026-11-18：建仓后进入 `holding`（**不是 filled**）。
                                 #   原用 filled 是死路：上层只查 waiting ⇒ 目标/止损
