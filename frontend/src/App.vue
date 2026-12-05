@@ -168,7 +168,8 @@ const navGroups = [
     { path: '/watch-radar', label: '个股盯盘', hint: '实时关键位·AI解读' },
     { path: '/trade-plans', label: '交易计划', hint: '买卖预案' },
     { path: '/portfolio', label: '我的持仓', hint: '仓位·盈亏·风险' },
-    { path: '/paper', label: '模拟盘', hint: '纸上验证策略' },
+    // ★ 2026-12-05（P0-2）：统一命名为「战法模拟盘」——与做T台的「做T模拟仓」区分
+{ path: '/paper', label: '战法模拟盘', hint: '纸上验证策略' },
     // ★ 2026-11-15：做T 交易台（独立大页面；工作台右栏只留摘要卡）
     { path: '/t-trade', label: '做T 交易台', hint: '日内低吸高抛' },
     { path: '/coach', label: '交易教练', hint: '这只票该不该买' },

@@ -5,6 +5,11 @@
       <div class="flex items-center justify-between flex-wrap gap-3">
         <div class="flex items-center gap-3">
           <h2 class="text-lg font-bold">我的持仓</h2>
+          <!-- ★ 2026-12-05（P0-2）：三套仓位统一标识 —— 本页是**唯一能真实卖出**的那套 -->
+          <span class="text-xs font-semibold" :class="POSITION_KIND.real.cls"
+                :title="POSITION_KIND.real.desc">
+            {{ POSITION_KIND.real.mark }} {{ POSITION_KIND.real.label }}
+          </span>
           <span class="text-xs text-muted">{{ summary.count }} 只</span>
           <span v-if="summary.triggeredCount > 0"
             class="px-2 py-0.5 rounded-full text-xs bg-red-500/20 text-red-400">
@@ -527,7 +532,7 @@ import {
   enabled as notifEnabled, requestPermission, disable as disableNotification,
   checkAndNotify,
 } from '../composables/useNotifications'
-import { xqUrl } from '../composables/displayMeta'
+import { xqUrl, POSITION_KIND } from '../composables/displayMeta'
 import { generatePrediction } from '../utils/predictionEngine'
 import { calcTrendHealth } from '../utils/trendHealth'
 

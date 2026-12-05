@@ -2932,7 +2932,7 @@
                   （按持仓市值加权<template v-if="portfolioDay && portfolioDay.usable !== portfolioDay.n">
                   · 参与加权 {{ portfolioDay.usable }}/{{ portfolioDay.n }} 只</template><template
                   v-if="radarAsOf"> · 数据 {{ radarAsOf.slice(11, 16) }}</template>）</span></div>
-              <router-link target="_blank" to="/paper" class="text-xs text-accent hover:underline">模拟盘</router-link>
+              <router-link target="_blank" to="/paper" class="text-xs text-accent hover:underline">战法模拟盘</router-link>
             </div>
             <template v-if="portfolioDay">
               <div class="grid grid-cols-2 md:grid-cols-4 gap-3 text-center text-xs">
@@ -3706,7 +3706,7 @@
         <div v-if="false" class="bg-card border border-border rounded-lg p-4">
           <div class="flex items-center justify-between mb-2">
             <div class="text-sm font-semibold">持仓摘要</div>
-            <router-link target="_blank" to="/paper" class="text-xs text-accent hover:underline">模拟盘</router-link>
+            <router-link target="_blank" to="/paper" class="text-xs text-accent hover:underline">战法模拟盘</router-link>
           </div>
           <div v-if="radarErr" class="text-muted text-xs">—（加载失败）</div>
           <template v-else>

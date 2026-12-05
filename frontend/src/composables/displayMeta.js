@@ -261,3 +261,27 @@ export function levelColor(level) {
 /** 评分 → 颜色类（≥65 红 / ≥45 琥珀 / 其余灰）。 */
 export const scoreClass = (v) =>
   (Number(v) >= 65 ? 'text-red-400' : Number(v) >= 45 ? 'text-amber-300' : 'text-muted')
+
+// ── 三套仓位的统一标识（2026-12-05，P0-2 信息架构优化）──
+// 【为什么收进来】同一个"模拟"概念在三页叫了三个名字：
+//   `我的持仓`(user_portfolio) / `模拟盘`(paper_positions) / `模拟仓·模拟底仓`(t_sim_positions)
+//   用户分不清"这 300 股到底是哪来的、能不能卖"。⇒ 统一命名 + 符号 + 配色，放共享源。
+// ⚠️ 三者**不可混算**：真实持仓能卖；战法模拟盘是纸面账本；做T模拟底仓是自动建的纸面底仓。
+// ⚠️ Tailwind 只扫静态字面量 —— cls 必须写完整类名（本文件已在 content 范围内）。
+export const POSITION_KIND = {
+  real: {
+    label: '真实持仓', short: '真实', mark: '●', cls: 'text-cyan-300',
+    desc: '你手工录入的真实持股（user_portfolio），可以真实卖出',
+  },
+  paper: {
+    label: '战法模拟盘', short: '战法模拟', mark: '◎', cls: 'text-violet-300',
+    desc: '战法信号入池后纸面交易的持仓（paper_positions），仅用于验证策略，不会真实下单',
+  },
+  tsim: {
+    label: '做T模拟仓', short: '做T模拟', mark: '◇', cls: 'text-amber-300',
+    desc: '做T建仓点命中后系统自动建的纸面底仓（t_sim_positions），真实买入后应手动清除',
+  },
+}
+
+/** 仓位标识符号（供各页标题/汇总卡复用，避免各写一份文案）。 */
+export const positionKindMark = (kind) => POSITION_KIND[kind]?.mark || '·'

@@ -3,7 +3,12 @@
     <!-- 标题 -->
     <div class="flex items-start justify-between mb-4">
       <div>
-        <h1 class="text-base font-bold text-gray-200">📋 模拟盘（纸面交易）</h1>
+        <!-- ★ 2026-12-05（P0-2）：统一命名为「战法模拟盘」，与做T模拟仓区分
+             （原名"模拟盘"与做T台的"模拟仓/模拟底仓"指的不是一回事，用户易混） -->
+        <h1 class="text-base font-bold text-gray-200">
+          <span :class="POSITION_KIND.paper.cls" :title="POSITION_KIND.paper.desc">{{ POSITION_KIND.paper.mark }}</span>
+          {{ POSITION_KIND.paper.label }}（纸面交易）
+        </h1>
         <p class="text-xs text-muted mt-1">
           盘后信号自动入池 → 次日 9:35 按量价关系确认成交 → 跟踪止损止盈 → 回填真实胜率
         </p>
@@ -328,7 +333,7 @@ import {
   getPaperRisk, unfreezePaperRisk,
   getCoachPlans,
 } from '../api'
-import { xqUrl } from '../composables/displayMeta'
+import { xqUrl, POSITION_KIND } from '../composables/displayMeta'
 import CoachPlanDetail from '../components/CoachPlanDetail.vue'
 
 const router = useRouter()

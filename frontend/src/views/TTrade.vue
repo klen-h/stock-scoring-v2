@@ -93,7 +93,8 @@
              否则"监控范围"会把模拟仓也算成你的持仓 -->
         <div v-if="(simInfo && simInfo.total) || (simInfo && simInfo.auto_build)"
              class="text-[10px] mt-0.5">
-          <span v-if="simInfo.total" class="text-amber-300">模拟仓 {{ simInfo.total }}</span>
+          <span v-if="simInfo.total" :class="POSITION_KIND.tsim.cls" :title="POSITION_KIND.tsim.desc">
+        {{ POSITION_KIND.tsim.mark }} {{ POSITION_KIND.tsim.short }} {{ simInfo.total }}</span>
           <span v-if="simInfo.auto_build" class="text-muted"
                 title="建仓点命中后自动建模拟底仓（不真实下单），随即自动做T">· 自动建仓 开</span>
           <span v-else class="text-muted" title="T_AUTO_BUILD=0">· 自动建仓 关</span>
@@ -236,8 +237,9 @@
               <!-- ★ 2026-11-16（用户："价格到位，系统自动处理"）：
                    建仓点命中后系统自动建的是**模拟底仓**（不真实下单）⇒
                    必须与真实持仓在视觉上分开，否则用户会以为已经买进了。 -->
-              <span v-else-if="r.source === 'sim'" class="text-[10px] text-amber-300"
-                    title="建仓点触发后系统自动建的模拟底仓（未真实下单）；真实买入后可清除它">模拟仓</span>
+              <span v-else-if="r.source === 'sim'" class="text-[10px]" :class="POSITION_KIND.tsim.cls"
+                    :title="POSITION_KIND.tsim.desc">
+                {{ POSITION_KIND.tsim.mark }} {{ POSITION_KIND.tsim.short }}</span>
               <!-- ★ 2026-11-19（用户："池子系统通过挑选自动加入池"）：
                    必须能看出"这只票是系统挑的还是我加的" ——
                    自动挑的每天盘后会被替换，手动加的永远不会被自动删掉。 -->
@@ -644,7 +646,7 @@ import {
 // ★ 2026-11-15（用户："点击代码跳转雪球，名称跳转个股详情页"）：
 //   雪球链接复用项目唯一实现 `xqUrl`（`composables/displayMeta`），
 //   不在本页自己拼 URL —— 与评分榜/持仓页同款，避免两处各写一份。
-import { xqUrl } from '../composables/displayMeta'
+import { xqUrl, POSITION_KIND } from '../composables/displayMeta'
 // ★ 2026-12-05：个股展示统一 StockName（名称带代码、名称跳详情、代码跳雪球）
 import StockName from '../components/StockName.vue'
 
