@@ -36,8 +36,13 @@
                            于是回到"看到有感觉就加"的老路。
                            ⇒ 每项右侧加一句话用途（`item.hint`），菜单宽度 104 → 240px。
                            这是纯展示补充，不改任何逻辑。 -->
+                      <!-- ★ 2026-12-06（L3 折中）：保留"工作台出发一律新标签"（2026-10-24 用户
+                           明确要求 —— 工作台是重页面，同标签返回会重新拉一遍）。
+                           但**轻量只读页**（日历/龙虎榜/评分验证/全市场）没必要各占一个标签，
+                           给它们 `newTab: false` ⇒ 同标签打开，缩短分析动线。
+                           ⚠️ 不要全量改成同标签：那会违反 10-24 的要求。 -->
                       <router-link v-for="item in group.items" :key="item.path" :to="item.path"
-                        target="_blank" rel="noopener"
+                        :target="item.newTab === false ? undefined : '_blank'" rel="noopener"
                         @click="openMenu = null"
                         class="block px-3 py-2 text-xs transition-colors"
                         :class="isNavItemActive(item.path) ? 'text-accent bg-accent/10' : 'text-muted hover:text-gray-200 hover:bg-white/5'">
@@ -145,23 +150,24 @@ const navGroups = [
   { label: '市场', items: [
     // ★★ 2026-12-02：盘前研判（开盘前唯一该先看的页面）
     { path: '/premarket', label: '盘前研判', hint: '开盘前该看什么' },
-    { path: '/market', label: '市场行情', hint: '指数·涨跌家数·成交额' },
+    // ★ 2026-12-06（L3）：轻量只读页同标签打开（不占新标签，动线更短）
+    { path: '/market', label: '市场行情', hint: '指数·涨跌家数·成交额', newTab: false },
     { path: '/sector', label: '板块分化', hint: '哪个板块在涨' },
     { path: '/mainline', label: '行业主线', hint: '近10日钱扎堆的行业' },
     // ★ 2026-11-28：题材轮动（独立页；风向标用途，非信号）
     { path: '/rotation', label: '题材轮动', hint: '题材冷热与切换' },
     { path: '/capital', label: '资金流向', hint: '主力净流入排名' },
-    { path: '/lhb', label: '龙虎榜', hint: '游资·机构席位' },
+    { path: '/lhb', label: '龙虎榜', hint: '游资·机构席位', newTab: false },
     // ★ 2026-11-29：涨停复盘（梯队/清单/炸板/晋级独立页，替代 zzshare 外站跳转）
     { path: '/limit-up', label: '涨停复盘', hint: '梯队·炸板·晋级率' },
     { path: '/monitor', label: '快讯监控', hint: '盘中消息流' },
-    { path: '/calendar', label: '财经日历', hint: '待公布的事件' },
+    { path: '/calendar', label: '财经日历', hint: '待公布的事件', newTab: false },
   ]},
   { label: '选股', items: [
     { path: '/score', label: '评分排行', hint: '综合分排序' },
     { path: '/screener', label: '选股工作台', hint: '按条件筛股' },
     { path: '/strategies', label: '战法选股', hint: '形态信号命中' },
-    { path: '/score/stats', label: '评分验证', hint: '分数到底有没有用' },
+    { path: '/score/stats', label: '评分验证', hint: '分数到底有没有用', newTab: false },
   ]},
   { label: '交易', items: [
     // ★ 2026-12-05（P2）：总览置顶 —— 交易组的唯一入口，其余页是它的下钻

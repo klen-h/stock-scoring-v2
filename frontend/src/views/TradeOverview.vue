@@ -130,23 +130,12 @@
           <h2 class="text-sm font-bold">③ 做对了没有</h2>
           <span class="text-[11px] text-muted">最近交易日 · 建仓→做T→平仓因果链</span>
         </div>
-        <router-link to="/trade-plans" class="text-xs text-accent hover:underline">去时间线 →</router-link>
+        <!-- ★ 2026-12-06（H1）：带 `?view=timeline` —— 否则落到计划列表（原断点） -->
+        <router-link to="/trade-plans?view=timeline" class="text-xs text-accent hover:underline">去时间线 →</router-link>
       </div>
-      <div v-if="!events.length" class="text-xs text-muted py-4 text-center">最近交易日暂无成交</div>
-      <div v-else class="space-y-1">
-        <div v-for="(e, i) in events.slice(0, 20)" :key="i"
-             class="flex items-center gap-3 text-[11px] py-1 border-b border-border/30 last:border-0">
-          <span class="w-20 shrink-0 text-right font-mono text-muted">{{ String(e.ts).slice(5, 16) }}</span>
-          <span class="w-16 shrink-0 px-1.5 py-0.5 rounded text-center text-[10px]"
-                :class="tagClass(e.kind)">{{ e.label }}</span>
-          <StockName :code="e.code" :name="e.name" />
-          <span class="font-mono">{{ e.price }}</span>
-          <span v-if="e.pnl != null" class="font-mono font-semibold ml-auto"
-                :class="Number(e.pnl) >= 0 ? 'text-rise' : 'text-fall'">
-            {{ Number(e.pnl) >= 0 ? '+' : '' }}{{ e.pnl }}
-          </span>
-        </div>
-      </div>
+      <!-- 与计划页共用同一个组件（compact 模式：单行摘要，最多 20 条） -->
+      <TradeTimeline :events="events" mode="compact" :limit="20"
+                     empty-text="最近交易日暂无成交" />
     </div>
   </div>
 </template>
@@ -158,6 +147,8 @@ import { POSITION_KIND } from '../composables/displayMeta'
 import { getPaperPositions } from '../api'
 import { getTTradeTimeline } from '../api/modules/system'
 import StockName from '../components/StockName.vue'
+// ★ 2026-12-06（H1）：时间线统一组件（与计划页共用份）
+import TradeTimeline from '../components/trade/TradeTimeline.vue'
 
 const summary = ref(null)
 const plans = ref([])
@@ -181,12 +172,7 @@ const simHoldings = computed(() =>
 
 const fmt = (v) => (v == null || v === '' ? '—' : Number(v).toFixed(2))
 
-const tagClass = (kind) => ({
-  sim_open: 'bg-sky-400/15 text-sky-300',
-  sim_close: 'bg-sky-600/20 text-sky-400',
-  t_open: 'bg-amber-400/15 text-amber-300',
-  t_close: 'bg-emerald-400/15 text-emerald-300',
-}[kind] || 'bg-white/5 text-muted')
+// ★ 2026-12-06（H1）：`tagClass` 已下沉到 TradeTimeline（唯一配色实现）
 
 async function loadAll() {
   loading.value = true

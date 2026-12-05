@@ -111,52 +111,10 @@
         </span>
       </div>
 
-      <!-- 线性时间流程
-           ★★ 2026-12-05 用户截图反馈"时间与标签重叠"：
-           原实现用 `absolute left-0` 定位时间列，但父容器有 `pl-[7.5rem]`
-           ⇒ **absolute 相对 padding-box 定位**，`left-0` 落在内容区起点（120px）
-           ⇒ 时间列被推进内容里，与 `[模拟建仓]` 标签和圆点全部叠在一起。
-           ⇒ 改用 **flex 布局**（时间列/轴列/内容列三等分），不再依赖绝对定位；
-              通长竖轴由外层一个 absolute 元素画（`left: 70px` = 48 + 12 + 10，精确对齐轴列中心）。 -->
-      <div v-if="tl.events.length" class="relative">
-        <!-- 竖轴位置 = 时间列宽 96px + gap 12px + 轴列中心 10px = 118px -->
-        <div class="absolute top-0 bottom-0 w-px bg-border/70" style="left: 118px"></div>
-        <div v-for="(e, i) in tlEvents" :key="i"
-             class="flex items-start gap-3 py-2"
-             :class="i > 0 && isDayStart(i) ? 'border-t border-border/40 mt-1 pt-2' : ''">
-          <!-- 时间列：**日期 + 时分**（`MM-DD HH:MM`）
-               ★ 2026-12-05（用户："时分不够，日期也加上"）：
-                 时间线跨多天（11-25 ~ 12-04），只给 `HH:MM` 完全分不清哪天。
-                 `slice(5,16)` = "2026-11-25 09:30:16" → "11-25 09:30"。
-                 每天的第一条：日期列**加粗** + 上方分隔线（跨日一眼可辨）。 -->
-          <span class="w-24 shrink-0 text-right font-mono text-[12px] leading-6 tabular-nums"
-                :class="isDayStart(i) ? 'text-gray-200 font-semibold' : 'text-muted'">
-            {{ String(e.ts).slice(5, 16) }}
-          </span>
-          <!-- 轴列：圆点居中于竖轴 -->
-          <span class="w-5 shrink-0 flex justify-center">
-            <span class="mt-[7px] w-2.5 h-2.5 rounded-full ring-2 ring-bg shrink-0"
-              :class="dotClass(e.kind)"></span>
-          </span>
-          <!-- 内容列 -->
-          <div class="flex-1 min-w-0 flex items-center flex-wrap gap-x-2 gap-y-1 text-[12px] leading-6">
-            <span class="px-1.5 py-0.5 rounded text-[11px] shrink-0 font-medium" :class="tagClass(e.kind)">{{ e.label }}</span>
-            <StockName :code="e.code" :name="e.name" />
-            <span class="font-mono text-gray-200">{{ e.price }}</span>
-            <span class="text-muted">×{{ e.shares }}</span>
-            <span v-if="e.amount" class="text-muted opacity-70">≈{{ e.amount }}</span>
-            <span v-if="e.pnl != null" class="font-mono font-semibold"
-              :class="Number(e.pnl) >= 0 ? 'text-rise' : 'text-fall'">
-              {{ Number(e.pnl) >= 0 ? '+' : '' }}{{ e.pnl }}
-              <span class="text-[11px] opacity-70">({{ e.pnl_pct }}%)</span>
-            </span>
-            <span class="text-[11px] text-muted opacity-70">{{ e.reason }}</span>
-          </div>
-        </div>
-      </div>
-      <div v-else class="text-center text-xs text-muted py-8">
-        该筛选条件下没有成交记录（试试放宽日期范围）
-      </div>
+      <!-- ★ 2026-12-06（H1）：时间线渲染抽到 `TradeTimeline`（与总览页共用一份，
+           消掉两处各写的 dotClass/tagClass 与日分隔逻辑）。
+           ⚠️ 组件内竖轴 left:118px = 时间列 96 + gap 12 + 轴列中心 10，改宽度要同步。 -->
+      <TradeTimeline :events="tl.events" mode="full" :order="tlOrder" />
     </div>
 
     <!-- ══════════════════════════════════════════════════════════════════
@@ -375,7 +333,7 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import { getStockRealtime, searchStock, getTTradeSim, getTTradeTimeline } from '../api'
 import {
   useTradePlans, addPlan, removePlan, evaluatePlanStatus,
@@ -392,6 +350,8 @@ import { xqUrl } from '../composables/displayMeta'
 // ★ 2026-12-05：个股展示统一用 StockName（名称带代码、名称跳详情、代码跳雪球）
 //   规范见 .codebuddy/skills/个股展示规范 —— 手写 code/name 两段很容易漏代码。
 import StockName from '../components/StockName.vue'
+// ★ 2026-12-06（H1）：时间线统一组件（与交易总览页共用）
+import TradeTimeline from '../components/trade/TradeTimeline.vue'
 
 const router = useRouter()
 const { plans } = useTradePlans()
@@ -420,7 +380,11 @@ const summary = usePlansSummary(realtimeMap)
 //    · 股票代码
 //    · 类型      全部 / 仅模拟仓 / 仅做T
 // ══════════════════════════════════════════════════════════════════════════
-const view = ref('plans')
+// ★ 2026-12-06（H1 修复断点）：支持 `?view=timeline` 深链 ——
+//   此前交易总览页的"去时间线 →"落到本页，但默认 view='plans'，
+//   用户看到的是计划列表而非时间线（实际断点）。
+const _route = useRoute()
+const view = ref(_route.query.view === 'timeline' ? 'timeline' : 'plans')
 const tl = ref({ events: [], stats: { total: 0, sim_pnl: 0, t_pnl: 0 } })
 const tlLoading = ref(false)
 const tlFilter = reactive({ from: '', to: '', code: '', kinds: '', quick: 'all' })
@@ -438,10 +402,7 @@ const tlQuick = [
   { key: 'all', label: '全部', days: null },
 ]
 
-// 展示顺序：后端升序 → 需要降序时前端 reverse（浅拷贝，不改原数组）
-const tlEvents = computed(() =>
-  tlOrder.value === 'desc' ? (tl.value.events || []).slice().reverse()
-                           : (tl.value.events || []))
+// ★ 2026-12-06（H1）：`tlEvents` 已下沉到 `TradeTimeline`（`:order` 控制方向）
 
 function _localDate(d) {
   const p = (n) => String(n).padStart(2, '0')
@@ -509,37 +470,8 @@ async function loadTimeline() {
   }
 }
 
-function dotClass(kind) {
-  const m = {
-    sim_open: 'bg-sky-400',
-    sim_close: 'bg-sky-600',
-    t_open: 'bg-amber-400',
-    t_close: 'bg-emerald-400',
-  }
-  return m[kind] || 'bg-gray-500'
-}
-
-// 是否"某一天的第一条"（决定日期加粗 + 上方分隔线）
-//   时间线跨多天，只在**日期切换处**加视觉分隔；首条也算"一天的开始"（加粗）
-function isDayStart(i) {
-  // ★ 用**展示顺序**（tlEvents）：降序时"日分隔"也要跟着反过来
-  const arr = tlEvents.value
-  if (!arr.length || i < 0 || i >= arr.length) return false
-  if (i === 0) return true
-  const cur = String(arr[i].ts || '').slice(0, 10)
-  const prev = String(arr[i - 1].ts || '').slice(0, 10)
-  return cur !== prev
-}
-
-function tagClass(kind) {
-  const m = {
-    sim_open: 'bg-sky-500/15 text-sky-300',
-    sim_close: 'bg-sky-600/20 text-sky-200',
-    t_open: 'bg-amber-500/15 text-amber-300',
-    t_close: 'bg-emerald-500/15 text-emerald-300',
-  }
-  return m[kind] || 'bg-white/5 text-muted'
-}
+// ★ 2026-12-06（H1）：`dotClass` / `isDayStart` / `tagClass` 已下沉到
+//   `components/trade/TradeTimeline.vue`（唯一实现，避免两份配色漂移）。
 
 // 首次切到时间线才请求（不拖慢计划页首屏）
 watch(view, (v) => {
@@ -765,6 +697,10 @@ onMounted(() => {
   startTimer()
   // 从数据库同步交易计划
   import('../composables/useTradePlans.js').then(m => m.syncFromServer())
+  // ★ 2026-12-06（H1）：`?view=timeline` 深链进入时 `watch(view)` **不会触发**
+  //   （初始值就是 'timeline'，watch 非 immediate）⇒ 必须在这里主动加载一次，
+  //   否则页面是空的时间线。
+  if (view.value === 'timeline') loadTimeline()
 })
 onBeforeUnmount(() => { stopTimer() })
 </script>
