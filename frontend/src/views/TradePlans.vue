@@ -448,9 +448,15 @@ function _localDate(d) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
 }
 
-function applyQuick(key) {
+async function applyQuick(key) {
   const q = tlQuick.find((x) => x.key === key)
   tlFilter.quick = key
+  // ★ 2026-12-05 审查修复：首屏竞态 —— 用户切到时间线后立刻点"最近交易日"
+  //   时 `latest_day` 还没从后端拿到，原逻辑回退到"今天"⇒ 周末必空。
+  //   ⇒ 先等一次**无过滤**的 timeline 拿到 `latest_day` 再算日期。
+  if (key === 'latest' && !tl.value.latest_day) {
+    await loadTimeline()
+  }
   if (!q || q.days == null) {
     tlFilter.from = ''
     tlFilter.to = ''
@@ -492,7 +498,12 @@ async function loadTimeline() {
     }
   } catch (e) {
     console.error('loadTimeline failed', e)
-    tl.value = { events: [], stats: { total: 0, sim_pnl: 0, t_pnl: 0 } }
+    // ★ 2026-12-05 审查修复：失败时保留 `latest_day` —— 否则请求一失败
+    //   快捷按钮就退化回"今天"，周末必空（与成功分支的保留逻辑对齐）。
+    tl.value = {
+      events: [], stats: { total: 0, sim_pnl: 0, t_pnl: 0 },
+      latest_day: tl.value.latest_day || '',
+    }
   } finally {
     tlLoading.value = false
   }

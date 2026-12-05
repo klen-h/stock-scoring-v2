@@ -131,11 +131,54 @@
     </div>
 
     <!-- ── ① 我的池子 ── -->
-    <div v-show="tab === 'pool'" class="bg-card border border-border rounded-lg overflow-hidden">
-      <!-- ★ 2026-11-15（用户："按你建议来" ⇒ 清掉 19 只无底仓的票）：
-           空态必须说清"持仓不需要进池"，否则用户会以为池空 = 没有票被监控。 -->
-      <!-- ★ 2026-11-16：`poolList` 现在**含持仓** ⇒ 只有"既无持仓又无池"才走到这里 -->
+    <div v-show="tab === 'pool'" class="space-y-2">
+      <!-- ★★★ 2026-12-05（用户："我的池子增加状态筛选功能——持仓状态、做T状态、盈亏状态"）：
+           三个维度**正交**（可叠加），全部在前端 computed 里过滤，**零后端请求**。
+           - 持仓状态：真实持仓 / 模拟底仓 / 仅观察池（source 字段）
+           - 做T状态：今日可做 / 仓位不足 / 无底仓 / 不可行（feasible + buy_ok + shares）
+           - 盈亏状态：盈利 / 亏损 / 持平 / 无成本（cost 与实时价算，仅持仓有意义） -->
+      <div class="flex items-center gap-2 text-xs text-muted flex-wrap">
+        <input v-model.trim="poolKw" type="text" placeholder="按代码/名称筛选"
+               class="px-2 py-1 rounded bg-transparent border border-border text-xs
+                      text-gray-200 placeholder:text-muted focus:border-accent/50 outline-none w-40" />
+        <select v-model="poolHold" title="按持仓状态筛选"
+          class="px-2 py-1 rounded bg-transparent border border-border text-xs text-gray-200 outline-none">
+          <option value="all">全部持仓状态</option>
+          <option value="real">真实持仓</option>
+          <option value="sim">模拟底仓</option>
+          <option value="both">持仓+池</option>
+          <option value="watch">仅观察池</option>
+        </select>
+        <select v-model="poolT" title="按做T状态筛选"
+          class="px-2 py-1 rounded bg-transparent border border-border text-xs text-gray-200 outline-none">
+          <option value="all">全部做T状态</option>
+          <option value="ready">今日可做</option>
+          <option value="lack">仓位不足</option>
+          <option value="nobase">无底仓</option>
+          <option value="infeasible">不可行</option>
+        </select>
+        <select v-model="poolPnl" title="按盈亏状态筛选"
+          class="px-2 py-1 rounded bg-transparent border border-border text-xs text-gray-200 outline-none">
+          <option value="all">全部盈亏</option>
+          <option value="win">盈利</option>
+          <option value="lose">亏损</option>
+          <option value="flat">持平</option>
+          <option value="nocost">无成本</option>
+        </select>
+        <button v-if="poolKw || poolHold !== 'all' || poolT !== 'all' || poolPnl !== 'all'"
+          @click="poolKw = ''; poolHold = 'all'; poolT = 'all'; poolPnl = 'all'"
+          class="px-2 py-1 rounded border border-border text-[11px] hover:text-gray-200">
+          重置
+        </button>
+        <span>显示 {{ filteredPoolRows.length }} / {{ poolList.length }} 只</span>
+      </div>
+      <div class="bg-card border border-border rounded-lg overflow-hidden">
+      <!-- ★ 2026-12-05 审查修复：拆分两种空态 ——
+           ① 池子真空（`poolList` 为空）；② 有数据但筛选后为空。
+           ⚠️ v-if / v-else-if 必须**紧邻**（注释放 div 内部），否则 Vue 编译报错。 -->
       <div v-if="!poolList.length" class="p-4 text-xs text-muted space-y-1.5">
+        <!-- ★ 2026-11-15/16：空态必须说清"持仓不需要进池"，
+             且 `poolList` 含持仓 ⇒ 只有"既无持仓又无池"才走到这里。 -->
         <div>既没有持仓、也没有手动加入的标的 —— 做T 目前**没有任何监控对象**。</div>
         <div>
           <b class="text-gray-300">有持仓就会自动出现在这里</b>，不需要手动加池
@@ -146,6 +189,10 @@
           但<span class="text-amber-300">做T 必须有底仓</span>（A 股 T+1），
           无底仓的票只会显示「无底仓」，永远不会触发。
         </div>
+      </div>
+      <!-- ★ 2026-12-05：有数据但**筛选后为空** ⇒ 不能说"没有任何监控对象" -->
+      <div v-else-if="!filteredPoolRows.length" class="p-4 text-xs text-muted">
+        当前筛选条件下没有匹配的标的（共 {{ poolList.length }} 只在池中），试试重置筛选。
       </div>
       <table v-else class="w-full text-xs">
         <thead class="text-muted border-b border-border">
@@ -170,7 +217,7 @@
           </tr>
         </thead>
         <tbody>
-          <tr v-for="r in poolRows" :key="r.code" class="border-b border-border/50 hover:bg-white/5">
+          <tr v-for="r in filteredPoolRows" :key="r.code" class="border-b border-border/50 hover:bg-white/5">
             <!-- ★ 代码 → 雪球；名称 → 个股详情页（用户 2026-11-15 明确要求） -->
             <td class="px-3 py-1.5">
               <a :href="xqUrl(r.code)" target="_blank" rel="noopener"
@@ -250,6 +297,7 @@
           </tr>
         </tbody>
       </table>
+      </div>
     </div>
 
     <!-- ── ② 全市场可行 ── -->
@@ -264,7 +312,8 @@
           <option value="all">全部</option>
           <option value="pool">仅池内</option>
           <option value="notpool">仅池外</option>
-          <option value="noPlan">仅无预案</option>
+          <!-- ★ 2026-12-05 审查修复：移除"仅无预案" —— 后端 `/plans` 默认
+               only_feasible=True，marketPlans 全是可行预案，该选项永远返回空集。 -->
         </select>
         <select v-model="minSpace"
           class="px-2 py-1 rounded bg-transparent border border-border text-xs text-gray-200 outline-none">
@@ -640,6 +689,11 @@ const marketTotal = ref(0)
 const poolList = ref([])
 
 const kw = ref('')
+// ★★★ 2026-12-05（用户："我的池子增加状态筛选——持仓状态、做T状态、盈亏状态"）
+const poolKw = ref('')
+const poolHold = ref('all')   // all | real | sim | both | watch
+const poolT = ref('all')      // all | ready | lack | nobase | infeasible
+const poolPnl = ref('all')    // all | win | lose | flat | nocost
 // ★★★ 2026-12-05（用户："做T 交易台也做下筛选"）：
 //   原来只有代码/名称关键字一个维度，几十只票翻页很难定位。
 //   补三个正交维度：**池状态**（池内/池外/无预案）、**最小空间**、**排序方式**。
@@ -718,6 +772,8 @@ const poolRows = computed(() => {
       //   ⚠️ 必须显式写，否则被 `...p`（预案行，没有 source）覆盖掉。
       source: x.source || 'pool',
       shares: x.shares,
+      // ★ 2026-12-05：成本 ⇒ 盈亏筛选（后端 get_pool 已带出）
+      cost: x.cost,
       feasible: !!p,
       // 现价优先用**实时价**（`price_ref` 是预案生成时的收盘价，盘中已过时）
       price: qq.price != null ? qq.price : (p ? p.price_ref : null),
@@ -727,15 +783,54 @@ const poolRows = computed(() => {
   })
 })
 
+// ★★★ 2026-12-05（用户："我的池子增加状态筛选"）：三维度正交过滤
+const filteredPoolRows = computed(() => {
+  const k = poolKw.value.trim().toLowerCase()
+  const rows = poolRows.value.filter((r) => {
+    if (k && !(String(r.code).includes(k) || String(r.name || '').toLowerCase().includes(k))) return false
+    // ① 持仓状态
+    if (poolHold.value !== 'all') {
+      const src = r.source || 'pool'
+      if (poolHold.value === 'real' && !['holding', 'both'].includes(src)) return false
+      if (poolHold.value === 'sim' && src !== 'sim') return false
+      if (poolHold.value === 'both' && src !== 'both') return false
+      if (poolHold.value === 'watch' && ['holding', 'sim', 'both'].includes(src)) return false
+    }
+    // ② 做T状态（与表格"状态"列口径完全一致）
+    if (poolT.value !== 'all') {
+      const st = !r.feasible ? 'infeasible'
+        : r.buy_ok === false ? (Number(r.base_shares) > 0 ? 'lack' : 'nobase')
+        : 'ready'
+      if (st !== poolT.value) return false
+    }
+    // ③ 盈亏状态（仅对有成本、有现价的持仓行有意义）
+    if (poolPnl.value !== 'all') {
+      const cost = Number(r.cost || 0)
+      const price = Number(r.price || 0)
+      const hasCost = cost > 0 && Number(r.shares) > 0 && price > 0
+      if (!hasCost) {
+        if (poolPnl.value !== 'nocost') return false
+      } else {
+        const pnl = (price - cost) * Number(r.shares)
+        const pct = (price / cost - 1) * 100
+        if (poolPnl.value === 'win' && pnl <= 0) return false
+        if (poolPnl.value === 'lose' && pnl >= 0) return false
+        if (poolPnl.value === 'flat' && Math.abs(pct) >= 0.01) return false
+        if (poolPnl.value === 'nocost') return false
+      }
+    }
+    return true
+  })
+  return rows
+})
+
 const filteredMarket = computed(() => {
   const k = kw.value.trim()
   const sp = Number(minSpace.value) || 0
-  const NO_PLAN = '今日无可行预案（空间不足或数据缺失）'
   const arr = marketPlans.value.filter((p) => {
     if (k && !(String(p.code).includes(k) || String(p.name || '').includes(k))) return false
     if (mkFilter.value === 'pool' && !poolCodes.value.has(p.code)) return false
     if (mkFilter.value === 'notpool' && poolCodes.value.has(p.code)) return false
-    if (mkFilter.value === 'noPlan' && String(p.reason || '') !== NO_PLAN) return false
     if (sp > 0 && Number(p.space_pct || 0) < sp) return false
     return true
   })

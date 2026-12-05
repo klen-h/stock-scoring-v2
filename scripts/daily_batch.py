@@ -2856,10 +2856,17 @@ def main():
             #   代价：每失败一次一次 upsert（几十字节），可忽略。
             try:
                 if args.tasks.strip() == "all" or _resume_names:
+                    # ★★★ 2026-12-05 审查修复：**必须与"成功落库"同一真值源**。
+                    #   原来写 `failed_tasks=[_n for _n,_d,_e in fail_list]`（只含
+                    #   **已失败**的），会漏掉"还没跑到"的任务：
+                    #     t1 成功→清单=t2..t63 ✓ → t2 失败→清单被覆盖成 [t2] ✗
+                    #     → 进程被 kill → 下次只重跑 t2，**t3..t63 永久漏跑**。
+                    #   悲观初始化后，正确语义永远是「全量 − 已成功」，
+                    #   无论触发点是"成功"还是"失败"。
                     _mark_batch_done(
-                        _batch_trading_day().isoformat(), len(ok_list),
-                        n_fail=len(fail_list),
-                        failed_tasks=[_n for _n, _d, _e in fail_list],
+                        _batch_trading_day().isoformat(), len(_ok_names),
+                        n_fail=len(names) - len(_ok_names),
+                        failed_tasks=[_n for _n in names if _n not in _ok_names],
                         total=len(names))
             except Exception as _e2:
                 print(f"  [batch_runs] 失败清单落库出错（忽略）: {str(_e2)[:60]}")

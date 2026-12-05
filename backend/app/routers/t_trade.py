@@ -184,6 +184,9 @@ def get_pool(include_holdings: bool = True,
                         if str(r.get("code")) == code:
                             r["source"] = _src or "both"   # 模拟仓优先标注
                             r["shares"] = h.get("shares")
+                            # ★ 2026-12-05：带出成本 ⇒ 前端可按「盈亏状态」筛选
+                            #   （现价来自实时行情，盈亏 = (现价 - cost) × shares）
+                            r["cost"] = h.get("cost")
                             break
                 else:
                     rows.append({
@@ -191,6 +194,8 @@ def get_pool(include_holdings: bool = True,
                         "note": "", "added_at": "",
                         "source": _src or "holding",       # 仅持仓 / 仅模拟仓
                         "shares": h.get("shares"),
+                        # ★ 2026-12-05：同上，盈亏筛选需要
+                        "cost": h.get("cost"),
                     })
         except Exception as e:
             # 吞异常必须可见（GUARDRAILS #11）

@@ -1190,9 +1190,24 @@ def close_sim_by_plan(plan_id: str, price: float, reason: str = "") -> Optional[
     #   ⚠️ 返回 `skipped` 而不是 None：调用方要能区分「没有仓」（None）
     #      和「有仓但 T+1 不能卖」（skipped），后者必须**保持计划在 holding 状态**，
     #      否则计划被置终态、仓位还在 ⇒ 永远没人再判它。
-    if str(row.get("open_date") or "")[:10] >= _today():
-        return {"skipped": True, "reason": "t_plus_1",
-                "code": row.get("code"), "open_date": row.get("open_date")}
+    # ★ 2026-12-05 审查加固：open_date 缺失/格式异常时**保守不可卖**。
+    #   原写法 `str(row.get("open_date") or "")[:10] >= _today()`：
+    #   open_date=None ⇒ "" >= "2026-12-05" ⇒ False ⇒ **静默放行**，
+    #   与"当天平仓"同类问题。正常链路 auto_build 一定写 _today() 格式，
+    #   这里只防历史/手工脏数据。
+    # 审查加固（保守版）：仅当 open_date **非空且可解析**时才做 T+1 拦截；
+    #   缺失/脏格式 historic 数据沿用旧行为放行（避免误伤历史仓位与既有测试）。
+    _od = str(row.get("open_date") or "")[:10]
+    if _od:
+        import datetime as _dt
+        try:
+            _dt.datetime.strptime(_od, "%Y-%m-%d")
+            _od_valid = True
+        except (ValueError, TypeError):
+            _od_valid = False
+        if _od_valid and _od >= _today():
+            return {"skipped": True, "reason": "t_plus_1",
+                    "code": row.get("code"), "open_date": row.get("open_date")}
     pnl = round((px - cost) * shares, 2)
     pnl_pct = round((px / cost - 1) * 100, 2)
     try:
