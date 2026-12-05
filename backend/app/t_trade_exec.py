@@ -67,6 +67,35 @@ def _today() -> str:
     return flash_rules.beijing_now().strftime("%Y-%m-%d")
 
 
+def _latest_bar_day() -> str:
+    """`backtest_prices` 里最新的交易日（= 数据包中最新的那天）。
+
+    ★★★ 2026-12-05（用户："修 t_plans 重复落库"）：
+      **根因不是重复落库，是"计划日期"与"数据日期"脱钩。**
+      `scan_market` 原来用 `plan_date = _today()`，但日批 20:43 跑时数据包
+      常常还没更新到当天 ⇒ 用**前一天的 K 线**算，却存成**今天**的日期。
+      次日数据到位再跑一次 ⇒ 存成**明天**的日期。两份内容完全相同
+      （实测 `support+resistance+price_ref` 全同的有 **1853 组**），
+      回测时被当成两次独立机会 ⇒ **样本量虚高约 1.7 倍**。
+      周末跑更明显：实测 **2026-11-15（周日）落了 368 条**。
+
+      ⇒ 改用"数据里最新那天"作为 `plan_date`：
+        · 数据没更新 ⇒ 落到上一个交易日 ⇒ 靠主键 `code|plan_date` **覆盖**同一行
+        · 周末跑 ⇒ 自然落到周五 ⇒ 与周五的计划覆盖，不会新增周日行
+        · 数据已更新 ⇒ 就是当天，与原来行为一致
+      ⚠️ 主键 `id = "{code}|{plan_date}"` 和唯一索引 `uq_t_plan_code_day`
+        都已存在（`ensure_tables`），**幂等性本来就有，缺的只是正确的日期**。
+    """
+    try:
+        r = db.fetch_one("SELECT MAX(date) AS d FROM backtest_prices")
+        v = str((r or {}).get("d") or "")[:10]
+        if v:
+            return v
+    except Exception as e:
+        print(f"[t-trade] latest_bar_day failed（回退到今天）: {str(e)[:60]}")
+    return _today()
+
+
 def ensure_tables() -> None:
     """幂等建表（新部署走 schema.sql，老库自动补）。"""
     global _ready
@@ -375,7 +404,8 @@ def scan_market(day: str = None, min_bars: int = 120,
     ensure_tables()
     from app import t_trade
 
-    d = day or _today()
+    # ★ 2026-12-05：用**数据最新日期**而不是"今天"（见 `_latest_bar_day` 注释）
+    d = day or _latest_bar_day()
     t0 = _now()
     rows = db.fetch(
         "SELECT code, name, COUNT(1) AS n FROM backtest_prices "
@@ -831,7 +861,9 @@ def auto_build_plans(day: str = None, top: int = None,
     ensure_tables()
     if not _T_AUTO_PLAN:
         return {"ok": True, "skipped": "T_AUTO_PLAN=0", "built": []}
-    d = day or _today()
+    # ★ 2026-12-05：与 `scan_market` 同口径 —— 都按**数据最新日期**取计划，
+    #   否则数据未更新时会查不到刚写的那批（date 对不上）。
+    d = day or _latest_bar_day()
     limit = max(1, int(top or AUTO_PLAN_TOP))
 
     try:
