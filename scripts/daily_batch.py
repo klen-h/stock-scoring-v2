@@ -2786,6 +2786,26 @@ def main():
         signal.signal(signal.SIGALRM, _on_alarm)
 
     ok_list, fail_list = [], []
+    # ★★ 2026-12-05（用户：\"只对失败的进行重跑即可\"）：
+    #   **悲观初始化** —— 开跑前先把「全部任务」写成失败清单，
+    #   每成功一个就从清单里移除。
+    #   目的：workflow 有 180 分钟上限，整批跑到一半被 kill 时
+    #   收尾代码/except 都执行不到 ⇒ 失败清单丢失 ⇒ 下次只能全量重来。
+    #   有了悲观初始化，被 kill 时清单里剩下的就是\"没跑完/失败\"的，
+    #   下次增量重跑天然正确。
+    #   ⚠️ 代价：每个任务成功一次 upsert（63 次 × 几十字节 ≈ 0.3s，可忽略）。
+    _full_run = args.tasks.strip() == "all" or bool(_resume_names)
+    _ok_names: set = set()
+    if _full_run:
+        try:
+            _mark_batch_done(_batch_trading_day().isoformat(), 0,
+                             n_fail=len(names), failed_tasks=list(names),
+                             total=len(names))
+            print(f"  [batch_runs] 已登记 {len(names)} 个待跑任务"
+                  f"（中断后可增量续跑）")
+        except Exception as _e0:
+            print(f"  [batch_runs] 初始化失败（忽略）: {str(_e0)[:60]}")
+
     for i, name in enumerate(names, 1):
         fn, desc = TASKS[name]
         print(f"\n[{i}/{len(names)}] {desc}...", flush=True)
@@ -2803,6 +2823,17 @@ def main():
             #   desc 是中文展示文案，不能当任务键反查 TASKS。
             ok_list.append((name, desc, cost))
             print(f"  ✅ {desc} 完成（{cost:.0f}s）: {summary}", flush=True)
+            # ★ 成功 ⇒ 从待跑清单移除（见循环前的「悲观初始化」注释）。
+            _ok_names.add(name)
+            if _full_run:
+                try:
+                    _mark_batch_done(
+                        _batch_trading_day().isoformat(), len(_ok_names),
+                        n_fail=len(names) - len(_ok_names),
+                        failed_tasks=[n for n in names if n not in _ok_names],
+                        total=len(names))
+                except Exception as _e3:
+                    print(f"  [batch_runs] 进度落库出错（忽略）: {str(_e3)[:60]}")
             # ★★ 2026-10-26（⑦ 推广 sync_meta）：每个任务**成功后**统一打版本号。
             #   key=任务名；note 以**数据日**开头（与 pattern_scan / mainflow / defensive_group
             #   同一约定：消费方 note[:10] 即数据日），后接结果摘要（截 160 字）。
@@ -2848,7 +2879,8 @@ def main():
 
     _day_now = _batch_trading_day().isoformat()
     # 「全量」包括：--tasks all，或本轮是增量续跑（续跑跑完也要更新标记）
-    _is_full = args.tasks.strip() == "all" or bool(_resume_names)
+    #   —— 与循环前的 `_full_run` 同一判定，避免两处口径漂移。
+    _is_full = _full_run
 
     if fail_list:
         lines = "\n".join(f"> {d}：{e}" for _n, d, e in fail_list)
@@ -2870,6 +2902,27 @@ def main():
     #   ⚠️ 只在**全量/续跑**时写：单任务重算不代表整批完成。
     if _is_full:
         _mark_batch_done(_day_now, len(ok_list), n_fail=0, total=len(names))
+    # ★★ 2026-12-05：**单任务补跑也要清理待跑清单**，否则清单永远不空 ⇒
+    #   下次还会把已经补成功的任务再跑一遍。
+    #   例：CI 打印"未完成: strategy_scan"，用户执行
+    #       `--tasks strategy_scan` 补跑成功 ⇒ 这里把它从清单移除；
+    #       清单空了自然 n_fail=0 ⇒ 下次触发走"已完成"守卫，不会再跑。
+    elif _ok_names:
+        try:
+            from app.database import db
+            _cur = _failed_tasks_of(_day_now)
+            _rest = [t for t in _cur if t not in _ok_names]
+            if _rest != _cur:
+                _row = db.fetch_one(
+                    "SELECT n_ok, total FROM batch_runs WHERE data_day = %s",
+                    (_day_now,)) or {}
+                _mark_batch_done(_day_now, int(_row.get("n_ok") or 0),
+                                 n_fail=len(_rest), failed_tasks=_rest,
+                                 total=_row.get("total"))
+                print(f"  [batch_runs] 已从待跑清单移除 {len(_cur) - len(_rest)} 个"
+                      f"（剩 {len(_rest)} 个）")
+        except Exception as _e4:
+            print(f"  [batch_runs] 清理清单出错（忽略）: {str(_e4)[:60]}")
     return 0
 
 

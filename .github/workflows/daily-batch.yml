@@ -215,6 +215,48 @@ jobs:
             --tasks ${{ github.event.inputs.tasks || 'all' }} \
             ${{ github.event.inputs.force == 'true' && '--force' || '' }}
 
+      # ★★★ 2026-12-05（用户："12-04 19:06 的战法失败，但第二天重新全跑，
+      #   流量消耗翻倍，只对失败的进行重跑即可"）：
+      #   **中断兜底** —— 日批被 kill（180 分钟上限 / OOM）时，脚本的 `except`
+      #   和收尾代码都执行不到，但脚本开头已做「悲观初始化」（把全部任务登记成
+      #   待跑，每成功一个移除）⇒ `batch_runs.failed_tasks` 里剩下的就是
+      #   **没跑完/失败的** ⇒ 这里把它打印出来，并给出精确的补跑命令。
+      #   ⚠️ `continue-on-error: true`：这步只是"打印线索"，它自己挂了不该
+      #      把原本的失败原因（真正的问题）盖掉。
+      - name: 中断兜底（打印未完成任务）
+        if: failure()
+        continue-on-error: true
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          cd backend
+          python - <<'PYEOF'
+          import sys
+          sys.path.insert(0, '.')
+          try:
+              from app.database import db
+              r = db.fetch_one(
+                  "SELECT data_day, n_ok, n_fail, failed_tasks, total "
+                  "FROM batch_runs ORDER BY data_day DESC LIMIT 1")
+          except Exception as e:
+              print("读取 batch_runs 失败（不影响结论）:", str(e)[:100])
+              sys.exit(0)
+          if not r:
+              print("batch_runs 无记录 —— 日批可能还没开跑就失败了")
+              sys.exit(0)
+          tasks = [t for t in str(r.get("failed_tasks") or "").split(",") if t]
+          print("数据日 %s：已成功 %s / 共 %s，未完成 %d 个"
+                % (r.get("data_day"), r.get("n_ok"), r.get("total"), len(tasks)))
+          if tasks:
+              print("未完成: " + ", ".join(tasks))
+              print("补跑（只跑这些，不必全量）:")
+              print("  python scripts/daily_batch.py --tasks " + ",".join(tasks))
+              print("::error::%d 个任务未完成 ⇒ 可用 --resume 或 --tasks 增量补跑"
+                    % len(tasks))
+          else:
+              print("清单为空 —— 失败发生在收尾/推送阶段，数据大概率完整")
+          PYEOF
+
       # ★★ 2026-09-26（用户："我的方案是日批 actions 完成的时候发到企微，**而不是轮询的方式**"）
       #   日批跑完**主动回调**后端 ⇒ 后端即时推一条企微「复盘已就绪」（**事件驱动、零轮询**）。
       #   演进留档：① 前端页面自己重试 → 用户否决"不要让页面自己等"；
