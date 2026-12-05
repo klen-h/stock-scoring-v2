@@ -1134,6 +1134,21 @@ function renderKline() {
   const volumes = klineData.value.map(d => d.volume)
   const colors = klineData.value.map(d => d.close >= d.open ? '#ef4444' : '#22c55e')
 
+  // ★★★ 2026-12-05（用户截图：601398 日K close=9.16，但 MA5=6.718）：
+  //   **根因：K 线与指标接口取的根数不同 ⇒ 按 index 配对整体错位。**
+  //   - `/stock/kline`   → `get_kline(count=300)`（默认 300 根）
+  //   - `/stock/technical`→ `get_kline(count=500)`（写死 500 根）
+  //   `renderKline` 里 `technicalData.map(d => d.ma5)` 直接按 index 配到
+  //   300 根的 category 轴上 ⇒ 取到的是 500 根里的**前 300 根**（2024~2025 的
+  //   旧价位），所以 MA5 显示 6.718 而不是 9.082。
+  //   ⇒ 改成**按日期对齐**（technical 建 Map，K 线逐根查），与根数无关。
+  //   本地包路径 `technical === klines`（天然同轴），按日期对齐同样正确。
+  const _tdMap = new Map((technicalData.value || []).map(d => [d.date, d]))
+  const tdAt = (key) => dates.map(dt => {
+    const d = _tdMap.get(dt)
+    return d ? d[key] : null
+  })
+
   // containLabel：由 ECharts 自动为 Y 轴刻度文本预留空间。用百分比边距时，
   // 标签宽度不参与计算，窄容器下标签会挤占绘图区、宽容器下又留出大片空白
   const gridCfg = [{ left: 8, right: 16, top: 26, height: '52%', containLabel: true }]
@@ -1218,15 +1233,15 @@ function renderKline() {
   if (activeIndicators.value.includes('ma') && technicalData.value.length) {
     const maColors = ['#f59e0b', '#8b5cf6', '#06b6d4', '#ec4899']
     ;['ma5','ma10','ma20','ma60'].forEach((key, i) => {
-      seriesCfg.push({ name: key.toUpperCase(), type: 'line', xAxisIndex: 0, yAxisIndex: 0, data: technicalData.value.map(d => d[key]), lineStyle: { color: maColors[i], width: 1 }, symbol: 'none' })
+      seriesCfg.push({ name: key.toUpperCase(), type: 'line', xAxisIndex: 0, yAxisIndex: 0, data: tdAt(key), lineStyle: { color: maColors[i], width: 1 }, symbol: 'none' })
     })
   }
 
   if (activeIndicators.value.includes('boll') && technicalData.value.length) {
     seriesCfg.push(
-      { name: 'BOLL上', type: 'line', xAxisIndex: 0, yAxisIndex: 0, data: technicalData.value.map(d => d.boll_upper), lineStyle: { color: '#6366f1', width: 1, type: 'dashed' }, symbol: 'none' },
-      { name: 'BOLL中', type: 'line', xAxisIndex: 0, yAxisIndex: 0, data: technicalData.value.map(d => d.boll_mid), lineStyle: { color: '#6366f1', width: 1 }, symbol: 'none' },
-      { name: 'BOLL下', type: 'line', xAxisIndex: 0, yAxisIndex: 0, data: technicalData.value.map(d => d.boll_lower), lineStyle: { color: '#6366f1', width: 1, type: 'dashed' }, symbol: 'none' },
+      { name: 'BOLL上', type: 'line', xAxisIndex: 0, yAxisIndex: 0, data: tdAt('boll_upper'), lineStyle: { color: '#6366f1', width: 1, type: 'dashed' }, symbol: 'none' },
+      { name: 'BOLL中', type: 'line', xAxisIndex: 0, yAxisIndex: 0, data: tdAt('boll_mid'), lineStyle: { color: '#6366f1', width: 1 }, symbol: 'none' },
+      { name: 'BOLL下', type: 'line', xAxisIndex: 0, yAxisIndex: 0, data: tdAt('boll_lower'), lineStyle: { color: '#6366f1', width: 1, type: 'dashed' }, symbol: 'none' },
     )
   }
 
@@ -1243,9 +1258,10 @@ function renderKline() {
     xAxisCfg.push({ type: 'category', data: dates, gridIndex: gridIdx, axisLabel: { fontSize: 10 }, boundaryGap: true })
     yAxisCfg.push({ type: 'value', gridIndex: gridIdx, scale: true, splitLine: { show: false }, axisLabel: { show: false } })
     seriesCfg.push(
-      { name: 'DIF', type: 'line', xAxisIndex: gridIdx, yAxisIndex: gridIdx, data: technicalData.value.map(d => d.dif), lineStyle: { color: '#f59e0b', width: 1 }, symbol: 'none' },
-      { name: 'DEA', type: 'line', xAxisIndex: gridIdx, yAxisIndex: gridIdx, data: technicalData.value.map(d => d.dea), lineStyle: { color: '#8b5cf6', width: 1 }, symbol: 'none' },
-      { name: 'MACD', type: 'bar', xAxisIndex: gridIdx, yAxisIndex: gridIdx, data: technicalData.value.map(d => ({ value: d.macd, itemStyle: { color: d.macd >= 0 ? '#ef4444' : '#22c55e' } })), barMaxWidth: 3 },
+      { name: 'DIF', type: 'line', xAxisIndex: gridIdx, yAxisIndex: gridIdx, data: tdAt('dif'), lineStyle: { color: '#f59e0b', width: 1 }, symbol: 'none' },
+      { name: 'DEA', type: 'line', xAxisIndex: gridIdx, yAxisIndex: gridIdx, data: tdAt('dea'), lineStyle: { color: '#8b5cf6', width: 1 }, symbol: 'none' },
+      // ★ MACD 柱要带颜色 ⇒ 在**按日期对齐后的数组**上包一层（不能直接对原始 map 改）
+      { name: 'MACD', type: 'bar', xAxisIndex: gridIdx, yAxisIndex: gridIdx, data: tdAt('macd').map(v => ({ value: v, itemStyle: { color: v >= 0 ? '#ef4444' : '#22c55e' } })), barMaxWidth: 3 },
     )
     gridIdx++
   }
