@@ -175,7 +175,13 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import * as echarts from 'echarts'
-import { getMarketOverview, getIndexKline, getMarketTemperature, getMacroSnapshot, getMacroDaily, getFlashDiagnosis, getSystemStatus, getSystemMemory, getDbUsage } from '../api'
+import { getIndexKline, getMacroSnapshot, getMacroDaily, getSystemStatus, getSystemMemory, getDbUsage } from '../api'
+// ★ 2026-12-06（H4）：市场状态共享缓存（同名函数，调用处零改动）
+import {
+  getMarketOverviewCached as getMarketOverview,
+  getMarketTemperatureCached as getMarketTemperature,
+  getFlashDiagnosisCached as getFlashDiagnosis,
+} from '../composables/useMarketSessionState'
 
 const overview = ref({ indices: [], stats: {} })
 const sysStatus = ref(null)

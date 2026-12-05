@@ -524,7 +524,9 @@ import {
   exportJSON, importJSON, usePortfolio, ALERT_CONFIG,
   isTradingTime, getRefreshInterval,
 } from '../composables/usePortfolio'
-import { getMarketTemperature, getUserPositionSizing, getUserExitAdvice } from '../api'
+import { getUserPositionSizing, getUserExitAdvice } from '../api'
+// ★ 2026-12-06（H4）：市场温度共享缓存（本页只读它做仓位建议）
+import { getMarketTemperatureCached as getMarketTemperature } from '../composables/useMarketSessionState'
 // ★ 2026-09-27 数据可信度标注（出场阈值属规则设定，未见回测 ⇒ 如实标「未验证」）
 import { useVerification, STATUS_STYLE, verifyTip } from '../composables/useVerification'
 import {

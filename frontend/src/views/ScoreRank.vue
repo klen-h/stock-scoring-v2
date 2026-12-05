@@ -1505,14 +1505,16 @@
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { upsertUserWatch, getUserWatchlist } from '../api'
-import { getScoreTop, getScoreBottom, getScoreBySignal, getMarketTemperature, getBatchPrices, getBacktest, getSectorIndustry, getIndustryFlow, getWeightAdvice, getAnomalies, getRankingPersistence, checkExitAlerts, getKlineCacheStatus, triggerDailyBatch, getSnapshots, captureScoreSnapshot, getShadowRank, getShadowDefensive, getDefensiveGroup, getGateWatch, getBatchIndustry, getPortfolioRadar, getPushLog, getRadarAnalysis,
-  // ★ 2026-09-25 修复：`checkMarketAlerts()` 一直在调 `getMarketOverview()` 却**从未 import**
-  //   ⇒ 运行时抛 ReferenceError 被 `try/catch` 吞掉 ⇒ `marketAlerts` 恒为空数组
-  //   ⇒ **异动监控的市场警示规则（_ALERT_RULES）从来没生效过**，且构建/日志都看不出。
-  //   （同一类问题在 Workbench.vue 的 getSectorSnapshot 上也存在过，已一并修。）
-  getMarketOverview,
+import { getScoreTop, getScoreBottom, getScoreBySignal, getBatchPrices, getBacktest, getSectorIndustry, getIndustryFlow, getWeightAdvice, getAnomalies, getRankingPersistence, checkExitAlerts, getKlineCacheStatus, triggerDailyBatch, getSnapshots, captureScoreSnapshot, getShadowRank, getShadowDefensive, getDefensiveGroup, getGateWatch, getBatchIndustry, getPortfolioRadar, getPushLog, getRadarAnalysis,
   getPatternScan, getPatternWatch, addPatternWatch, updatePatternWatch, deletePatternWatch,
   getPatternConfig, getPatternHighlightCodes, getSectorStrength } from '../api'
+// ★ 2026-12-06（H4）：市场状态共享缓存（同名函数，调用处零改动）
+//   ⚠️ `getMarketOverview` 此前曾漏 import 导致 `checkMarketAlerts` 静默失效，
+//      现在从本模块导入，**不要再删这一行**。
+import {
+  getMarketOverviewCached as getMarketOverview,
+  getMarketTemperatureCached as getMarketTemperature,
+} from '../composables/useMarketSessionState'
 import { xqUrl } from '../composables/displayMeta'
 // ★ 2026-10-08 P3：异动分析入口（共享组件；工作台观察池 import 同一份，防两处漂移）
 import AnomalyEntry from '../components/AnomalyEntry.vue'

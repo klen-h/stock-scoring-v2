@@ -3844,6 +3844,13 @@ import { useObsAIReview } from '../composables/useObsAIReview'
 import { useScenarioEvents } from '../composables/useScenarioEvents'
 // ★ 2026-12-05（P1）：做T summary 三页共享缓存
 import { useTTradeSummary } from '../composables/useTTradeSummary'
+// ★ 2026-12-06（H4）：市场状态共享缓存（同名函数，调用处零改动）
+import {
+  getMarketOverviewCached as getMarketOverview,
+  getMarketTemperatureCached as getMarketTemperature,
+  getFlashDiagnosisCached as getFlashDiagnosis,
+  getCalendarCached as getCalendar,
+} from '../composables/useMarketSessionState'
 import { _dayCache, _dayCached, _dayMark } from '../utils/dayCache'
 import TodoCard from '../components/workbench/TodoCard.vue'
 // ★ 2026-11-28：决策卡新增「政策脉冲 / 盯盘 / 协议」三块里要展示个股（名称带代码）
@@ -3924,9 +3931,9 @@ import {
   // ★ 2026-09-30：**系统自洽性审查（LLM）** —— 与 `getPushLog` **同源**（都基于今日提示集合），
   //   接口早就在（`ScoreRank.vue` 一直在用），本轮接进工作台右栏**同一张**时间线卡内。
   getRadarAnalysis,
-  getMarketOverview, getMarketTemperature, getMarketRegime, getMarketEvents,
+  getMarketRegime, getMarketEvents,
   getDailyReport, getSystemStatus, getSystemMemory, getDbUsage,
-  getMacroDaily, getMacroSnapshot, getFlashDiagnosis, getCalendar,
+  getMacroDaily, getMacroSnapshot,
   getWorkbenchDecisionCard,
   // ★ 2026-10-22：盘中变化检测器（8 档规则采样，零 LLM）
   getWorkbenchScan, getWorkbenchScanSummary,

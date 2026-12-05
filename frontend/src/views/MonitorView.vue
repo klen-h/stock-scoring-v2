@@ -529,7 +529,9 @@
 import { ref, computed, onMounted } from 'vue'
 // ★ 2026-10-11（L1）：markdown 渲染器收拢为全站唯一实例（本文件另有"剥离信号 JSON"包装）
 import { renderMd as renderMdRaw } from '../composables/markdown'
-import { getFlashStatus, getFlashDiagnosis, getFlashEvents, getFlashReviewHistory, runFlashReview, getFlashSignals, getFlashAudit, triggerFlashIngest, searchFlash, reclassifyFlash } from '../api'
+import { getFlashStatus, getFlashEvents, getFlashReviewHistory, runFlashReview, getFlashSignals, getFlashAudit, triggerFlashIngest, searchFlash, reclassifyFlash } from '../api'
+// ★ 2026-12-06（H4）：LLM 诊断共享缓存（工作台/数据中心/本页共用一份，TTL 120s）
+import { getFlashDiagnosisCached as getFlashDiagnosis } from '../composables/useMarketSessionState'
 // 【2026-09-12】原状态条上的「浏览器镜像」显示已随镜像退役移除
 
 
