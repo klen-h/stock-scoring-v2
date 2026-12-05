@@ -112,11 +112,19 @@
            ⇒ 改用 **flex 布局**（时间列/轴列/内容列三等分），不再依赖绝对定位；
               通长竖轴由外层一个 absolute 元素画（`left: 70px` = 48 + 12 + 10，精确对齐轴列中心）。 -->
       <div v-if="tl.events.length" class="relative">
-        <div class="absolute top-0 bottom-0 w-px bg-border/70" style="left: 70px"></div>
-        <div v-for="(e, i) in tl.events" :key="i" class="flex items-start gap-3 py-2">
-          <!-- 时间列（时:分） -->
-          <span class="w-12 shrink-0 text-right font-mono text-[12px] text-muted leading-6 tabular-nums">
-            {{ String(e.ts).slice(11, 16) }}
+        <!-- 竖轴位置 = 时间列宽 96px + gap 12px + 轴列中心 10px = 118px -->
+        <div class="absolute top-0 bottom-0 w-px bg-border/70" style="left: 118px"></div>
+        <div v-for="(e, i) in tl.events" :key="i"
+             class="flex items-start gap-3 py-2"
+             :class="i > 0 && isDayStart(i) ? 'border-t border-border/40 mt-1 pt-2' : ''">
+          <!-- 时间列：**日期 + 时分**（`MM-DD HH:MM`）
+               ★ 2026-12-05（用户："时分不够，日期也加上"）：
+                 时间线跨多天（11-25 ~ 12-04），只给 `HH:MM` 完全分不清哪天。
+                 `slice(5,16)` = "2026-11-25 09:30:16" → "11-25 09:30"。
+                 每天的第一条：日期列**加粗** + 上方分隔线（跨日一眼可辨）。 -->
+          <span class="w-24 shrink-0 text-right font-mono text-[12px] leading-6 tabular-nums"
+                :class="isDayStart(i) ? 'text-gray-200 font-semibold' : 'text-muted'">
+            {{ String(e.ts).slice(5, 16) }}
           </span>
           <!-- 轴列：圆点居中于竖轴 -->
           <span class="w-5 shrink-0 flex justify-center">
@@ -476,6 +484,17 @@ function dotClass(kind) {
     t_close: 'bg-emerald-400',
   }
   return m[kind] || 'bg-gray-500'
+}
+
+// 是否"某一天的第一条"（决定日期加粗 + 上方分隔线）
+//   时间线跨多天，只在**日期切换处**加视觉分隔；首条也算"一天的开始"（加粗）
+function isDayStart(i) {
+  const arr = tl.value.events
+  if (!arr.length || i < 0 || i >= arr.length) return false
+  if (i === 0) return true
+  const cur = String(arr[i].ts || '').slice(0, 10)
+  const prev = String(arr[i - 1].ts || '').slice(0, 10)
+  return cur !== prev
 }
 
 function tagClass(kind) {
