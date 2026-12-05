@@ -11,6 +11,11 @@
           </p>
         </div>
         <div class="flex gap-2">
+          <!-- ★ 2026-12-06（L1）：本页回答"会怎样"，动作协议回答"触发后第一步做什么"，
+               两页此前只在各自头部文字里互相提及，没有任何可点击的跳转。 -->
+          <router-link to="/protocols" target="_blank" rel="noopener"
+            class="px-3 py-1.5 rounded text-xs border border-border text-muted hover:text-accent hover:border-accent/40 transition-colors"
+            title="推演成立后，第一步该做什么">去动作协议 →</router-link>
           <button @click="openCreate"
             class="px-3 py-1.5 rounded text-xs bg-accent/15 text-accent border border-accent/30 hover:bg-accent/25 transition-colors">
             ＋ 登记推演

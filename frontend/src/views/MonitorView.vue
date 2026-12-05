@@ -315,6 +315,24 @@
 
     <!-- ══════════ Tab 3: 信号跟踪 ══════════ -->
     <div v-if="activeTab === 'signals'" class="space-y-4">
+      <!-- ★★★ 2026-12-06（M2 降级版）：**信号源导航**。
+           本站的"信号"分散在 5 处，且**语义不同、不能强行合并成一张表**：
+             · 本页 = ETF 方向信号（有方向/入场/止损/止盈/状态机）
+             · 战法 = 个股形态命中（一次性扫描结果）
+             · 盯盘 = 盘中事件（突破/跌破/大单）
+             · 异动 = 个股异动信号（单票）
+             · 闸门 = 评分 ready 状态（不是事件）
+           统一字段会抹平这些差异 ⇒ 这里只做**指路**，不合并数据。 -->
+      <div class="bg-card border border-border rounded-lg px-3 py-2 flex items-center gap-2 flex-wrap text-[11px]">
+        <span class="text-muted">本站共 5 类信号，本页是「ETF 方向信号」：</span>
+        <router-link to="/strategies" target="_blank" rel="noopener"
+          class="text-accent hover:underline">战法形态命中 →</router-link>
+        <router-link to="/watch-radar" target="_blank" rel="noopener"
+          class="text-accent hover:underline">盘中突破/大单 →</router-link>
+        <router-link to="/score" target="_blank" rel="noopener"
+          class="text-accent hover:underline">闸门 ready + 异动 →</router-link>
+      </div>
+
       <!-- 绩效 -->
       <div class="grid grid-cols-2 md:grid-cols-6 gap-3">
         <StatBox label="总交易" :value="signals.performance?.total ?? 0" />

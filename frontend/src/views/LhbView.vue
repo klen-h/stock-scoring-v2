@@ -20,6 +20,10 @@
                   class="px-2 py-1 rounded bg-accent/20 text-accent text-xs disabled:opacity-50">
             {{ loading ? '加载中…' : '刷新' }}
           </button>
+          <!-- ★ 2026-12-06（L1）：有"只看自选"筛选却无法管理自选 —— 补入口 -->
+          <router-link to="/watchlist" target="_blank" rel="noopener"
+            class="px-2 py-1 rounded text-xs border border-border text-muted hover:text-accent hover:border-accent/40 transition-colors"
+            title="管理自选（决定「只看自选」筛出哪些）">管理自选 →</router-link>
         </div>
       </div>
 

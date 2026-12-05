@@ -13,10 +13,16 @@
             与「推演复盘」分工：那张回答<b class="text-gray-300">会怎样</b>，这张回答<b class="text-gray-300">怎么办</b>。
           </p>
         </div>
-        <button @click="reload" :disabled="loading"
-          class="px-3 py-1.5 rounded text-xs border border-border text-muted hover:text-gray-200 transition-colors disabled:opacity-50">
-          {{ loading ? '加载中…' : '刷新' }}
-        </button>
+        <div class="flex gap-2">
+          <!-- ★ 2026-12-06（L1）：与「推演复盘」互跳（两页此前只在文字里提到对方） -->
+          <router-link to="/thesis" target="_blank" rel="noopener"
+            class="px-3 py-1.5 rounded text-xs border border-border text-muted hover:text-accent hover:border-accent/40 transition-colors"
+            title="协议对应的假设后来对没对">去推演复盘 →</router-link>
+          <button @click="reload" :disabled="loading"
+            class="px-3 py-1.5 rounded text-xs border border-border text-muted hover:text-gray-200 transition-colors disabled:opacity-50">
+            {{ loading ? '加载中…' : '刷新' }}
+          </button>
+        </div>
       </div>
     </div>
 

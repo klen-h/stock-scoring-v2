@@ -30,6 +30,14 @@
             class="px-3 py-1.5 rounded text-xs border border-border text-muted hover:text-gray-200 transition-colors disabled:opacity-50">
             {{ (loading || weekLoading) ? '加载中…' : '↻ 刷新' }}
           </button>
+          <!-- ★ 2026-12-06（L1）：复盘页补"下一步"入口 —— 此前本页无任何上下文跳转，
+               用户看完日报/周复盘后不知道去哪执行纪律、查下周事件。 -->
+          <router-link to="/coach" target="_blank" rel="noopener"
+            class="px-3 py-1.5 rounded text-xs border border-border text-muted hover:text-accent hover:border-accent/40 transition-colors"
+            title="看完复盘去查具体标的的执行建议">去交易教练 →</router-link>
+          <router-link to="/calendar" target="_blank" rel="noopener"
+            class="px-3 py-1.5 rounded text-xs border border-border text-muted hover:text-accent hover:border-accent/40 transition-colors"
+            title="查看下周待公布的经济数据/事件">下周事件 →</router-link>
         </div>
       </div>
     </div>
