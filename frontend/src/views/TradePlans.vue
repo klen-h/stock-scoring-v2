@@ -21,7 +21,10 @@
             :class="notifEnabled
               ? 'bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30'
               : 'bg-white/5 text-muted hover:text-gray-200'"
-            :title="notifPermission === 'denied' ? '通知权限被拒绝' : (notifEnabled ? '通知已开启' : '开启通知：触及买点/达目标/破止损会推送')"
+            :title="notifPermission === 'denied'
+              ? '通知权限被拒绝'
+              : (notifEnabled ? '通知已开启' : '开启通知：触及买点/达目标/破止损会推送')
+                + '（统一管理见顶栏 🔔）'"
             class="px-3 py-1 rounded text-xs transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
             {{ notifEnabled ? '🔔 通知已开' : '🔔 开启通知' }}
           </button>

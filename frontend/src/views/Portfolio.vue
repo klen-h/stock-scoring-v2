@@ -26,7 +26,8 @@
               : 'bg-white/5 text-muted hover:text-gray-200'"
             :title="notifPermission === 'denied'
               ? '浏览器通知权限已被拒绝，请在浏览器设置中允许本站点通知'
-              : (notifEnabled ? '通知已开启，点击关闭' : '开启桌面通知：持仓止损/止盈/急涨急跌等事件会推送到桌面')"
+              : (notifEnabled ? '通知已开启，点击关闭' : '开启桌面通知：持仓止损/止盈/急涨急跌等事件会推送到桌面')
+                + '（统一管理见顶栏 🔔）'"
             class="px-3 py-1 rounded text-xs transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
             {{ notifEnabled ? '🔔 通知已开' : '🔔 开启通知' }}
           </button>

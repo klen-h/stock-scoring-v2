@@ -71,12 +71,17 @@
                 </button>
               </div>
             </div>
-            <!-- 页面通知开关：浏览器系统级通知（新诊断/复盘/信号） -->
-            <button @click="toggleNotif" :title="notifTitle"
-              class="px-2 py-1 rounded text-sm border border-border bg-bg hover:bg-white/5 transition-colors"
-              :class="notifOn ? 'text-accent' : 'text-muted'">
-              {{ notifOn ? '🔔' : '🔕' }}
-            </button>
+            <!-- ★ 2026-12-06（M4）：铃铛从"直接 toggle"改为**打开通知中心** ——
+                 此前顶栏只管"页面系统推送"，而持仓/自选/计划的本地规则另有三处按钮，
+                 两套开关的 localStorage key 都不同，用户看不到全貌。 -->
+            <div class="relative" ref="notifRef">
+              <button @click="showNotifCenter = !showNotifCenter" :title="notifTitle"
+                class="px-2 py-1 rounded text-sm border border-border bg-bg hover:bg-white/5 transition-colors"
+                :class="(notifOn || notifEnabled) ? 'text-accent' : 'text-muted'">
+                {{ (notifOn || notifEnabled) ? '🔔' : '🔕' }}
+              </button>
+              <NotificationCenter v-if="showNotifCenter" />
+            </div>
             <div class="relative">
               <input v-model="keyword" @keyup.enter="doSearch" @focus="showSearch = true" @blur="hideSearch"
                 placeholder="输入代码或名称"
@@ -104,7 +109,11 @@
 import { ref, watch, onMounted, onBeforeUnmount, computed } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { searchStock, getFlashNotifications, getUser, removeToken } from './api'
-import { requestPermission } from './composables/useNotifications'
+// ★ 2026-12-06（M4）：`requestPermission` 迁到通知中心组件内（顶栏不再直接申请权限）
+import { enabled as notifEnabled } from './composables/useNotifications'
+// ★ 2026-12-06（M4）：通知中心 —— 两套开关共享状态
+import { pageNotifOn, setPageNotif } from './composables/useNotificationCenter'
+import NotificationCenter from './components/NotificationCenter.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -128,6 +137,10 @@ function handleClickOutside(e) {
   }
   if (navRef.value && !navRef.value.contains(e.target)) {
     openMenu.value = null
+  }
+  // ★ 2026-12-06（M4）：通知中心 popover
+  if (notifRef.value && !notifRef.value.contains(e.target)) {
+    showNotifCenter.value = false
   }
 }
 
@@ -210,35 +223,28 @@ function isNavItemActive(path) {
 // 页面通知：浏览器系统级通知（新诊断/复盘/信号入场出场）
 // 页面开着就有效（切到别的标签页也能弹，浏览器会节流到 ~1次/分钟，够用）。
 // ──────────────────────────────────────────────────────────────
-const notifOn = ref(localStorage.getItem('page_notif') === '1')
+// ★ 2026-12-06（M4）：状态改由 `useNotificationCenter` 提供（popover 与轮询共用同一份）
+const notifOn = pageNotifOn
+const showNotifCenter = ref(false)
+const notifRef = ref(null)
 let notifSince = null        // 首次拉取只建基线，不重播历史事件
 let notifTimer = null
 
-const notifTitle = computed(() => {
-  if (notifOn.value) return '页面通知已开启（新诊断/复盘/信号会弹系统通知）'
-  if (!('Notification' in window)) return '当前浏览器不支持通知'
-  return '开启页面通知：新宏观诊断 / 三段复盘 / 信号入场出场'
+// 开关**从关变开**时重置基线（不是从现在起才通知历史事件）
+watch(notifOn, (v) => { if (v) notifSince = null })
+
+// 打开 popover 就顺带把轮询接上（原来只在 onMounted 判断一次，
+// 用户开启后要刷新页面才开始轮询 —— 这是个真实的体验断点）
+watch(notifOn, (v) => {
+  if (notifTimer) { clearInterval(notifTimer); notifTimer = null }
+  if (v) notifTimer = setInterval(pollNotifications, 60 * 1000)
 })
 
-async function toggleNotif() {
-  if (!('Notification' in window)) { alert('当前浏览器不支持通知'); return }
-  if (notifOn.value) {
-    notifOn.value = false
-    localStorage.setItem('page_notif', '0')
-    return
-  }
-  // ★★ 2026-11-14（用户："线上点击无反应"根因修复）：改用 useNotifications 的
-  //   requestPermission——它带非安全上下文判定 + 'default' 静默失败的原因提示
-  //   （本处旧内联逻辑两样都没有 ⇒ 线上失败模式"既不成功也不报错"）。
-  const ok = await requestPermission()
-  if (ok) {
-    notifOn.value = true
-    localStorage.setItem('page_notif', '1')
-    notifSince = null   // 重置基线：从现在起新事件才通知
-    new Notification('✅ 页面通知已开启', { body: '新的宏观诊断、复盘、信号会及时提醒你' })
-  }
-  // 失败原因已由 requestPermission 内 alert 说清（http 访问 / 浏览器策略拦截）
-}
+const notifTitle = computed(() => {
+  if (notifOn.value || notifEnabled.value) return '通知已开启（点击统一管理）'
+  if (!('Notification' in window)) return '当前浏览器不支持通知'
+  return '通知设置：桌面提醒 / 页面系统推送'
+})
 
 async function pollNotifications() {
   if (!notifOn.value || Notification.permission !== 'granted') return
@@ -261,7 +267,8 @@ async function pollNotifications() {
 }
 
 onMounted(() => {
-  if (notifOn.value && !('Notification' in window)) notifOn.value = false
+  // 浏览器不支持 ⇒ 落库为关（用 setPageNotif 而不是直接改 ref，保证 localStorage 同步）
+  if (notifOn.value && !('Notification' in window)) setPageNotif(false)
   if (notifOn.value) notifTimer = setInterval(pollNotifications, 60 * 1000)
 })
 onBeforeUnmount(() => {

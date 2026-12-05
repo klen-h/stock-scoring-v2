@@ -24,7 +24,8 @@
               : 'bg-white/5 text-muted hover:text-gray-200'"
             :title="notifPermission === 'denied'
               ? '浏览器通知权限已被拒绝，请在浏览器设置中允许本站点通知'
-              : (notifEnabled ? '通知已开启，点击关闭' : '开启桌面通知：到达目标价、评分转强等买点会推送')"
+              : (notifEnabled ? '通知已开启，点击关闭' : '开启桌面通知：到达目标价、评分转强等买点会推送')
+        + '（统一管理见顶栏 🔔）'"
             class="px-3 py-1 rounded text-xs transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
             {{ notifEnabled ? '🔔 通知已开' : '🔔 开启通知' }}
           </button>
