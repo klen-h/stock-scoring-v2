@@ -638,7 +638,7 @@
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue'
 import {
-  getTTradeSummary, getTTradePlans, getTTradeExplain,
+  getTTradePlans, getTTradeExplain,
   getTTradePool, addTTradePool, delTTradePool, triggerTTradeScan,
   getBatchPricesCached, testTTradePush, buildTTradePlan,
   getTTradeSim, delTTradeSim, autoTTradePool, getTTradeHistory,
@@ -647,6 +647,9 @@ import {
 //   雪球链接复用项目唯一实现 `xqUrl`（`composables/displayMeta`），
 //   不在本页自己拼 URL —— 与评分榜/持仓页同款，避免两处各写一份。
 import { xqUrl, POSITION_KIND } from '../composables/displayMeta'
+// ★ 2026-12-05（P1）：summary 三页共享缓存（同标签去重 + 跨标签 localStorage）
+import { useTTradeSummary } from '../composables/useTTradeSummary'
+const { refresh: refreshSummary } = useTTradeSummary()
 // ★ 2026-12-05：个股展示统一 StockName（名称带代码、名称跳详情、代码跳雪球）
 import StockName from '../components/StockName.vue'
 
@@ -871,7 +874,7 @@ async function loadAll() {
   err.value = ''
   try {
     const [s, wp, mp, pl, sm] = await Promise.all([
-      getTTradeSummary(),
+      refreshSummary(),   // ★ P1：共享缓存（跨标签命中时零网络请求）
       getTTradePlans({ watch_only: true, limit: 200 }),
       getTTradePlans({ watch_only: false, limit: 500 }),
       getTTradePool(),
@@ -879,7 +882,7 @@ async function loadAll() {
       getTTradeSim(),
     ])
     simInfo.value = (sm && sm.data) || null
-    summary.value = (s && s.data) || null
+    summary.value = s || null
     poolPlans.value = ((wp && wp.data) || {}).data || []
     const mb = (mp && mp.data) || {}
     marketPlans.value = mb.data || []

@@ -507,7 +507,8 @@ import {
   getMacroSnapshot, getMarketTemperature, getMarketRegime,
   } from '../api/modules/market'
 import { searchStock } from '../api/modules/stock'
-import { getTTradeSummary } from '../api/modules/system'
+// ★ 2026-12-05（P1）：做T summary 三页共享缓存（原 getTTradeSummary 直接调用）
+import { useTTradeSummary } from '../composables/useTTradeSummary'
 
 const KIND_CN = {
   breakout: '▲ 突破', breakdown: '▼ 跌破',
@@ -896,13 +897,12 @@ async function loadTopBar(withCN = true) {
 //   浮盈口径：正T=(现价−开仓)×股数、反T=(开仓−现价)×股数；已平笔的 pnl 为后端净利（含费用）。
 //   刷新节奏：页面加载 + 每轮扫描（盘中 60s，与 t_trade_loop 的开平仓节奏对齐）。
 const tSummary = ref(null)
+// ★ 2026-12-05（P1）：共享缓存（同标签去重 + 跨标签 localStorage）
+const { refresh: refreshTTradeSummary } = useTTradeSummary()
 async function loadTSummary() {
-  try {
-    const { data } = await getTTradeSummary()
-    tSummary.value = data || null
-  } catch (e) {
-    console.warn('[watch-radar] t-trade summary failed:', e?.message || e)
-  }
+  // composable 内部已 try/catch，失败保留旧值并 return null
+  const d = await refreshTTradeSummary()
+  if (d) tSummary.value = d
 }
 const tOpenByCode = computed(() => {
   const m = {}

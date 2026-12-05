@@ -3842,6 +3842,8 @@ import { useDefensiveBoard } from '../composables/useDefensiveBoard'
 import { useWorkbenchBrief } from '../composables/useWorkbenchBrief'
 import { useObsAIReview } from '../composables/useObsAIReview'
 import { useScenarioEvents } from '../composables/useScenarioEvents'
+// ★ 2026-12-05（P1）：做T summary 三页共享缓存
+import { useTTradeSummary } from '../composables/useTTradeSummary'
 import { _dayCache, _dayCached, _dayMark } from '../utils/dayCache'
 import TodoCard from '../components/workbench/TodoCard.vue'
 // ★ 2026-11-28：决策卡新增「政策脉冲 / 盯盘 / 协议」三块里要展示个股（名称带代码）
@@ -3898,7 +3900,8 @@ import {
  //   按日三时段复盘对账（教练卡 + 重要推送 + 事后命中判定）。
  getCoachReviewSummary,
  // ★★ 2026-11-15：做T 看板（当日预案/汇总）
- getTTradeSummary, getTTradePlans,
+ // ★ 2026-12-05（P1）：summary 走共享缓存（getTTradeSummary 已由 composable 内部调用）
+ getTTradePlans,
  // ★ 2026-11-25：持仓分级观察（支撑/阻力 + 上涨质量）——
  //   用户："只打开工作台页面会有这个提醒吗" ⇒ 补到工作台，不只持仓页有。
  getTierWatch,
@@ -6284,6 +6287,8 @@ async function loadReviewSummary(date = '') {
 //     用户只关心「自选 + 持仓」里能不能做，所以 `watch_only=1`。
 //   【为什么不缓存】盘中会有开/平仓与实时价变化，缓存会让盈亏停住不动。
 const tSummary = ref(null)
+// ★ 2026-12-05（P1）：summary 共享缓存（跨标签复用，避免与 TTrade/WatchRadar 各拉一次）
+const { refresh: refreshTTradeSummary } = useTTradeSummary()
 const tWatchPlans = ref([])
 const tWatchTotal = ref(0)
 const tAllTotal = ref(0)
@@ -6315,14 +6320,14 @@ const tPlanDate = computed(() =>
 async function loadTTrade() {
   try {
     const [s, w] = await Promise.all([
-      getTTradeSummary(),
+      refreshTTradeSummary(),   // ★ P1：共享缓存（跨标签命中时零网络请求）
       getTTradePlans({ watch_only: true, limit: 20 }),
     ])
-    tSummary.value = (s && s.data) || null
+    tSummary.value = s || null
     const wb = (w && w.data) || {}
     tWatchPlans.value = wb.data || []
     tWatchTotal.value = wb.total || 0
-    tAllTotal.value = (((s && s.data) || {}).plans || []).length
+    tAllTotal.value = ((s || {}).plans || []).length
     tErr.value = ''
     // 实时涨跌幅（只读后端缓存，零上游请求）
     const codes = (wb.data || []).map((p) => p.code).filter(Boolean)
