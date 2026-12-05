@@ -390,15 +390,30 @@ def backfill_today(day: str = None) -> dict:
                 "latest": latest, "suspect": suspect}
     snap = fetch_flow_snapshot_all()
     recs = []
+    # ★★★ 2026-12-05（用户:"没有资金数据的票是指哪些？"）：
+    #   原来 `snap.get(code)` 取不到就**静默 `continue`** —— 2026-12-03/04
+    #   覆盖率从 93% 断崖到 17~20%，但日志只打"缺 N 只 / 快照 M 只 ⇒ 写入 K 行"，
+    #   **看不出是"快照本身不全"还是"missing 判定有误"**，两天没人发现。
+    #   ⇒ 统计 `dropped`（快照里没有的）+ 覆盖率警示。
+    #   ⚠️ 只计数不抛错：单日快照缺是数据源常态，抛错会让日批整天红。
+    dropped = 0
     for code in missing:
         s = snap.get(code)
         if not s or s.get("main_net") is None:
+            dropped += 1
             continue
         recs.append(dict(s, code=code))
     written = save_flow_bulk(day, recs)
     print(f"[mainflow] 当日批量补洞: day={day} 缺 {len(missing)} 只 / 快照 {len(snap)} 只 "
-          f"⇒ 写入 {written} 行")
-    return {"day": day, "missing": len(missing), "snapshot": len(snap), "written": written}
+          f"⇒ 写入 {written} 行 / 快照缺 {dropped} 只")
+    if dropped:
+        _cov = written / max(len(missing), 1)
+        if _cov < 0.5:
+            print(f"[mainflow] WARN 当日覆盖率仅 {_cov:.0%}（<50%）"
+                  f" ⇒ 依赖资金流的排序加成/主力因子会自动降级；"
+                  f"先查快照接口是否被限流（clist 分页/频控）")
+    return {"day": day, "missing": len(missing), "snapshot": len(snap),
+            "written": written, "dropped": dropped}
 
 
 def _latest_flow_day():
