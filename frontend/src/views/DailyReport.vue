@@ -5,11 +5,15 @@
       <div class="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h1 class="text-lg font-bold text-gray-100">
-            {{ mode === 'week' ? '周复盘' : 'A股大盘日报' }}</h1>
+            {{ mode === 'week' ? '周复盘' : mode === 'reviews' ? '三段复盘原文' : 'A股大盘日报' }}</h1>
           <p class="text-xs text-muted mt-0.5">
             <template v-if="mode === 'week'">
               按周回顾：本周状态轨迹 + 执行一致性（含放弃理由）+ 系统说了什么 + 下周日历。
               口径：窗口为**自然日**闭区间；regime 只含已落库交易日（缺口不插值）。
+            </template>
+            <template v-else-if="mode === 'reviews'">
+              盘前/午盘/盘后的 LLM 复盘**原文**：判断 LLM 当时说了什么、后来对没对。
+              与日报的关系是「依据 ↔ 结论」；失败或错过窗口可在这里补跑（消耗 1 次 LLM）。
             </template>
             <template v-else>
               每个交易日 16:20 自动生成：外围环境 + 指数/个股结构 + 北向资金 + 系统状态 + 持仓 + AI 解读。
@@ -266,6 +270,12 @@
       </template>
     </div>
 
+    <!-- ★ 2026-12-06（M1）：三段复盘原文（与 /monitor 共用 `ReviewPanel`）——
+         "结论（日报/周复盘）" 与 "依据（LLM 原文）" 同页，不必来回切。 -->
+    <div v-else-if="mode === 'reviews'">
+      <ReviewPanel ref="reviewPanelRef" body-height="55vh" />
+    </div>
+
     <div v-else class="flex gap-4 items-start">
       <!-- 左侧日期列表 -->
       <div class="w-48 shrink-0 space-y-2">
@@ -331,6 +341,9 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
+// ★ 2026-12-06（M1）：三段复盘原文改用共享面板（与 /monitor 同一份）
+import ReviewPanel from '../components/ReviewPanel.vue'
 // ★ 2026-10-11（L1）：markdown 渲染器收拢为全站唯一实例（`composables/markdown`）
 import { renderMd } from '../composables/markdown'
 // ★ 2026-10-11（约定推到日报/简报）：简报走「观点卡」（首行 `**结论**：` → 结论条置顶）；
@@ -342,8 +355,17 @@ import { getTraderBrief } from '../api'
 // ★★ 2026-09-29（P2）：模式切换（日报 / 周复盘）。周复盘数据来自 `/api/report/weekly`
 //   （一次取全：regime 轨迹 + 执行一致性 + 系统提示/日报索引 + 下周日历）。
 //   口径与四条边界见后端 `app/weekly_review.py` 文件头。
-const TABS = [{ k: 'daily', label: '日报' }, { k: 'week', label: '周复盘' }]
-const mode = ref('daily')
+// ★ 2026-12-06（M1）：第三个 tab「三段复盘」—— 摘要（日报/周复盘）与原文（盘前/午盘/盘后）
+//   在同一页形成"结论 + 依据"的完整链路，不必再切到 /monitor 的复盘 tab。
+const TABS = [
+  { k: 'daily', label: '日报' },
+  { k: 'week', label: '周复盘' },
+  { k: 'reviews', label: '三段复盘' },
+]
+// ★ 支持 `?tab=reviews` 深链（从 /monitor 跳过来；也便于收藏）
+const _route = useRoute()
+const _initTab = ['daily', 'week', 'reviews'].includes(_route.query.tab) ? _route.query.tab : 'daily'
+const mode = ref(_initTab)
 const WEEK_OPTS = [7, 14, 30]
 const weekDays = ref(7)
 const week = ref(null)
@@ -401,7 +423,13 @@ function switchMode(k) {
   mode.value = k
   if (k === 'week' && !week.value) loadWeek()
 }
-function reload() { mode.value === 'week' ? loadWeek() : load(currentDate.value) }
+// ★ 2026-12-06（M1）：reviews 模式刷新要走组件的 reload（它自己管数据）
+const reviewPanelRef = ref(null)
+function reload() {
+  if (mode.value === 'week') loadWeek()
+  else if (mode.value === 'reviews') reviewPanelRef.value?.reload()
+  else load(currentDate.value)
+}
 function openReport(date) { mode.value = 'daily'; select(date) }
 
 const reportList = ref([])

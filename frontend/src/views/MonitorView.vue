@@ -145,48 +145,13 @@
     </div>
 
     <!-- ══════════ Tab 2: 复盘（按日期回溯 LLM 输出） ══════════ -->
-    <div v-if="activeTab === 'reviews'" class="space-y-4">
-      <div class="bg-card border border-border rounded-lg p-3 flex items-center justify-between flex-wrap gap-2">
-        <div class="flex items-center gap-3 flex-wrap">
-          <label class="text-xs text-muted">📅 日期</label>
-          <select v-model="selectedDate" class="bg-bg border border-border rounded px-2 py-1 text-xs">
-            <option v-for="d in reviewDates" :key="d" :value="d">{{ d }}{{ weekendLabel(d) }}</option>
-          </select>
-          <div class="flex gap-1">
-            <button v-for="p in phases" :key="p.key" @click="reviewPhase = p.key"
-              :class="reviewPhase === p.key ? 'bg-accent/20 text-accent' : 'bg-white/5 text-muted hover:text-gray-200'"
-              class="px-2 py-1 rounded text-xs transition-colors">{{ p.label }}</button>
-          </div>
-        </div>
-        <div class="flex items-center gap-2 flex-wrap">
-          <span v-if="runMsg" class="text-[11px]"
-                :class="runMsg.includes('失败') ? 'text-fall' : 'text-emerald-400'">{{ runMsg }}</span>
-          <span v-if="currentReview?.time" class="text-xs text-muted">{{ fmtBjTime(currentReview.time) }}</span>
-          <!-- ★★ 2026-09-30（用户："盘前午盘盘后的 llm 分析失败，可以加一个手动重试"）：
-               **三段复盘失败的唯一补救入口** —— 复盘的自动触发是"窗口内跑一次"，失败或错过
-               窗口就只能等下一个交易日（空状态只显示"暂无记录"，看不出是失败还是没到点）。
-               调后端**已有**的 `POST /flash/review/{phase}/run`（它成功后 mark_schedule_done
-               ⇒ 调度器不会二次触发 ⇒ 不会 LLM 双烧）。 -->
-          <button @click="runReview" :disabled="!!runningReview"
-                  class="px-2 py-1 rounded text-xs border border-border text-accent hover:border-accent/50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                  :title="`重新生成「${phases.find(p => p.key === reviewPhase)?.label || ''}」复盘。⚠️ 这是**完整一轮**：消耗 1 次 LLM、覆盖当日该阶段记录、可能新增信号、并**推送企微**（点击后有二次确认）。正常由调度器在窗口内自动跑，此按钮用于失败或错过窗口时补跑。`">
-            {{ runningReview ? '重跑中…' : '重跑本阶段' }}
-          </button>
-        </div>
-      </div>
-      <div v-if="currentReview?.markdown" class="bg-card border border-border rounded-lg p-4">
-        <div class="md-body max-h-[70vh] overflow-y-auto" v-html="renderMd(currentReview.markdown)"></div>
-        <div v-if="currentReview.signals?.length" class="text-xs text-muted mt-3 pt-3 border-t border-border">
-          本轮信号：{{ currentReview.signals.map(s => `${s.etfName}(${s.direction === 'long' ? '多' : '空'})`).join('、') }}
-        </div>
-      </div>
-      <div v-else class="bg-card border border-border rounded-lg p-12 text-center text-muted">
-        {{ reviewDates.length
-          ? '该日期暂无' + (phases.find(p => p.key === reviewPhase)?.label || '') + '复盘记录'
-          : '暂无复盘记录——盘前/午盘/盘后复盘生成后，可按日期回溯对比 LLM 输出与实际走势' }}
-        <div class="text-[11px] text-muted/70 mt-2">
-          若**今天**的复盘缺失或失败 ⇒ 点右上「重跑本阶段」补跑（消耗 1 次 LLM）
-        </div>
+    <!-- ★ 2026-12-06（M1）：复盘面板抽成 `ReviewPanel`（与 `/report` 复用同一份）。
+         `v-if` 包裹 ⇒ 天然懒加载（不切到这个 tab 就不请求）。 -->
+    <div v-if="activeTab === 'reviews'">
+      <ReviewPanel />
+      <div class="mt-2 text-[11px] text-muted">
+        复盘结论（日报/周复盘）在
+        <router-link to="/report" target="_blank" rel="noopener" class="text-accent hover:underline">每日日报 →</router-link>
       </div>
     </div>
 
@@ -547,9 +512,11 @@
 import { ref, computed, onMounted } from 'vue'
 // ★ 2026-10-11（L1）：markdown 渲染器收拢为全站唯一实例（本文件另有"剥离信号 JSON"包装）
 import { renderMd as renderMdRaw } from '../composables/markdown'
-import { getFlashStatus, getFlashEvents, getFlashReviewHistory, runFlashReview, getFlashSignals, getFlashAudit, triggerFlashIngest, searchFlash, reclassifyFlash } from '../api'
+import { getFlashStatus, getFlashEvents, getFlashSignals, getFlashAudit, triggerFlashIngest, searchFlash, reclassifyFlash } from '../api'
 // ★ 2026-12-06（H4）：LLM 诊断共享缓存（工作台/数据中心/本页共用一份，TTL 120s）
 import { getFlashDiagnosisCached as getFlashDiagnosis } from '../composables/useMarketSessionState'
+// ★ 2026-12-06（M1）：复盘面板抽成共享组件（与 /report 复用同一份）
+import ReviewPanel from '../components/ReviewPanel.vue'
 // 【2026-09-12】原状态条上的「浏览器镜像」显示已随镜像退役移除
 
 
@@ -561,12 +528,7 @@ const tabs = [
   { key: 'signals', label: '信号跟踪' },
   { key: 'audit', label: '对账' },
 ]
-const phases = [
-  { key: 'premarket', label: '盘前' },
-  { key: 'lunchbreak', label: '午盘' },
-  { key: 'postmarket', label: '盘后' },
-]
-
+// ★ 2026-12-06（M1）：`phases` 随复盘面板一起下沉到 ReviewPanel
 const activeTab = ref('diagnosis')
 const status = ref({})
 const diag = ref(null)
@@ -577,20 +539,11 @@ const eventPage = ref(1)
 const eventSize = 50
 const signals = ref({})
 const audit = ref({})
-const reviewPhase = ref('premarket')
-// 复盘历史（按日期回溯）：{ [phase]: [{time, markdown, signals}] }
-const reviewHistory = ref({})
-const reviewDates = ref([])     // 有复盘记录的日期（降序）
-const selectedDate = ref('')    // 当前选中的日期
-const currentReview = computed(() => {
-  if (!selectedDate.value) return null
-  return (reviewHistory.value[reviewPhase.value] || [])
-    .find(e => String(e.time).slice(0, 10) === selectedDate.value) || null
-})
 const ingesting = ref(false)
-// ★ 2026-09-30：复盘**手动重跑**状态（`runningReview` 兼作防连点锁）
-const runningReview = ref('')
-const runMsg = ref('')
+// ★ 2026-12-06（M1）：复盘相关状态/函数已下沉到 `components/ReviewPanel.vue`
+//   （reviewPhase / reviewHistory / reviewDates / selectedDate / currentReview /
+//     runningReview / runMsg / runReview / loadReviewHistory / weekendLabel 全部移除，
+//     改由组件自己管理并懒加载）
 
 // 平仓历史（排除过期信号）+ 过期信号列表
 const closedHistory = computed(() => (signals.value.history || []).filter(h => h.status === 'closed'))
@@ -656,13 +609,7 @@ function todayBj() {
   return `${bj.getUTCFullYear()}-${pad(bj.getUTCMonth() + 1)}-${pad(bj.getUTCDate())}`
 }
 
-// 周末生成的复盘记录标注出来：复盘只在交易日跑，库里的周末记录是修复前的脏数据
-// （节假日需查后端 HOLIDAYS，前端只标周末即可）
-function weekendLabel(d) {
-  if (!d) return ''
-  const wd = new Date(d + 'T00:00:00Z').getUTCDay()
-  return (wd === 0 || wd === 6) ? '（周末·非交易日）' : ''
-}
+// ★ 2026-12-06（M1）：`weekendLabel` 已随复盘面板下沉到 ReviewPanel
 
 // 诊断是否今日生成：LLM 只在抓到新事件簇时才产出诊断，安静的交易日可能整天
 // 没有新诊断，此时页面必须标明陈旧，否则会被误当成今天的结论
@@ -791,28 +738,7 @@ async function loadAudit() {
   try { const { data } = await getFlashAudit(); audit.value = data } catch (e) { console.error(e) }
 }
 
-async function loadReviewHistory() {
-  const phaseKeys = ['premarket', 'lunchbreak', 'postmarket']
-  const results = await Promise.all(
-    phaseKeys.map(p => getFlashReviewHistory(p, 20).catch(() => ({ data: { data: [] } })))
-  )
-  reviewHistory.value = {}
-  phaseKeys.forEach((p, i) => { reviewHistory.value[p] = results[i].data?.data || [] })
-  // 日期集合（去重、降序）
-  const dates = new Set()
-  for (const p of phaseKeys) {
-    for (const e of reviewHistory.value[p] || []) dates.add(String(e.time).slice(0, 10))
-  }
-  reviewDates.value = [...dates].sort().reverse()
-  if (!reviewDates.value.length) { selectedDate.value = ''; return }
-  selectedDate.value = reviewDates.value[0]
-  // 最新日期默认选有复盘记录的阶段
-  const has = p => (reviewHistory.value[p] || []).some(e => String(e.time).slice(0, 10) === selectedDate.value)
-  if (!has(reviewPhase.value)) {
-    const first = phaseKeys.find(has)
-    if (first) reviewPhase.value = first
-  }
-}
+// ★ 2026-12-06（M1）：`loadReviewHistory` 已下沉到 ReviewPanel
 
 async function ingest() {
   ingesting.value = true
@@ -822,54 +748,12 @@ async function ingest() {
   } catch (e) { console.error(e) } finally { ingesting.value = false }
 }
 
-// ★★ 2026-09-30（用户："盘前午盘盘后的 llm 分析失败，可以加一个手动重试"）：
-//   补跑当前选中阶段的复盘。后端 `POST /flash/review/{phase}/run` 一直存在
-//   （其 docstring 自陈"测试/补跑用"）—— 失败后的补救此前**没有任何前端入口**，
-//   界面上只显示"该日期暂无 X 复盘记录"，用户分不清是"失败"还是"没到点"。
-// ⚠️ 三条工程约束（均来自本项目既有教训）：
-//   ① **同步 LLM 调用**（十几秒~1 分钟）⇒ 必须 loading + 防连点（`runningReview` 兼作锁）；
-//   ② 成功后后端会 `mark_schedule_done` ⇒ 调度器**不会**二次触发 ⇒ 不会 LLM 双烧
-//      （若不自标，手动跑完调度循环恢复时会再跑一遍 —— 该注释在后端已写明）；
-//   ③ 成功后**重拉历史**而不是本地拼接 —— 展示口径始终来自后端同一条链路。
-async function runReview() {
-  if (runningReview.value) return
-  const label = phases.find(p => p.key === reviewPhase.value)?.label || reviewPhase.value
-  // ⚠️ **必须有二次确认**：`run_review` 不是"只重算 markdown"，它的副作用远超预期
-  //   （后端 `flash/service.run_review` 实读）：
-  //     · 覆盖 `save_review` 当日该阶段记录；
-  //     · `add_signal_with_validation` **可能新增信号**（经门槛进信号跟踪 ⇒ 影响其绩效统计）；
-  //     · `update_signals` 推进状态机；
-  //     · **推企微**（复盘正文「category=brief」+ 🎯 交易员报告；有入场/出场再推一条）。
-  //   ⇒ 用户以为"重试一下"却收到推送/多了信号，属典型"意外副作用"⇒ 事前说清（同
-  //     `PaperTrading.doUnfreeze` / `Watchlist.confirmRemove` 的既有惯例）。
-  if (!confirm(
-    `重跑「${label}」复盘？\n\n` +
-    `注意：这不是"只重新分析"，后端会做完整一轮——\n` +
-    `· 重新调用 LLM（约十几秒 ~ 1 分钟）\n` +
-    `· **覆盖**当日该阶段已保存的复盘记录\n` +
-    `· 可能**新增信号**（通过风控门槛后进入「信号跟踪」，影响其绩效统计）\n` +
-    `· **推送企微**（复盘正文 + 🎯 交易员报告；有入场/出场会再推一条）\n\n` +
-    `继续？`)) return
-  runningReview.value = reviewPhase.value
-  runMsg.value = ''
-  try {
-    const { data } = await runFlashReview(reviewPhase.value)
-    if (data && data.error) {
-      runMsg.value = '重跑失败：' + data.error
-    } else {
-      runMsg.value = '重跑完成' + (data?.signals_added ? `（新增信号 ${data.signals_added} 条）` : '')
-      await loadReviewHistory()          // 重拉（含刚生成那条）；loadReviewHistory 会选最新日期
-    }
-  } catch (e) {
-    runMsg.value = '重跑失败：' + (e?.response?.data?.detail || e?.message || e)
-  } finally {
-    runningReview.value = ''
-  }
-}
+// ★ 2026-12-06（M1）：`runReview` 已下沉到 ReviewPanel
+//   （三条工程约束一并搬过去：防连点锁 / mark_schedule_done 不双烧 / 成功后重拉历史）
 
 function switchTab(key) {
   activeTab.value = key
-  if (key === 'reviews' && !reviewDates.value.length) loadReviewHistory()
+  // 复盘数据由 ReviewPanel 自己 v-if 挂载时加载（不再在这里判断）
   if (key === 'events' && !events.value.length) loadEvents()
   if (key === 'search' && !searchLoaded.value) loadSearch()
   if (key === 'signals' && !signals.value.performance) loadSignals()
@@ -879,7 +763,6 @@ function switchTab(key) {
 onMounted(() => {
   loadStatus()
   loadDiagnosis()
-  loadReviewHistory()
 })
 </script>
 
