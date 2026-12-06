@@ -1853,6 +1853,30 @@ def task_scenario_watch():
         return f"推演证伪: WARN {str(e)[:70]}"
 
 
+def task_thesis_draft():
+    """★★ 2026-12-06（用户："登记推演自动化，每天给到 llm 分析"）：
+    每天从三段复盘原文里提炼一张**可证伪推演草案**，暂存供人工确认。
+
+    ⚠️ 绝不自动登记 —— 事前登记 + claim 不可改是反自欺地基；
+       LLM 只起草，用户点「确认」那一刻才算登记。
+    ★ 幂等：同日已生成则跳过；LLM 失败不写草稿，次日重跑可重试。
+    """
+    try:
+        from app import thesis_scenarios as ts
+        r = ts.generate_draft(day=_batch_trading_day().isoformat())
+        if not r.get("ok"):
+            return f"推演起草: WARN {str(r.get('error'))[:70]}"
+        if r.get("skipped"):
+            return f"推演起草: {r['skipped']}（{r.get('status')}）"
+        d = r.get("draft") or {}
+        return (f"推演起草: {d.get('title') or r.get('date')} "
+                f"· {len(d.get('scenarios') or [])}情景 "
+                f"· {len(d.get('checks') or [])}验证项 "
+                f"· 待确认（warnings={len(r.get('warnings') or [])}）")
+    except Exception as e:
+        return f"推演起草: WARN {str(e)[:70]}"
+
+
 def task_thesis_review():
     """推演登记 · 每日复盘（2026-11-22，用户："开始做 P0"）。
 
@@ -2250,6 +2274,8 @@ TASKS = {
     "scenario_watch": (task_scenario_watch, "磨底2.0推演证伪记分卡"),
     # ★★ 2026-11-22：用户登记的推演 → 每日确定性对照 + LLM 修正（每天 1 次 LLM）
     "thesis_review": (task_thesis_review, "推演登记每日复盘（对照+LLM修正）"),
+    # ★ 2026-12-06：LLM 起草次日推演（读当日三段复盘 ⇒ 必须排在 daily_report 之后）
+    "thesis_draft": (task_thesis_draft, "推演自动起草（LLM读三段复盘→待确认草稿）"),
     # ★★ 2026-10-26 合并：政策/国家队证据链三合一（ETF 份额 → 增持公告 → 市场底清单）。
     #   三者本是"证据 → 清单"的一条链，靠注释维持顺序不可靠 ⇒ 顺序改由代码保证。
     "policy_watch": (task_policy_watch, "政策链（ETF份额→增持公告→市场底清单）"),
@@ -2342,6 +2368,10 @@ DEFAULT_ORDER = ["backfill",
                 #   ⇒ 排在 daily_report 之前，避免与日报抢 provider 配额）
                 "thesis_review",
                  "daily_report",
+                # ★★ 2026-12-06：推演起草必须排在 daily_report **之后** ——
+                #   daily_report 才生成当日三段复盘（flash_reviews），起草器读它。
+                #   排前面会读到昨天/空 ⇒  draft 内容过期。多 1 次 LLM（tier=slow）。
+                "thesis_draft",
                  "trader_brief", "retention", "egress_report",
                  # ★★ 2026-11-04：老缺口回填排最后 —— 实测 3440s（57 分钟）且不产当日
                  #   刚需数据，绝不能再占着 [1] 的位置把后面 48 个任务压住。

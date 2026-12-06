@@ -195,6 +195,16 @@ export const getThesisMetrics = () => http.get('/thesis/metrics')
 //   会调 1 次 LLM，给 60s；解析完由用户改数字后自己点登记。
 export const parseThesisText = (text) =>
   http.post('/thesis/parse', { text }, { timeout: 60000 })
+// ★★ 2026-12-06：每日 LLM 自动起草（用户："登记推演自动化，每天给到 llm 分析"）
+//   日批每天读三段复盘生成草稿 ⇒ 这里只是读取/确认/忽略，确认才写库。
+export const getThesisDrafts = (limit = 10) =>
+  http.get('/thesis/drafts', { params: { limit } })
+export const generateThesisDraft = (payload = {}) =>
+  http.post('/thesis/drafts/generate', payload, { timeout: 120000 })
+export const confirmThesisDraft = (date, payload = {}) =>
+  http.post(`/thesis/drafts/${date}/confirm`, payload)
+export const rejectThesisDraft = (date) =>
+  http.post(`/thesis/drafts/${date}/reject`)
 export const getThesisScenarios = (params = {}) =>
   http.get('/thesis/scenarios', { params })
 export const createThesisScenario = (payload) => http.post('/thesis/scenarios', payload)

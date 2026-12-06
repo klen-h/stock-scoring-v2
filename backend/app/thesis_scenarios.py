@@ -37,6 +37,7 @@ from app.database import db
 
 _T_SCEN = "thesis_scenarios"
 _T_DAILY = "thesis_daily"
+_T_DRAFT = "thesis_drafts"        # ★ 2026-12-06：每日 LLM 起草的待确认推演
 _BJ = timezone(timedelta(hours=8))
 _READY = False
 
@@ -138,6 +139,23 @@ def ensure_tables() -> None:
                 db.execute(f"ALTER TABLE {_T_DAILY} ADD COLUMN report_text TEXT")
     except Exception as e:
         print(f"[thesis] add report_text failed: {str(e)[:80]}")
+
+    # ★★ 2026-12-06（用户："登记推演自动化，每天给到 LLM 分析"）：
+    #   LLM 每天从三段复盘里提炼一张**可证伪的推演草案**，暂存这里等人确认。
+    #   ⚠️ 绝不直接写 thesis_scenarios —— 事前登记 + 不可改是反自欺地基；
+    #      LLM 只负责"起草"，按确认键的那一刻才算"事前登记"。
+    db.execute(f"""
+        CREATE TABLE IF NOT EXISTS {_T_DRAFT} (
+            date TEXT PRIMARY KEY,
+            title TEXT,
+            draft_json TEXT,
+            warnings_json TEXT,
+            source_json TEXT,
+            status TEXT DEFAULT 'pending',
+            thesis_id TEXT,
+            created_at TEXT
+        )
+    """)
     _READY = True
 
 
@@ -973,6 +991,222 @@ def parse_text(text: str) -> Dict:
                       "scenarios": sc_out, "checks": ck_out,
                       "invalidators": inv},
             "warnings": warnings}
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  ★★ 2026-12-06：每日自动起草（用户："登记推演自动化，每天给到 llm 分析"）
+# ══════════════════════════════════════════════════════════════════════════
+_DRAFT_SYSTEM = """你是"推演起草器"。读完当天盘前/午盘/盘后三段复盘后，
+把其中**可证伪的判断**提炼成一张推演草案，供用户明天开盘前确认登记。
+
+【铁律】
+1. 只依据给定原文，**不得引入外部事实或编造数据**。原文没提的数字不要造。
+2. 草案必须**可证伪**：每条验证项都要能用下面列出的 metric key 自动判定。
+3. 三条反自欺要求：
+   · 必须给出"什么情况说明这张推演错了"（invalidators，原文有据）；
+   · 概率合计 100，且要在 path 里写清"什么条件下走哪条"；
+   · 不可映射的内容（个股/汇率/地缘/PCE 等）放 unparsed，不要硬塞 checks。
+4. 只输出 JSON，不要 markdown 代码块、不要解释。
+
+【唯一允许的指标 key】
+sh_close / sh_chg_pct / sh_open / sh_high / sh_low / sh_open_gap_pct /
+sz_cyb_close / sz_cyb_low / sz_cyb_chg_pct / bk_semi_chg_pct /
+amount_yi / limit_down / limit_up / down_ratio / breadth_gap /
+icbc_chg_pct / brent / margin_total_yi / margin_add_yi / margin_up_days
+
+【输出格式】
+{
+  "title": "M月D日：核心分歧一句话（疑问句）",
+  "horizon_start": "YYYY-MM-DD",
+  "horizon_end": "YYYY-MM-DD",
+  "scenarios": [{"name": "情景名", "prob": 40, "path": "条件→路径"}],
+  "checks": [{"key": "sh_close", "label": "上证收盘", "op": "<=", "value": 3500}],
+  "invalidators": ["什么情况说明这张推演错了"],
+  "unparsed": ["原文提到但不可自动判定的内容 + 原因"]
+}
+"""
+
+
+def _collect_review_text(day: str) -> Tuple[str, List[Dict]]:
+    """读取当日三段复盘原文，拼成 LLM 输入。缺失的 phase 明确标注，**不编造**。"""
+    try:
+        from app.flash import store as _store
+    except Exception as e:
+        return "", [{"phase": "all", "error": f"复盘模块不可用: {str(e)[:60]}"}]
+
+    phases = [("premarket", "盘前"), ("lunchbreak", "午盘"), ("postmarket", "盘后")]
+    parts, src = [], []
+    for phase, label in phases:
+        try:
+            r = _store.load_review(phase, day=day) or {}
+            md = str(r.get("markdown") or "").strip()
+            if not md:
+                src.append({"phase": label, "time": None, "chars": 0})
+                parts.append(f"【{label}复盘】缺失（该时段未生成）")
+            else:
+                # 控制单段长度：复盘全文通常几 KB，截到 6000 字够提炼判断
+                src.append({"phase": label, "time": r.get("time"), "chars": len(md)})
+                parts.append(f"【{label}复盘】\n{md[:6000]}")
+        except Exception as e:
+            src.append({"phase": label, "error": str(e)[:60]})
+            parts.append(f"【{label}复盘】读取失败：{str(e)[:60]}")
+    return "\n\n".join(parts), src
+
+
+def generate_draft(day: str = None, force: bool = False) -> Dict:
+    """从当日三段复盘生成推演草案并暂存（**不写 thesis_scenarios**）。
+
+    ★ 幂等：同一天只生成一次；已确认/已忽略的草稿不会被重跑覆盖
+      （否则用户点完确认后日批重跑又把状态冲回 pending ⇒ 重复登记）。
+    ★ 失败语义：LLM 挂了返回 ok=False，不写草稿 —— 明天日批可重试。
+    """
+    ensure_tables()
+    d = str(day or _today())[:10]
+
+    old = db.fetch_one(f"SELECT status, thesis_id FROM {_T_DRAFT} WHERE date=%s", (d,))
+    if old and not force:
+        return {"ok": True, "skipped": "已存在草稿", "status": old.get("status"),
+                "date": d, "thesis_id": old.get("thesis_id")}
+
+    text, src = _collect_review_text(d)
+    if not any(x.get("chars", 0) > 0 for x in src):
+        return {"ok": False, "error": "当日三段复盘全部缺失", "date": d, "source": src}
+
+    if not LLM_ENABLED:
+        return {"ok": False, "error": "LLM 已关闭（THESIS_LLM=0）", "date": d}
+
+    try:
+        from app.flash import llm
+        txt = llm.call_llm(_DRAFT_SYSTEM, text, temperature=0.3,
+                           json_mode=True, tier="slow")
+    except Exception as e:
+        return {"ok": False, "error": f"LLM 调用失败: {str(e)[:80]}", "date": d}
+    if not txt:
+        return {"ok": False, "error": "LLM 返回空（provider 未配置/熔断）", "date": d}
+
+    s = txt.strip()
+    if s.startswith("```"):
+        s = s.strip("`")
+        s = s[s.find("{"):] if "{" in s else s
+    try:
+        obj = json.loads(s)
+    except ValueError:
+        i, j = s.find("{"), s.rfind("}")
+        if i < 0 or j <= i:
+            return {"ok": False, "error": "LLM 返回非法 JSON", "date": d}
+        try:
+            obj = json.loads(s[i:j + 1])
+        except ValueError:
+            return {"ok": False, "error": "LLM 返回非法 JSON", "date": d}
+    if not isinstance(obj, dict):
+        return {"ok": False, "error": "LLM 返回不是对象", "date": d}
+
+    # ★ 复用 parse_text 的同一套规整口径：把 LLM JSON 序列化成"用户推演文本"
+    #   再走 parse_text —— 保证"自动起草"与"手工导入"产出的 draft 结构完全一致，
+    #   校验逻辑只有一份（避免两边漂移）。
+    raw = _draft_obj_to_text(obj)
+    parsed = parse_text(raw)
+    if not parsed.get("ok"):
+        return {"ok": False, "error": f"草案校验失败: {parsed.get('error')}",
+                "date": d, "source": src}
+
+    warnings = list(parsed.get("warnings") or [])
+    for x in src:
+        if x.get("chars", 0) == 0 or x.get("error"):
+            warnings.append(f"{x['phase']}复盘缺失，草案可能不完整")
+
+    db.upsert(_T_DRAFT, {
+        "date": d,
+        "title": parsed["draft"].get("title") or "",
+        "draft_json": json.dumps(parsed["draft"], ensure_ascii=False),
+        "warnings_json": json.dumps(warnings, ensure_ascii=False),
+        "source_json": json.dumps(src, ensure_ascii=False),
+        "status": "pending",
+        "thesis_id": None,
+        "created_at": _now(),
+    }, ["date"])
+    return {"ok": True, "date": d, "draft": parsed["draft"],
+            "warnings": warnings, "source": src}
+
+
+def _draft_obj_to_text(obj: Dict) -> str:
+    """把起草器 JSON 转成 parse_text 能吃的推演文本（复用其校验口径）。"""
+    lines = [f"【推演】{obj.get('title') or 'LLM 起草推演'}",
+             f"有效期：{obj.get('horizon_start') or _today()} ~ "
+             f"{obj.get('horizon_end') or ''}", "", "情景："]
+    for s in (obj.get("scenarios") or []):
+        if not isinstance(s, dict):
+            continue
+        lines.append(f"- {s.get('name') or '?'}：{s.get('prob')}%"
+                     + (f"（{s.get('path')}）" if s.get("path") else ""))
+    lines += ["", "验证项："]
+    for c in (obj.get("checks") or []):
+        if not isinstance(c, dict):
+            continue
+        lines.append(f"- {c.get('label') or c.get('key') or '?'} "
+                     f"{c.get('op') or '<='} {c.get('value')}")
+    lines += ["", "证伪条件："]
+    for v in (obj.get("invalidators") or []):
+        lines.append(f"- {v}")
+    for u in (obj.get("unparsed") or []):
+        lines.append(f"- [未映射] {u}")
+    return "\n".join(lines)
+
+
+def _loads_any(s):
+    """draft_json 是对象、warnings/source 是数组 —— `_loads` 只吃数组，这里补通用版。"""
+    if not s:
+        return None
+    try:
+        return json.loads(s) if isinstance(s, str) else s
+    except (TypeError, ValueError):
+        return None
+
+
+def list_drafts(limit: int = 10) -> List[Dict]:
+    ensure_tables()
+    rows = db.fetch(f"SELECT * FROM {_T_DRAFT} ORDER BY date DESC LIMIT %s", (limit,)) or []
+    out = []
+    for r in rows:
+        out.append({
+            "date": r.get("date"), "title": r.get("title"),
+            "draft": _loads_any(r.get("draft_json")) or {},
+            "warnings": _loads_any(r.get("warnings_json")) or [],
+            "source": _loads_any(r.get("source_json")) or [],
+            "status": r.get("status") or "pending",
+            "thesis_id": r.get("thesis_id"),
+            "created_at": r.get("created_at"),
+        })
+    return out
+
+
+def confirm_draft(date: str, payload: Dict = None, user: str = "") -> Dict:
+    """确认草稿 → 调用 create() 正式登记。只允许一次（status 守门）。"""
+    ensure_tables()
+    r = db.fetch_one(f"SELECT * FROM {_T_DRAFT} WHERE date=%s", (date,))
+    if not r:
+        return {"ok": False, "error": "草稿不存在"}
+    if (r.get("status") or "pending") != "pending":
+        return {"ok": False, "error": f"草稿已 {r.get('status')}，不能重复登记"}
+    draft = _loads_any(r.get("draft_json")) or {}
+    # 用户可在确认前改（payload 覆盖 draft），但结构仍走 create 的严格校验
+    if payload:
+        draft = {**draft, **payload}
+    res = create(draft)
+    if not res.get("ok"):
+        return res
+    db.execute(f"UPDATE {_T_DRAFT} SET status='confirmed', thesis_id=%s WHERE date=%s",
+               (res.get("id"), date))
+    return {"ok": True, "id": res.get("id"), "date": date}
+
+
+def reject_draft(date: str) -> Dict:
+    ensure_tables()
+    r = db.fetch_one(f"SELECT status FROM {_T_DRAFT} WHERE date=%s", (date,))
+    if not r:
+        return {"ok": False, "error": "草稿不存在"}
+    db.execute(f"UPDATE {_T_DRAFT} SET status='rejected' WHERE date=%s", (date,))
+    return {"ok": True, "date": date}
 
 
 # ══════════════════════════════════════════════════════════════════════════

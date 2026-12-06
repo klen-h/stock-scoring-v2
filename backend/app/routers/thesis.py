@@ -42,6 +42,44 @@ def create_scenario(payload: Dict = Body(...),
     return r
 
 
+# ★★ 2026-12-06：每日自动起草（用户："登记推演自动化，每天给到 llm 分析"）
+@router.get("/drafts")
+def list_drafts(limit: int = Query(10, ge=1, le=50),
+                user: dict = Depends(get_current_user)) -> Dict:
+    """列出 LLM 起草的待确认推演（按日期倒序，含 warnings 与原文溯源）。"""
+    return {"ok": True, "items": ts.list_drafts(limit)}
+
+
+@router.post("/drafts/generate")
+def generate_draft(payload: Dict = Body(default={}),
+                   user: dict = Depends(get_current_user)) -> Dict:
+    """手动触发起草（日批每天自动跑；这里供补跑/重试）。会调 1 次 LLM。"""
+    d = str((payload or {}).get("date") or "")[:10] or None
+    r = ts.generate_draft(day=d, force=bool((payload or {}).get("force")))
+    if not r.get("ok"):
+        raise HTTPException(400, r.get("error") or "起草失败")
+    return r
+
+
+@router.post("/drafts/{date}/confirm")
+def confirm_draft(date: str, payload: Dict = Body(default={}),
+                  user: dict = Depends(get_current_user)) -> Dict:
+    """确认草稿并正式登记。payload 可覆盖草案字段（用户审阅后改过的值）。"""
+    r = ts.confirm_draft(date, payload or {}, user or "")
+    if not r.get("ok"):
+        raise HTTPException(400, r.get("error") or "确认失败")
+    return r
+
+
+@router.post("/drafts/{date}/reject")
+def reject_draft(date: str, user: dict = Depends(get_current_user)) -> Dict:
+    """忽略草稿（不再提示；不写 thesis_scenarios）。"""
+    r = ts.reject_draft(date)
+    if not r.get("ok"):
+        raise HTTPException(400, r.get("error") or "操作失败")
+    return r
+
+
 @router.post("/parse")
 def parse_draft(payload: Dict = Body(...),
                 user: dict = Depends(get_current_user)) -> Dict:

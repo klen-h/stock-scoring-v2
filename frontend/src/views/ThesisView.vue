@@ -37,6 +37,46 @@
       </div>
     </div>
 
+    <!-- ★★ 2026-12-06：LLM 每日自动起草的待确认推演（日批读三段复盘生成）。
+         ⚠️ 点「审阅并登记」只回填表单，**不直接写库** —— 用户改完再点登记。 -->
+    <div v-if="pendingDrafts.length" class="bg-card border border-accent/40 rounded-lg p-4 space-y-3">
+      <div class="flex items-center justify-between flex-wrap gap-2">
+        <div>
+          <h2 class="text-sm font-bold text-accent">待确认推演 · LLM 每日起草</h2>
+          <p class="text-[11px] text-muted mt-0.5">
+            日批每天读盘前/午盘/盘后复盘，提炼可证伪假设；<b class="text-gray-300">须你审阅后才算登记</b>。
+          </p>
+        </div>
+        <button @click="loadDrafts" class="text-[11px] text-muted hover:text-accent">刷新草稿</button>
+      </div>
+      <div v-for="d in pendingDrafts" :key="d.date"
+           class="bg-bg/60 border border-border rounded p-3 space-y-2">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <div class="text-xs font-semibold text-gray-100">{{ d.title }}</div>
+          <span class="text-[10px] text-muted">{{ d.date }} ·
+            {{ (d.draft?.scenarios || []).length }} 情景 ·
+            {{ (d.draft?.checks || []).length }} 验证项</span>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          <span v-for="(s, i) in (d.draft?.scenarios || [])" :key="i"
+            class="text-[10px] px-1.5 py-0.5 rounded border border-border text-muted">
+            {{ s.name }} {{ s.prob }}%
+          </span>
+        </div>
+        <p v-if="d.warnings?.length" class="text-[10px] text-amber-400/90">
+          ⚠️ {{ d.warnings.join('；') }}
+        </p>
+        <div class="flex items-center gap-2">
+          <button @click="adoptDraft(d)" class="px-2.5 py-1 rounded text-[11px] bg-accent/15 text-accent border border-accent/30 hover:bg-accent/25">
+            审阅并登记 →
+          </button>
+          <button @click="dropDraft(d)" class="px-2.5 py-1 rounded text-[11px] border border-border text-muted hover:text-gray-200">
+            忽略
+          </button>
+        </div>
+      </div>
+    </div>
+
     <div class="flex gap-4 items-start">
       <!-- ── 左：推演列表 ── -->
       <div class="w-64 shrink-0 space-y-2">
@@ -463,7 +503,7 @@ import FeatureHelpModal from '../components/FeatureHelpModal.vue'
 import {
   getThesisScenarios, createThesisScenario, getThesisDaily,
   rerunThesisReview, archiveThesisScenario, getThesisMetrics,
-  parseThesisText,
+  parseThesisText, getThesisDrafts, rejectThesisDraft, confirmThesisDraft,
 } from '../api'
 
 const OPS = ['<=', '>=', '<', '>', '==']
@@ -520,6 +560,10 @@ const parsing = ref(false)
 const parseError = ref('')
 const parseWarn = ref([])
 const sampleCopied = ref(false)
+
+// ★ 2026-12-06：LLM 每日自动起草的待确认草稿
+const drafts = ref([])
+const pendingConfirmDate = ref('')   // 从草稿回填时记住日期，登记成功后标记 confirmed
 
 // 完整推演文本：默认收起（太长），按日期展开
 const textOpen = ref(null)
@@ -680,7 +724,53 @@ async function doArchive() {
 function openCreate() {
   form.value = blankForm()
   formError.value = ''
+  pendingConfirmDate.value = ''   // ★ 2026-12-06：手动新建 ≠ 从草稿回填，别误走 confirm
   showCreate.value = true
+}
+
+// ★★ 2026-12-06：草稿回填（与 doParse 共用同一份映射，避免两处漂移）
+function applyDraftToForm(d, warn) {
+  form.value = {
+    title: d.title || '',
+    horizon_start: d.horizon_start || fmtDate(new Date()),
+    horizon_end: d.horizon_end || fmtDate(new Date()),
+    scenarios: (d.scenarios || []).length
+      ? d.scenarios.map(s => ({ name: s.name, prob: s.prob, path: s.path || '' }))
+      : [{ name: '', prob: 100, path: '' }],
+    checks: (d.checks || []).length
+      ? d.checks.map(c => ({ key: c.key, op: c.op, value: c.value }))
+      : [{ key: 'sh_close', op: '<=', value: null }],
+    invalidators: (d.invalidators || []).length ? d.invalidators : [''],
+  }
+  parseWarn.value = warn || []
+}
+
+// ── LLM 每日草稿：审阅后回填表单，**不直接登记**（保持"事前登记"纪律）──
+async function loadDrafts() {
+  try {
+    const { data } = await getThesisDrafts(10)
+    drafts.value = data?.items || []
+  } catch (e) {
+    drafts.value = []
+  }
+}
+const pendingDrafts = computed(() => drafts.value.filter(d => d.status === 'pending'))
+
+function adoptDraft(d) {
+  applyDraftToForm(d.draft || {}, d.warnings || [])
+  showCreate.value = true
+  formError.value = ''
+  // 用表单的「登记」按钮写库；登记成功后把该草稿标记 confirmed
+  pendingConfirmDate.value = d.date
+}
+
+async function dropDraft(d) {
+  try {
+    await rejectThesisDraft(d.date)
+    await loadDrafts()
+  } catch (e) {
+    parseError.value = '忽略失败：' + (e.response?.data?.detail || e.message)
+  }
 }
 
 // ── 导入：解析结果只回填表单，用户审阅/改数字后自己点「登记」──
@@ -701,20 +791,8 @@ async function doParse() {
   parsing.value = true
   try {
     const { data } = await parseThesisText(importText.value)
-    const d = data.draft || {}
-    form.value = {
-      title: d.title || '',
-      horizon_start: d.horizon_start || fmtDate(new Date()),
-      horizon_end: d.horizon_end || fmtDate(new Date()),
-      scenarios: (d.scenarios || []).length
-        ? d.scenarios.map(s => ({ name: s.name, prob: s.prob, path: s.path || '' }))
-        : [{ name: '', prob: 100, path: '' }],
-      checks: (d.checks || []).length
-        ? d.checks.map(c => ({ key: c.key, op: c.op, value: c.value }))
-        : [{ key: 'sh_close', op: '<=', value: null }],
-      invalidators: (d.invalidators || []).length ? d.invalidators : [''],
-    }
-    parseWarn.value = data.warnings || []
+    applyDraftToForm(data.draft || {}, data.warnings || [])
+    pendingConfirmDate.value = ''   // ★ 手工导入 ≠ 从每日草稿回填
     showImport.value = false
     showCreate.value = true
     formError.value = ''
@@ -845,7 +923,15 @@ async function submit() {
 
   saving.value = true
   try {
-    await createThesisScenario(payload)
+    // ★ 2026-12-06：从 LLM 草稿回填时走 confirm_draft（内部只登记一次并把草稿标
+    //   confirmed）；普通登记走 create。⚠️ 不能两个都调 —— 会重复登记。
+    if (pendingConfirmDate.value) {
+      await confirmThesisDraft(pendingConfirmDate.value, payload)
+      pendingConfirmDate.value = ''
+      await loadDrafts()
+    } else {
+      await createThesisScenario(payload)
+    }
     showCreate.value = false
     await loadList()
     const created = list.value.find(t => t.title === title)
@@ -860,7 +946,7 @@ async function submit() {
 onMounted(async () => {
   loading.value = true
   try {
-    await Promise.all([loadMetrics(), loadList()])
+    await Promise.all([loadMetrics(), loadList(), loadDrafts()])
     if (list.value.length) await select(list.value[0])
   } finally {
     loading.value = false
