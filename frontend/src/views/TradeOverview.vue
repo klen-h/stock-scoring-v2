@@ -42,22 +42,33 @@
         <div class="flex items-center gap-2 mb-1.5 flex-wrap">
           <span class="text-[11px] font-semibold text-cyan-300">建仓计划</span>
           <span class="text-[10px] text-muted">新增敞口 · 到达买点才触发 · {{ waitingPlans.length }} 只待触发</span>
-          <!-- ★ 2026-12-06（用户："建仓计划的选股逻辑写进一个图标里，方便用户了解"）：
-               ⓘ 悬停/点击展开口径说明 —— 这些票不是系统选出来的，是用户手工登记后
-               按"距买点"排序的待触发集合。不写清会被误读成"系统推荐的建仓股"。 -->
+          <!-- ★ 2026-12-06（用户："交易计划的选股现在都是来自做T工作台触发的吗？也需要区分说明"）：
+               ⓘ 展开两类来源 + 选股口径。
+               ⚠️ 上一版写"不是系统自动选股"是**错的** —— 实测 waiting 14 只全是
+                  `t_build`（做T台自动建的建仓点计划），手工 trial 只剩 1 只已 hit。 -->
           <div class="relative group/info" @mouseleave="showPlanHint = false">
             <button type="button" @click="showPlanHint = !showPlanHint" @mouseenter="showPlanHint = true"
               class="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border border-muted/50 text-[9px] text-muted hover:text-accent hover:border-accent/50 cursor-help leading-none"
-              title="点击查看建仓计划的筛选口径">ⓘ</button>
-            <div v-show="showPlanHint" class="absolute left-0 top-full mt-1 z-40 w-72
+              title="点击查看建仓计划的来源与选股口径">ⓘ</button>
+            <div v-show="showPlanHint" class="absolute left-0 top-full mt-1 z-40 w-[26rem] max-w-[90vw]
                         bg-card border border-border rounded-lg shadow-xl p-3 text-[10px] text-muted leading-relaxed space-y-1.5">
-              <div class="text-gray-200 font-semibold mb-1">建仓计划 · 选股/展示口径</div>
-              <div><b class="text-cyan-300">来源</b>：你在「交易计划」页手工登记的买卖计划（user_trade_plans），<b class="text-amber-300">不是系统自动选股</b>。</div>
-              <div><b class="text-cyan-300">筛选</b>：仅 status=waiting（尚未触发）且填了买价的计划。</div>
-              <div><b class="text-cyan-300">排序</b>：按「距买点」绝对值由近到远 —— 越接近触发的排越前（与做T按空间排序同口径：先看最可能发生的）。</div>
-              <div><b class="text-cyan-300">距买点</b>：负数(绿色)=现价已≤买价，可试仓；正数=还需跌多少个百分点才到位。</div>
-              <div><b class="text-cyan-300">与做T的区别</b>：建仓是<b class="text-gray-300">新增敞口</b>，做T是净仓位不变。两者风险不同，不可混算。</div>
-              <div class="text-muted/70 pt-1 border-t border-border/40">本卡片只显示前 8 只；全部计划在「交易计划」页。</div>
+              <div class="text-gray-200 font-semibold mb-1">建仓计划 · 来源与选股口径</div>
+              <!-- 两类来源的区分 -->
+              <div class="grid grid-cols-2 gap-2">
+                <div class="bg-amber-500/5 border border-amber-500/20 rounded px-2 py-1.5">
+                  <div class="text-amber-300 font-semibold mb-0.5">◇ 做T台自动建（t_build）</div>
+                  <div>做T台「选池即建仓」从当日 feasible 预案里自动挑的，目的是<b class="text-gray-300">先建底仓才能做T</b>。当前 {{ planSourceCount.tbuild }} / {{ waitingPlans.length }} 只属此类。</div>
+                </div>
+                <div class="bg-cyan-500/5 border border-cyan-500/20 rounded px-2 py-1.5">
+                  <div class="text-cyan-300 font-semibold mb-0.5">● 手工登记（trial）</div>
+                  <div>你在「交易计划 / 战法 / 个股详情」页自己填的买卖计划。当前 {{ planSourceCount.trial }} 只。</div>
+                </div>
+              </div>
+              <div class="pt-1 border-t border-border/40">
+                <b class="text-cyan-300">做T台怎么挑</b>：只看真实支撑位（剔除人造 ATR 位）→ 现价距支撑 1%~8%（太近接刀、太远等不到）→ 期望空间达标 → 排除已有底仓/已有计划的票 → 按 <b class="text-gray-200">ratio / space</b> 排序（旧公式 space×ratio 实测是逆向选择），当日主力净流入覆盖率≥50% 时 net 为正的票加成 1.3 倍 → 每日最多 3 只。
+              </div>
+              <div><b class="text-cyan-300">本页展示</b>：status=waiting（未触发）且填了买价，按「距买点」绝对值由近到远排，前 8 只。负数(绿色)=已到位可试仓。</div>
+              <div><b class="text-cyan-300">与做T的区别</b>：建仓是<b class="text-gray-300">新增敞口</b>，做T是净仓位不变 —— 这批 t_build 计划是<b class="text-amber-300">为了获得做T底仓</b>才建的，命中后系统会建模拟底仓（非真实下单）。</div>
             </div>
           </div>
         </div>
@@ -65,10 +76,19 @@
         <div v-else class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
           <div v-for="p in waitingPlans.slice(0, 8)" :key="p.id"
                class="px-3 py-2 rounded-md bg-cyan-500/5 border border-cyan-500/20">
-            <div class="flex items-center justify-between">
-              <StockName :code="p.code" :name="p.name" />
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <StockName :code="p.code" :name="p.name" />
+                <!-- ★ 2026-12-06：来源徽章 —— 让"这张卡是谁建的"一眼可见 -->
+                <span v-if="p.plan_type === 't_build'"
+                  class="shrink-0 px-1 py-0.5 rounded text-[9px] bg-amber-500/15 text-amber-300 border border-amber-500/25"
+                  title="做T台自动建的建仓点计划：为了获得做T底仓，命中后系统建模拟底仓">◇做T建</span>
+                <span v-else
+                  class="shrink-0 px-1 py-0.5 rounded text-[9px] bg-cyan-500/15 text-cyan-300 border border-cyan-500/25"
+                  title="你手工登记的买卖计划">●手工</span>
+              </div>
               <!-- 距买点：负数=已跌破买点（可试仓），正数=还需跌多少 -->
-              <span class="text-[10px] font-mono" :class="p._gap != null && p._gap <= 0 ? 'text-emerald-400' : 'text-muted'">
+              <span class="text-[10px] font-mono shrink-0" :class="p._gap != null && p._gap <= 0 ? 'text-emerald-400' : 'text-muted'">
                 {{ p._gap == null ? '—' : (p._gap <= 0 ? '已到位 ' : '距 ') + p._gap.toFixed(2) + '%' }}
               </span>
             </div>
@@ -293,6 +313,13 @@ const waitingPlans = computed(() =>
       return { ...p, _gap: px > 0 ? (px / bp - 1) * 100 : null }
     })
     .sort((a, b) => Math.abs(a._gap ?? 999) - Math.abs(b._gap ?? 999)))
+
+// ★ 2026-12-06：来源分布（用户问"是不是都来自做T台" ⇒ 用数字回答）
+//   放在 waitingPlans 之后，避免 const TDZ
+const planSourceCount = computed(() => ({
+  tbuild: waitingPlans.value.filter(p => p.plan_type === 't_build').length,
+  trial: waitingPlans.value.filter(p => p.plan_type !== 't_build').length,
+}))
 
 // 复用已有的实时行情（loadAll 里已批量拉过）—— 这里补一个 quoteOf
 // ⚠️ quotes 在下方定义，函数声明提升保证此处可调用（只在 computed 求值时执行）
