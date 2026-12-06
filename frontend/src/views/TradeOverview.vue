@@ -128,13 +128,17 @@
       <div class="flex items-center justify-between mb-3">
         <div class="flex items-center gap-2">
           <h2 class="text-sm font-bold">③ 做对了没有</h2>
-          <span class="text-[11px] text-muted">最近交易日 · 建仓→做T→平仓因果链</span>
+          <!-- ★ 2026-12-06（用户："应该以一个个股为一行展示他的时间线"）：
+               改为按个股分组 —— 一只票一行，行内串起建仓→做T→平仓，右侧是该股合计盈亏。
+               亏得最多的排最前（先看问题票）。 -->
+          <span class="text-[11px] text-muted">最近交易日 · 每只票一行 · 按合计盈亏升序</span>
         </div>
         <!-- ★ 2026-12-06（H1）：带 `?view=timeline` —— 否则落到计划列表（原断点） -->
         <router-link to="/trade-plans?view=timeline" class="text-xs text-accent hover:underline">去时间线 →</router-link>
       </div>
-      <!-- 与计划页共用同一个组件（compact 模式：单行摘要，最多 20 条） -->
-      <TradeTimeline :events="events" mode="compact" :limit="20"
+      <!-- grouped 模式：按个股分组，展示最近交易日全部标的（实测 16 只）；
+           完整逐笔流水仍在 /trade-plans 的时间线页。 -->
+      <TradeTimeline :events="events" mode="grouped" :limit="20"
                      empty-text="最近交易日暂无成交" />
     </div>
   </div>
@@ -181,7 +185,9 @@ async function loadAll() {
     const [s, paper, tl] = await Promise.all([
       refreshSummary(),
       getPaperPositions('holding').then(r => r?.data?.data || r?.data || []).catch(() => []),
-      getTTradeTimeline({ limit: 30 }).then(r => (r?.data || r)?.events || []).catch(() => []),
+      // ★ 2026-12-06：按个股分组需要**覆盖最近交易日的全部事件**，
+      //   原来 limit=30 会漏掉后面的票（分组后缺失整行）。
+      getTTradeTimeline({ limit: 300 }).then(r => (r?.data || r)?.events || []).catch(() => []),
     ])
     summary.value = s || sharedSummary.value || null
     plans.value = ((s || sharedSummary.value || {}).plans || [])

@@ -7,7 +7,38 @@
        ⚠️ 日期列宽 96px + gap 12px + 轴列中心 10px = 竖轴 left:118px，
           改任何一档宽度都要同步改这个数（否则圆点偏离竖轴）。
        ══════════════════════════════════════════════════════════════════════ -->
-  <div v-if="!rows.length" class="text-center text-xs text-muted py-8">
+  <!-- ★★★ 2026-12-06（总览页需求）：**按个股分组** —— 一只票一行，行内串起它的事件链。
+       与 compact（一条事件一行）的区别：compact 回答"发生了什么"，grouped 回答"哪只票赚/亏了"。 -->
+  <div v-if="grouped">
+    <div v-if="!groups.length" class="text-center text-xs text-muted py-8">{{ emptyText }}</div>
+    <div v-else class="divide-y divide-border/30">
+      <div v-for="g in groups" :key="g.code" class="py-2 flex items-start gap-3 flex-wrap">
+        <!-- 左：标的（固定宽度，一行一只） -->
+        <div class="w-32 shrink-0 text-[11px] leading-5">
+          <StockName :code="g.code" :name="g.name" />
+          <div class="text-[10px] text-muted">{{ g.events.length }} 笔</div>
+        </div>
+        <!-- 中：该股的事件链（时间 → 标签 → 价格） -->
+        <div class="flex-1 min-w-0 flex items-center gap-1 flex-wrap text-[11px] leading-5">
+          <template v-for="(e, i) in g.events" :key="e.__k">
+            <span v-if="i > 0" class="text-muted/40 shrink-0">→</span>
+            <span class="inline-flex items-center gap-1 shrink-0">
+              <span class="font-mono text-muted/70">{{ String(e.ts).slice(11, 16) }}</span>
+              <span class="px-1 rounded text-[10px]" :class="tagClass(e.kind)">{{ e.label }}</span>
+              <span class="font-mono text-gray-300">{{ e.price }}</span>
+            </span>
+          </template>
+        </div>
+        <!-- 右：该股合计盈亏（"做对了没有"的直接答案） -->
+        <div class="shrink-0 text-right font-mono text-[11px]"
+             :class="g.pnl > 0 ? 'text-rise' : g.pnl < 0 ? 'text-fall' : 'text-muted'">
+          {{ g.pnl > 0 ? '+' : '' }}{{ g.pnl.toFixed(2) }}
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div v-else-if="!rows.length" class="text-center text-xs text-muted py-8">
     {{ emptyText }}
   </div>
   <div v-else class="relative">
@@ -77,6 +108,43 @@ const props = defineProps({
 })
 
 const compact = computed(() => props.mode === 'compact')
+const grouped = computed(() => props.mode === 'grouped')
+
+/**
+ * ★ 2026-12-06：按个股分组（总览页「做对了没有」专用）
+ * ① 只取**最近交易日**（区块标题就这么写的；传进来的 events 可能跨天）
+ * ② 每只票按时间升序串成链
+ * ③ 合计盈亏 = 该股所有平仓 pnl 之和（建仓/开仓 pnl 为 null，自动跳过）
+ * ④ 亏得最多的排最前 —— "做对了没有"先看问题票
+ */
+const groups = computed(() => {
+  const all = props.events || []
+  if (!all.length) return []
+  let day = ''
+  for (const e of all) {
+    const d = String(e.ts || '').slice(0, 10)
+    if (d > day) day = d
+  }
+  const byCode = new Map()
+  for (const e of all) {
+    if (String(e.ts || '').slice(0, 10) !== day) continue
+    const code = String(e.code || '')
+    if (!code) continue
+    if (!byCode.has(code)) {
+      byCode.set(code, { code, name: e.name || '', events: [], pnl: 0 })
+    }
+    const g = byCode.get(code)
+    g.events.push({ ...e, __k: `${e.ts}-${e.kind}-${g.events.length}` })
+    if (e.pnl != null && Number.isFinite(Number(e.pnl))) g.pnl += Number(e.pnl)
+  }
+  const list = [...byCode.values()]
+  for (const g of list) {
+    g.events.sort((a, b) => String(a.ts).localeCompare(String(b.ts)))
+    g.pnl = Math.round(g.pnl * 100) / 100
+  }
+  list.sort((a, b) => a.pnl - b.pnl || a.code.localeCompare(b.code))
+  return props.limit > 0 ? list.slice(0, props.limit) : list
+})
 
 // ★ 展示顺序：后端固定升序返回，降序时前端 reverse（浅拷贝，不改原数组）
 const rows = computed(() => {
