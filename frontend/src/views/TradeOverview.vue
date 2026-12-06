@@ -39,9 +39,27 @@
 
       <!-- ①-A 待建仓（新增敞口） -->
       <div class="mb-3">
-        <div class="flex items-center gap-2 mb-1.5">
+        <div class="flex items-center gap-2 mb-1.5 flex-wrap">
           <span class="text-[11px] font-semibold text-cyan-300">建仓计划</span>
           <span class="text-[10px] text-muted">新增敞口 · 到达买点才触发 · {{ waitingPlans.length }} 只待触发</span>
+          <!-- ★ 2026-12-06（用户："建仓计划的选股逻辑写进一个图标里，方便用户了解"）：
+               ⓘ 悬停/点击展开口径说明 —— 这些票不是系统选出来的，是用户手工登记后
+               按"距买点"排序的待触发集合。不写清会被误读成"系统推荐的建仓股"。 -->
+          <div class="relative group/info" @mouseleave="showPlanHint = false">
+            <button type="button" @click="showPlanHint = !showPlanHint" @mouseenter="showPlanHint = true"
+              class="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border border-muted/50 text-[9px] text-muted hover:text-accent hover:border-accent/50 cursor-help leading-none"
+              title="点击查看建仓计划的筛选口径">ⓘ</button>
+            <div v-show="showPlanHint" class="absolute left-0 top-full mt-1 z-40 w-72
+                        bg-card border border-border rounded-lg shadow-xl p-3 text-[10px] text-muted leading-relaxed space-y-1.5">
+              <div class="text-gray-200 font-semibold mb-1">建仓计划 · 选股/展示口径</div>
+              <div><b class="text-cyan-300">来源</b>：你在「交易计划」页手工登记的买卖计划（user_trade_plans），<b class="text-amber-300">不是系统自动选股</b>。</div>
+              <div><b class="text-cyan-300">筛选</b>：仅 status=waiting（尚未触发）且填了买价的计划。</div>
+              <div><b class="text-cyan-300">排序</b>：按「距买点」绝对值由近到远 —— 越接近触发的排越前（与做T按空间排序同口径：先看最可能发生的）。</div>
+              <div><b class="text-cyan-300">距买点</b>：负数(绿色)=现价已≤买价，可试仓；正数=还需跌多少个百分点才到位。</div>
+              <div><b class="text-cyan-300">与做T的区别</b>：建仓是<b class="text-gray-300">新增敞口</b>，做T是净仓位不变。两者风险不同，不可混算。</div>
+              <div class="text-muted/70 pt-1 border-t border-border/40">本卡片只显示前 8 只；全部计划在「交易计划」页。</div>
+            </div>
+          </div>
         </div>
         <div v-if="!waitingPlans.length" class="text-[11px] text-muted py-2">暂无待触发的建仓计划</div>
         <div v-else class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
@@ -226,6 +244,8 @@ const paperHoldings = ref([])
 const events = ref([])
 const loading = ref(false)
 const err = ref('')
+// ★ 2026-12-06：建仓计划说明图标（触屏无 hover，点击也要能展开）
+const showPlanHint = ref(false)
 // ★ 2026-12-06：日期筛选（只作用于"做对了没有"的历史回放；当前态区块不受影响）
 const selectedDate = ref('')
 const latestDay = ref('')
