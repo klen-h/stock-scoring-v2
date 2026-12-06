@@ -13,21 +13,10 @@
             数据日 {{ summary?.date || '—' }} · 三套仓位同屏对照 · 点各区标题进入对应工作台
           </p>
         </div>
-        <!-- ★ 2026-12-06：日期筛选 —— 影响「做对了没有」（历史某天的成交回放）。
-             ⚠️ 「今天能做什么」「手里有什么」是**当前态**，不随历史日期变。 -->
-        <div class="flex items-center gap-2 flex-wrap">
-          <label class="text-[11px] text-muted">回放日期</label>
-          <input type="date" v-model="selectedDate" @change="loadAll"
-            class="bg-bg border border-border rounded px-2 py-1 text-xs text-gray-200 outline-none focus:border-accent/50" />
-          <button v-if="selectedDate && selectedDate !== latestDay" @click="clearDate"
-            class="px-2 py-1 rounded text-[11px] border border-border text-muted hover:text-accent">
-            回到最近交易日
-          </button>
-          <button @click="loadAll" :disabled="loading"
-            class="px-3 py-1 rounded text-xs border border-border text-muted hover:text-accent hover:border-accent/40 disabled:opacity-50">
-            {{ loading ? '加载中…' : '刷新' }}
-          </button>
-        </div>
+        <button @click="loadAll" :disabled="loading"
+          class="px-3 py-1 rounded text-xs border border-border text-muted hover:text-accent hover:border-accent/40 disabled:opacity-50">
+          {{ loading ? '加载中…' : '刷新' }}
+        </button>
       </div>
       <div v-if="err" class="mt-2 text-xs text-fall">{{ err }}</div>
     </div>
@@ -199,10 +188,22 @@
         <!-- ★ 2026-12-06（H1）：带 `?view=timeline` —— 否则落到计划列表（原断点） -->
         <router-link to="/trade-plans?view=timeline" class="text-xs text-accent hover:underline">去时间线 →</router-link>
       </div>
-      <!-- grouped 模式：按个股分组，展示最近交易日全部标的（实测 16 只）；
-           完整逐笔流水仍在 /trade-plans 的时间线页。 -->
-      <TradeTimeline :events="events" mode="grouped" :limit="20"
-                     empty-text="最近交易日暂无成交" />
+
+      <!-- ★ 2026-12-06：日期筛选**收进本卡片** ——
+           只影响这里的成交回放；上方「今天能做什么」「手里有什么」是当前态，不随日期变。 -->
+      <div class="flex items-center gap-2 flex-wrap mb-3 pb-2 border-b border-border/40">
+        <label class="text-[11px] text-muted">回放日期</label>
+        <input type="date" v-model="selectedDate" @change="loadEvents"
+          class="bg-bg border border-border rounded px-2 py-1 text-[11px] text-gray-200 outline-none focus:border-accent/50" />
+        <button v-if="selectedDate && selectedDate !== latestDay" @click="clearDate"
+          class="px-2 py-1 rounded text-[11px] border border-border text-muted hover:text-accent hover:border-accent/40">
+          回到最近交易日
+        </button>
+        <span class="text-[10px] text-muted/60">仅回放本卡片的成交，不影响上方当前态</span>
+      </div>
+
+      <!-- grouped 模式：按个股分组，展示该日全部标的；完整逐笔流水仍在 /trade-plans。 -->
+      <TradeTimeline :events="events" mode="grouped" :limit="20" :empty-text="emptyEventsText" />
     </div>
   </div>
 </template>
@@ -279,21 +280,46 @@ function quoteOf(code) { return (quotes.value || {})[code] || {} }
 
 // ★ 2026-12-06（H1）：`tagClass` 已下沉到 TradeTimeline（唯一配色实现）
 
+/**
+ * ★ 2026-12-06：成交回放**单独加载** —— 日期筛选在「做对了没有」卡片内，
+ *   切日期只重拉 timeline，不动上方的当前态（summary / 持仓 / 计划 / 行情）。
+ */
+async function loadEvents() {
+  // 按个股分组需要覆盖该日全部事件（limit=30 会漏票）；day_from=day_to 精确回放某天
+  try {
+    const r = await getTTradeTimeline({
+      day_from: selectedDate.value || undefined,
+      day_to: selectedDate.value || undefined,
+      limit: 300,
+    })
+    const tl = (r?.data || r)?.events || []
+    events.value = tl
+    // 记住数据里最近交易日（供"回到最近交易日"按钮判定；无筛选时才会更新）
+    if (!selectedDate.value && tl.length) {
+      latestDay.value = tl.reduce((m, e) => {
+        const d = String(e.ts || '').slice(0, 10)
+        return d > m ? d : m
+      }, '')
+    }
+  } catch (e) {
+    events.value = []
+    err.value = e?.message || '成交回放加载失败'
+  }
+}
+
+const emptyEventsText = computed(() =>
+  selectedDate.value
+    ? `${selectedDate.value} 暂无成交记录`
+    : '最近交易日暂无成交')
+
 async function loadAll() {
   loading.value = true
   err.value = ''
   try {
-    const [s, paper, tl, up] = await Promise.all([
+    // ★ 当前态与回放解耦：回放走 loadEvents（不阻塞这里）
+    const [s, paper, up] = await Promise.all([
       refreshSummary(),
       getPaperPositions('holding').then(r => r?.data?.data || r?.data || []).catch(() => []),
-      // ★ 2026-12-06：日期筛选 + 按个股分组需要**覆盖该日全部事件**，
-      //   原来 limit=30 会漏掉后面的票（分组后缺失整行）。
-      //   day_from = day_to = 选中日 ⇒ 精确回放某一天。
-      getTTradeTimeline({
-        day_from: selectedDate.value || undefined,
-        day_to: selectedDate.value || undefined,
-        limit: 300,
-      }).then(r => (r?.data || r)?.events || []).catch(() => []),
       // ★ 2026-12-06：待建仓计划（user_trade_plans；与做T预案是两套体系）
       getUserPlans().then(r => (r?.data?.data || r?.data || [])).catch(() => []),
     ])
@@ -302,14 +328,6 @@ async function loadAll() {
       .slice().sort((a, b) => (b.space_pct || 0) - (a.space_pct || 0))
     buyPlans.value = Array.isArray(up) ? up : []
     paperHoldings.value = Array.isArray(paper) ? paper : []
-    events.value = tl
-    // 记住数据里最近交易日（供"回到最近交易日"按钮判定）
-    if (!latestDay.value && tl?.length) {
-      latestDay.value = tl.reduce((m, e) => {
-        const d = String(e.ts || '').slice(0, 10)
-        return d > m ? d : m
-      }, '')
-    }
 
     // 实时行情：两类可执行动作都要显示"距买点/空间"⇒ 一次批量拉（只读后端缓存）
     // ★ 2026-12-06：只拉"真正可执行"的代码（无底仓的做T预案已剔除）
@@ -328,6 +346,8 @@ async function loadAll() {
         quotes.value = m
       } catch { /* 行情失败保留空值，距离显示 '—' */ }
     }
+
+    await loadEvents()
   } catch (e) {
     err.value = e?.message || '加载失败'
   } finally {
@@ -337,7 +357,7 @@ async function loadAll() {
 
 function clearDate() {
   selectedDate.value = ''
-  loadAll()
+  loadEvents()   // ★ 只重拉回放，不动当前态
 }
 
 onMounted(loadAll)
