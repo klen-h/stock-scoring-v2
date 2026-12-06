@@ -14,6 +14,11 @@
           </p>
         </div>
         <div class="flex gap-2">
+          <!-- ★ 2026-12-06：功能说明弹窗（解释自动化边界与两页分工） -->
+          <button @click="showHelp = true" title="功能说明 / 自动化到哪一步"
+            class="px-2.5 py-1.5 rounded text-xs border border-border text-muted hover:text-violet-300 hover:border-violet-400/40 transition-colors">
+            ? 说明
+          </button>
           <!-- ★ 2026-12-06（L1）：与「推演复盘」互跳（两页此前只在文字里提到对方） -->
           <router-link to="/thesis" target="_blank" rel="noopener"
             class="px-3 py-1.5 rounded text-xs border border-border text-muted hover:text-accent hover:border-accent/40 transition-colors"
@@ -242,15 +247,22 @@
     <p class="text-[10px] text-muted px-1">
       协议卡只回答「触发后第一步做什么」，不构成买卖建议。命中推送走企微，每张卡每日至多一次。
     </p>
+
+    <!-- ★ 2026-12-06：功能说明（与推演复盘共用） -->
+    <FeatureHelpModal kind="protocol" :open="showHelp" @close="showHelp = false" />
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import FeatureHelpModal from '../components/FeatureHelpModal.vue'
 import {
   getActionProtocols, matchActionProtocol, archiveActionProtocol, getProtocolNews,
   createActionProtocol, draftProtocolFromNews,
 } from '../api/modules/system'
+
+// ★ 2026-12-06：功能说明弹窗（与推演复盘共用同一组件）
+const showHelp = ref(false)
 
 // 四段动作的展示顺序与配色：裁决最重要（它是打破规则冲突的那一条），用琥珀强调
 const FIELDS = [

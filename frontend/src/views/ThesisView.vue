@@ -11,6 +11,11 @@
           </p>
         </div>
         <div class="flex gap-2">
+          <!-- ★ 2026-12-06：功能说明弹窗（解释"为什么 11-27 后停止"与两页分工） -->
+          <button @click="showHelp = true" title="功能说明 / 为什么停止复盘"
+            class="px-2.5 py-1.5 rounded text-xs border border-border text-muted hover:text-accent hover:border-accent/40 transition-colors">
+            ? 说明
+          </button>
           <!-- ★ 2026-12-06（L1）：本页回答"会怎样"，动作协议回答"触发后第一步做什么"，
                两页此前只在各自头部文字里互相提及，没有任何可点击的跳转。 -->
           <router-link to="/protocols" target="_blank" rel="noopener"
@@ -446,11 +451,15 @@
         </div>
       </div>
     </div>
+
+    <!-- ★ 2026-12-06：功能说明（与动作协议共用） -->
+    <FeatureHelpModal kind="thesis" :open="showHelp" @close="showHelp = false" />
   </div>
 </template>
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
+import FeatureHelpModal from '../components/FeatureHelpModal.vue'
 import {
   getThesisScenarios, createThesisScenario, getThesisDaily,
   rerunThesisReview, archiveThesisScenario, getThesisMetrics,
@@ -498,6 +507,8 @@ const running = ref(false)
 const archiving = ref(false)
 
 const showCreate = ref(false)
+// ★ 2026-12-06：功能说明弹窗（与动作协议共用同一组件）
+const showHelp = ref(false)
 const saving = ref(false)
 const formError = ref('')
 const form = ref(blankForm())
