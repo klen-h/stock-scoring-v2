@@ -11,28 +11,62 @@
        与 compact（一条事件一行）的区别：compact 回答"发生了什么"，grouped 回答"哪只票赚/亏了"。 -->
   <div v-if="grouped">
     <div v-if="!groups.length" class="text-center text-xs text-muted py-8">{{ emptyText }}</div>
-    <div v-else class="divide-y divide-border/30">
-      <div v-for="g in groups" :key="g.code" class="py-2 flex items-start gap-3 flex-wrap">
-        <!-- 左：标的（固定宽度，一行一只） -->
-        <div class="w-32 shrink-0 text-[11px] leading-5">
-          <StockName :code="g.code" :name="g.name" />
-          <div class="text-[10px] text-muted">{{ g.events.length }} 笔</div>
+    <div v-else>
+      <!-- ★ 2026-12-06（可视化）：顶部汇总条 —— 一眼看清"今天整体做对了没有" -->
+      <div class="flex items-center gap-4 flex-wrap mb-3 pb-2 border-b border-border/40 text-[11px]">
+        <span class="text-muted">共 <b class="text-gray-200">{{ groups.length }}</b> 只</span>
+        <span class="text-rise">盈利 <b>{{ summary.win }}</b></span>
+        <span class="text-fall">亏损 <b>{{ summary.lose }}</b></span>
+        <span class="ml-auto font-mono"
+              :class="summary.pnl > 0 ? 'text-rise' : summary.pnl < 0 ? 'text-fall' : 'text-muted'">
+          合计 {{ summary.pnl > 0 ? '+' : '' }}{{ summary.pnl.toFixed(2) }}
+        </span>
+        <!-- 盈亏分布条：红=盈利、绿=亏损（A股口径），宽度按只数 -->
+        <div class="w-full h-1.5 rounded-full overflow-hidden flex bg-bg/60" title="盈利/亏损只数分布">
+          <div class="h-full bg-rise/70" :style="{ width: summary.winPct + '%' }"></div>
+          <div class="h-full bg-fall/70" :style="{ width: (100 - summary.winPct) + '%' }"></div>
         </div>
-        <!-- 中：该股的事件链（时间 → 标签 → 价格） -->
-        <div class="flex-1 min-w-0 flex items-center gap-1 flex-wrap text-[11px] leading-5">
-          <template v-for="(e, i) in g.events" :key="e.__k">
-            <span v-if="i > 0" class="text-muted/40 shrink-0">→</span>
-            <span class="inline-flex items-center gap-1 shrink-0">
-              <span class="font-mono text-muted/70">{{ String(e.ts).slice(11, 16) }}</span>
-              <span class="px-1 rounded text-[10px]" :class="tagClass(e.kind)">{{ e.label }}</span>
-              <span class="font-mono text-gray-300">{{ e.price }}</span>
+      </div>
+
+      <div class="divide-y divide-border/30">
+        <div v-for="g in visualGroups" :key="g.code" class="py-2 flex items-center gap-3 flex-wrap">
+          <!-- 左：标的（固定宽度，一行一只） -->
+          <div class="w-28 shrink-0 text-[11px] leading-4">
+            <StockName :code="g.code" :name="g.name" />
+            <div class="text-[10px] text-muted">{{ g.events.length }} 笔 · {{ g.t0 }}~{{ g.t1 }}</div>
+          </div>
+
+          <!-- 中：价格轨迹迷你图（SVG 折线 + 买卖点） -->
+          <div class="shrink-0">
+            <svg :width="CHART_W" :height="CHART_H" class="block">
+              <!-- 基线：建仓价（第一笔） -->
+              <line x1="0" :y1="g.baseY" :x2="CHART_W" :y2="g.baseY"
+                    stroke="#6b7280" stroke-width="1" stroke-dasharray="3 3" opacity="0.5" />
+              <!-- 价格折线 -->
+              <polyline :points="g.points" fill="none" stroke="#9ca3af" stroke-width="1.5"
+                        stroke-linejoin="round" stroke-linecap="round" />
+              <!-- 事件点：买卖用不同颜色，hover 出详情 -->
+              <circle v-for="d in g.dots" :key="d.k" :cx="d.x" :cy="d.y" r="4"
+                      :fill="d.color" stroke="#0d1117" stroke-width="1.5">
+                <title>{{ d.tip }}</title>
+              </circle>
+            </svg>
+            <div class="text-[9px] text-muted font-mono text-center">
+              {{ fmtPrice(g.lo) }} ~ {{ fmtPrice(g.hi) }}
+            </div>
+          </div>
+
+          <!-- 右：盈亏条 + 数字（"做对了没有"的直接答案） -->
+          <div class="flex-1 min-w-[120px] flex items-center gap-2">
+            <div class="flex-1 h-2 rounded-full bg-bg/60 overflow-hidden">
+              <div class="h-full rounded-full" :class="g.pnl > 0 ? 'bg-rise/70' : 'bg-fall/70'"
+                   :style="{ width: g.barPct + '%' }"></div>
+            </div>
+            <span class="shrink-0 text-right font-mono text-[11px] w-20"
+                  :class="g.pnl > 0 ? 'text-rise' : g.pnl < 0 ? 'text-fall' : 'text-muted'">
+              {{ g.pnl > 0 ? '+' : '' }}{{ g.pnl.toFixed(2) }}
             </span>
-          </template>
-        </div>
-        <!-- 右：该股合计盈亏（"做对了没有"的直接答案） -->
-        <div class="shrink-0 text-right font-mono text-[11px]"
-             :class="g.pnl > 0 ? 'text-rise' : g.pnl < 0 ? 'text-fall' : 'text-muted'">
-          {{ g.pnl > 0 ? '+' : '' }}{{ g.pnl.toFixed(2) }}
+          </div>
         </div>
       </div>
     </div>
@@ -165,6 +199,78 @@ function isDayStart(i) {
   const prev = String(arr[i - 1].ts || '').slice(0, 10)
   return cur !== prev
 }
+
+// ═══════════ 可视化（grouped 模式专用）═══════════
+// SVG 尺寸固定，避免 responsive 拉伸导致圆点变形；每行一只票，一张迷你价格轨迹图
+const CHART_W = 220
+const CHART_H = 36
+
+function fmtPrice(v) {
+  return v == null ? '—' : Number(v).toFixed(2)
+}
+
+/** 事件点配色（与 full 模式的圆点语义一致：建=天蓝 / 清=深蓝 / T开=琥珀 / T平=翠绿） */
+function pointColor(kind) {
+  const m = {
+    sim_open: '#38bdf8', sim_close: '#0284c7',
+    t_open: '#fbbf24', t_close: '#34d399',
+  }
+  return m[kind] || '#6b7280'
+}
+
+/** 整体汇总（顶部条） */
+const summary = computed(() => {
+  const gs = groups.value
+  const win = gs.filter(g => g.pnl > 0).length
+  const lose = gs.filter(g => g.pnl < 0).length
+  const pnl = gs.reduce((s, g) => s + g.pnl, 0)
+  return {
+    win, lose,
+    pnl: Math.round(pnl * 100) / 100,
+    winPct: gs.length ? Math.round(win / gs.length * 100) : 0,
+  }
+})
+
+/**
+ * 把每只票的事件序列转成 SVG 坐标：
+ *   x = 事件序号（等距；只有 2-4 笔，等距比按真实时间比例更清晰）
+ *   y = 价格在 [lo, hi] 区间内的相对高度（含 20% 上下留白）
+ *   基线 = 第一笔（建仓/T开）价格 —— 一眼看"后来涨了还是跌了"
+ */
+const visualGroups = computed(() => {
+  const maxAbs = Math.max(1, ...groups.value.map(g => Math.abs(g.pnl)))
+  return groups.value.map(g => {
+    const ps = g.events.map(e => Number(e.price) || 0).filter(x => x > 0)
+    const lo = ps.length ? Math.min(...ps) : 0
+    const hi = ps.length ? Math.max(...ps) : 1
+    const span = (hi - lo) || 1
+    const pad = span * 0.25
+    const yOf = (p) => 4 + (1 - (p - (lo - pad)) / (span + 2 * pad)) * (CHART_H - 8)
+    const n = g.events.length
+    const points = []
+    const dots = []
+    g.events.forEach((e, i) => {
+      const x = 6 + (n === 1 ? 0.5 : i / (n - 1)) * (CHART_W - 12)
+      const p = Number(e.price) || 0
+      const y = p > 0 ? yOf(p) : CHART_H / 2
+      points.push(`${x.toFixed(1)},${y.toFixed(1)}`)
+      dots.push({
+        k: e.__k, x, y, color: pointColor(e.kind),
+        tip: `${String(e.ts).slice(11, 16)} ${e.label} ${e.price}${e.pnl != null ? ` (${e.pnl})` : ''}`,
+      })
+    })
+    return {
+      ...g,
+      lo, hi,
+      points: points.join(' '),
+      dots,
+      baseY: g.events.length ? yOf(Number(g.events[0].price) || lo) : CHART_H / 2,
+      barPct: Math.min(100, Math.abs(g.pnl) / maxAbs * 100),
+      t0: String(g.events[0]?.ts || '').slice(11, 16),
+      t1: String(g.events[g.events.length - 1]?.ts || '').slice(11, 16),
+    }
+  })
+})
 
 function dotClass(kind) {
   const m = {
