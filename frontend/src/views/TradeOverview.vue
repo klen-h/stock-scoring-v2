@@ -65,17 +65,29 @@
 
       <!-- ①-B 做T预案（净仓位不变） -->
       <div>
-        <div class="flex items-center gap-2 mb-1.5">
+        <div class="flex items-center gap-2 mb-1.5 flex-wrap">
           <span class="text-[11px] font-semibold text-amber-300">做T预案</span>
-          <span class="text-[10px] text-muted">净仓位不变 · 按空间排序 · {{ plans.length }} 只可行</span>
+          <span class="text-[10px] text-muted">
+            净仓位不变 · 按空间排序 · <b class="text-gray-300">{{ doableTPlans.length }}</b> 只可做T
+          </span>
+          <!-- ★ 2026-12-06：明确说明为什么数量远少于 feasible 预案（透明披露过滤口径） -->
+          <span v-if="plans.length > doableTPlans.length"
+                class="text-[10px] text-amber-400/70"
+                title="feasible=1 只表示空间/数据合格，不代表有底仓。A 股 T+1，无底仓就做不了T。">
+            已剔除 {{ plans.length - doableTPlans.length }} 只无底仓（T+1 不可做）
+          </span>
         </div>
-        <div v-if="!plans.length" class="text-[11px] text-muted py-2">今日暂无可行预案</div>
+        <div v-if="!doableTPlans.length" class="text-[11px] text-muted py-2">
+          今日没有「有底仓 + 预案可行」的标的 —— 无底仓无法做T（A 股 T+1）
+        </div>
         <div v-else class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-6 gap-2">
-          <div v-for="p in plans.slice(0, 12)" :key="p.code"
+          <div v-for="p in doableTPlans.slice(0, 12)" :key="p.code"
                class="px-3 py-2 rounded-md bg-bg/60 border border-border/40">
             <div class="flex items-center justify-between">
               <StockName :code="p.code" :name="p.name" />
-              <span v-if="p.buy_ok === false" class="text-[10px] text-amber-300">不可下单</span>
+              <!-- ★ 2026-12-06：删掉原 `buy_ok===false` 标记 ——
+                   summary.plans 未经过 _attach_buy_check，该字段不存在，标记永不显示。
+                   无底仓的已在 doableTPlans 里整体剔除。 -->
             </div>
             <div class="text-[11px] text-muted mt-1 font-mono">
               支撑 <span class="text-cyan-300">{{ fmt(p.support) }}</span>
@@ -218,6 +230,21 @@ const simHoldings = computed(() =>
 
 const fmt = (v) => (v == null || v === '' ? '—' : Number(v).toFixed(2))
 
+// ★★★ 2026-12-06（用户："没有底仓何来的做T预案？"）—— **关键修正**
+//   `summary.plans` 来自 `list_plans(feasible_only=True)`，而 `feasible` 只表示
+//   "空间够/数据全"，**完全不看有没有底仓**；`daily_summary()` 也没调
+//   `_attach_buy_check()` ⇒ `buy_ok` 字段压根不存在（原模板的"不可下单"标记永不显示）。
+//   实测 213 条 feasible 预案中**只有 4 条有底仓**。
+//   A 股 T+1：无底仓 ⇒ 做不了T ⇒ 必须从"今天能做什么"里剔除。
+//   ⚠️ 判断口径与 holdings() 一致：真实持仓 + 模拟底仓， shares > 0 即算有底仓。
+const doableTPlans = computed(() => {
+  const h = holdingsMap.value
+  return plans.value.filter(p => {
+    const sh = Number((h[String(p.code)] || {}).shares || 0)
+    return sh > 0
+  })
+})
+
 // ★ 2026-12-06：待建仓计划 —— 只取 waiting（还没触发的），按"距买点由近到远"排
 //   最近的可执行动作排最前（与做T预案按空间排序的口径一致：**先看最可能发生的**）
 const waitingPlans = computed(() =>
@@ -259,9 +286,12 @@ async function loadAll() {
     events.value = tl
 
     // 实时行情：两类可执行动作都要显示"距买点/空间"⇒ 一次批量拉（只读后端缓存）
+    // ★ 2026-12-06：只拉"真正可执行"的代码（无底仓的做T预案已剔除）
+    //   ⚠️ 建仓计划直接从 buyPlans 取 code，**不要经 waitingPlans** ——
+    //      后者依赖 quotes 算 _gap，而行情此刻还没加载（会白算一次旧值）。
     const codes = [...new Set([
-      ...plans.value.map(p => p.code),
-      ...buyPlans.value.map(p => p.code),
+      ...doableTPlans.value.map(p => p.code),
+      ...buyPlans.value.filter(p => (p.status || '') === 'waiting').map(p => p.code),
     ])].filter(Boolean)
     if (codes.length) {
       try {
