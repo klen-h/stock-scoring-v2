@@ -240,6 +240,19 @@
               <div class="text-muted font-mono text-xs">
                 <a :href="xqUrl(row.plan.code)" target="_blank" rel="noopener" class="hover:text-accent hover:underline">{{ row.plan.code }}</a>
               </div>
+              <!-- ★ 2026-12-06（用户："交易计划里面也需要做下标记"）：来源徽章，
+                   与「交易总览」同口径。实测 waiting 14 只全是 t_build（做T台自动建），
+                   不标出来用户会以为都是自己登记的。 -->
+              <div class="mt-0.5">
+                <span v-if="row.plan.plan_type === 't_build'"
+                  class="px-1 py-0.5 rounded text-[9px] bg-amber-500/15 text-amber-300 border border-amber-500/25"
+                  title="做T台「选池即建仓」自动建的建仓点计划：为获得做T底仓，命中后系统建模拟底仓（非真实下单）">
+                  ◇做T建</span>
+                <span v-else
+                  class="px-1 py-0.5 rounded text-[9px] bg-cyan-500/15 text-cyan-300 border border-cyan-500/25"
+                  title="你在交易计划/战法/个股详情页手工登记的买卖计划">
+                  ●手工</span>
+              </div>
             </td>
             <!-- 现价 -->
             <td class="py-2 px-3 text-right font-mono">{{ row.price || '-' }}</td>
@@ -273,7 +286,11 @@
             <!-- ★ A4 触发条件：只显示**已设置**的项；全空 ⇒ 显示"—（仅三维价位）" -->
             <td class="py-2 px-3 text-xs">
               <div class="flex flex-wrap gap-1">
-                <span class="px-1 rounded bg-card border border-border text-muted text-[10px]">
+                <!-- ★ 2026-12-06 审查修复：`plan_type` 一个字段两套语义 ——
+                     t_build=来源（做T台自动建），add/trial=手工建仓方式。
+                     t_build 计划没有"加仓/试仓"概念，强行显示"试仓"是错的。 -->
+                <span v-if="row.plan.plan_type !== 't_build'"
+                  class="px-1 rounded bg-card border border-border text-muted text-[10px]">
                   {{ row.plan.plan_type === 'add' ? '加仓' : '试仓' }}</span>
                 <span v-if="row.plan.trigger_high_open"
                       class="px-1 rounded bg-amber-500/10 border border-amber-500/25 text-amber-300 text-[10px]"
