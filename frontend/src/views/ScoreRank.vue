@@ -128,9 +128,12 @@
         </div>
         <div class="flex gap-2 flex-wrap">
           <button v-for="tab in tabs" :key="tab.key" @click="switchTab(tab.key)"
-            :class="activeTab === tab.key ? 'bg-accent/20 text-accent' : 'bg-white/5 text-muted hover:text-gray-200'"
-            class="px-3 py-1 rounded text-xs transition-colors">
-            {{ tab.label }}
+          :class="activeTab === tab.key ? 'bg-accent/20 text-accent' : 'bg-white/5 text-muted hover:text-gray-200'"
+          :title="EXTERNAL_TABS[tab.key]
+          ? `跳转到独立页「${EXTERNAL_TABS[tab.key].label}」（本页原先的内嵌视图已去重）`
+          : ''"
+          class="px-3 py-1 rounded text-xs transition-colors">
+          {{ tab.label }}<span v-if="EXTERNAL_TABS[tab.key]" class="text-[9px] opacity-50 ml-0.5">↗</span>
           </button>
           <select v-if="activeTab === 'signal'" v-model="signalType"
             class="bg-bg border border-border rounded px-2 py-1 text-xs text-gray-300"
@@ -1559,6 +1562,21 @@ const tabs = [
   { key: 'optimize', label: '权重优化' },
   { key: 'anomaly', label: '异动监控' },
 ]
+// ★★★ 2026-12-06（H6 保守版）：7 个 tab 与其他路由页**真重复**，改为跳转。
+//   判定标准：目标页有**完整独立实现**，不是简单搬走。
+//   ⚠️ 刻意保留的 6 个：top / watch（闸门 ready 候选池，与自选股不同）/
+//      pattern（缩量启动观察，非战法信号）/ shadow（衰减对比）/ linkage / defensive
+//      —— 这些是评分榜上下文里的专属视图，跳走会丢上下文。
+const EXTERNAL_TABS = {
+  positions: { path: '/portfolio', label: '我的持仓' },
+  radar: { path: '/timeline', label: '全天时间线' },
+  etf: { path: '/capital', label: '资金流向' },
+  sector: { path: '/sector', label: '板块分化' },
+  verify: { path: '/score/stats', label: '评分验证' },
+  backtest: { path: '/backtest', label: '回测中心' },
+  anomaly: { path: '/monitor', label: '快讯监控' },
+}
+
 const signalOptions = ['强烈买入', '买入', '观望', '卖出', '强烈卖出']
 
 const activeTab = ref('top')
@@ -2693,6 +2711,9 @@ async function loadWatchPrices() {
 }
 
 function switchTab(tab) {
+  // ★ 2026-12-06（H6）：重复 tab 直接跳到独立页（同标签，与原 tab 切换体验一致）
+  const ext = EXTERNAL_TABS[tab]
+  if (ext) { router.push(ext.path); return }
   activeTab.value = tab
   // ★ 持仓雷达（2026-09-23）：每次切进来都重拉（后端有缓存 + 预热 ⇒ 秒开）
   if (tab === 'positions') loadPortfolioRadar()
@@ -2880,6 +2901,12 @@ onMounted(() => {
   //      全市场精算（很贵），落到观察池 tab 时白算一遍纯属浪费；
   //   ② `top` 不按直达处理（默认 tab 本就走原有加载路径）。
   const _qtab = String((route.query && route.query.tab) || '')
+  // ★ 2026-12-06（H6）：旧深链兼容 —— `?tab=positions/verify/...` 重定向到独立页，
+  //   用户收藏的老链接不会失效（不能让 7 个 tab 变成死链）。
+  if (EXTERNAL_TABS[_qtab]) {
+    router.replace(EXTERNAL_TABS[_qtab].path)
+    return
+  }
   const _direct = (_qtab && _qtab !== 'top' && tabs.some(t => t.key === _qtab)) ? _qtab : ''
   if (_direct) activeTab.value = _direct
 
