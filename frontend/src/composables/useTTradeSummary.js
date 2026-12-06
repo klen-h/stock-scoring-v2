@@ -28,17 +28,20 @@ const TTL_MS = 30000
 
 // 同标签内共享的 inflight 请求（多个组件同时 refresh 只发一次）
 let inflight = null
+let inflightKey = ''   // ★ 2026-12-06：按日期区分 inflight（历史日不复用今日请求）
 
-function lsGet() {
+function lsGet(key = 'today') {
   try {
-    const raw = localStorage.getItem(CACHE_KEY)
+    const raw = localStorage.getItem(CACHE_KEY + ':' + key)
     return raw ? JSON.parse(raw) : null
   } catch { return null }
 }
-function lsSet(val) {
+function lsSet(key, val) {
   // summary 实测 ~87KB，远低于 5MB 配额；超大时放弃缓存（宁可多取一次也不塞爆）
   try {
-    if (JSON.stringify(val).length < 500000) localStorage.setItem(CACHE_KEY, JSON.stringify(val))
+    if (JSON.stringify(val).length < 500000) {
+      localStorage.setItem(CACHE_KEY + ':' + key, JSON.stringify(val))
+    }
   } catch { /* 隐私模式/配额满：静默退化 */ }
 }
 
@@ -58,13 +61,23 @@ export function useTTradeSummary() {
   // 三页原来各自用不同名字（summary / tSummary），这里统一成 data
   const data = computed(() => local.value)
 
-  async function refresh(force = false) {
-    // ① 同标签 inflight 去重：正在请求就直接复用那个 Promise
-    if (inflight && !force) return inflight
+  /**
+   * @param {string|boolean} dayOrForce  日期 `YYYY-MM-DD`（指定历史日），或兼容旧的 force 布尔
+   * @param {boolean} force 强制刷新
+   * ★ 2026-12-06：加**日期维度** —— 历史日与今日必须分 key 分缓存，
+   *   否则总览页切日期会读到今天的 summary（这是缓存层最容易踩的坑）。
+   */
+  async function refresh(dayOrForce = '', force = false) {
+    const day = typeof dayOrForce === 'string' ? dayOrForce : ''
+    const doForce = (typeof dayOrForce === 'boolean' ? dayOrForce : false) || force
+    const key = day ? `day:${day}` : 'today'
 
-    // ② 跨标签缓存：新鲜就直接用（不区分代码集——summary 本来就是全量）
-    if (!force) {
-      const c = lsGet()
+    // ① 同标签 inflight 去重（按 key 分，日期不同不复用）
+    if (inflightKey === key && inflight && !doForce) return inflight
+
+    // ② 跨标签缓存：key 含日期（历史日不会串到今天）
+    if (!doForce) {
+      const c = lsGet(key)
       if (c && c.data && Date.now() - (c.ts || 0) < TTL_MS) {
         local.value = c.data
         error.value = null
@@ -73,25 +86,25 @@ export function useTTradeSummary() {
     }
 
     loading.value = true
+    inflightKey = key
     inflight = (async () => {
       try {
-        const r = await getTTradeSummary()
+        const r = await getTTradeSummary(day ? { date: day } : undefined)
         const d = (r && r.data) || null
         if (d) {
           local.value = d
           error.value = null
-          lsSet({ ts: Date.now(), data: d })   // 失败/空不写缓存
+          lsSet(key, { ts: Date.now(), data: d })   // 失败/空不写缓存
         }
         return d
       } catch (e) {
         error.value = e
-        // ★ 有旧缓存时继续用旧值（与 useFastQuotes "失败保留旧值"一致）
-        //   但**不覆盖** local 里已有的数据，避免页面数字突然清空
-        const c = lsGet()
+        const c = lsGet(key)
         if (c && c.data) local.value = c.data
         return local.value
       } finally {
         loading.value = false
+        inflightKey = ''
         inflight = null
       }
     })()

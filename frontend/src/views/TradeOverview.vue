@@ -13,10 +13,21 @@
             数据日 {{ summary?.date || '—' }} · 三套仓位同屏对照 · 点各区标题进入对应工作台
           </p>
         </div>
-        <button @click="loadAll" :disabled="loading"
-          class="px-3 py-1 rounded text-xs border border-border text-muted hover:text-accent hover:border-accent/40 disabled:opacity-50">
-          {{ loading ? '加载中…' : '刷新' }}
-        </button>
+        <!-- ★ 2026-12-06：日期筛选 —— 影响「做对了没有」（历史某天的成交回放）。
+             ⚠️ 「今天能做什么」「手里有什么」是**当前态**，不随历史日期变。 -->
+        <div class="flex items-center gap-2 flex-wrap">
+          <label class="text-[11px] text-muted">回放日期</label>
+          <input type="date" v-model="selectedDate" @change="loadAll"
+            class="bg-bg border border-border rounded px-2 py-1 text-xs text-gray-200 outline-none focus:border-accent/50" />
+          <button v-if="selectedDate && selectedDate !== latestDay" @click="clearDate"
+            class="px-2 py-1 rounded text-[11px] border border-border text-muted hover:text-accent">
+            回到最近交易日
+          </button>
+          <button @click="loadAll" :disabled="loading"
+            class="px-3 py-1 rounded text-xs border border-border text-muted hover:text-accent hover:border-accent/40 disabled:opacity-50">
+            {{ loading ? '加载中…' : '刷新' }}
+          </button>
+        </div>
       </div>
       <div v-if="err" class="mt-2 text-xs text-fall">{{ err }}</div>
     </div>
@@ -180,10 +191,10 @@
       <div class="flex items-center justify-between mb-3">
         <div class="flex items-center gap-2">
           <h2 class="text-sm font-bold">③ 做对了没有</h2>
-          <!-- ★ 2026-12-06（用户："应该以一个个股为一行展示他的时间线"）：
-               改为按个股分组 —— 一只票一行，行内串起建仓→做T→平仓，右侧是该股合计盈亏。
-               亏得最多的排最前（先看问题票）。 -->
-          <span class="text-[11px] text-muted">最近交易日 · 每只票一行 · 按合计盈亏升序</span>
+          <!-- ★ 2026-12-06：按个股分组 + 日期回放 -->
+          <span class="text-[11px] text-muted">
+            {{ selectedDate || latestDay || '最近交易日' }} · 每只票一行 · 按合计盈亏升序
+          </span>
         </div>
         <!-- ★ 2026-12-06（H1）：带 `?view=timeline` —— 否则落到计划列表（原断点） -->
         <router-link to="/trade-plans?view=timeline" class="text-xs text-accent hover:underline">去时间线 →</router-link>
@@ -214,6 +225,9 @@ const paperHoldings = ref([])
 const events = ref([])
 const loading = ref(false)
 const err = ref('')
+// ★ 2026-12-06：日期筛选（只作用于"做对了没有"的历史回放；当前态区块不受影响）
+const selectedDate = ref('')
+const latestDay = ref('')
 
 // ★ summary 走 P1 共享缓存（与工作台/做T台/盯盘页共用同一份结果）
 const { data: sharedSummary, refresh: refreshSummary } = useTTradeSummary()
@@ -272,9 +286,14 @@ async function loadAll() {
     const [s, paper, tl, up] = await Promise.all([
       refreshSummary(),
       getPaperPositions('holding').then(r => r?.data?.data || r?.data || []).catch(() => []),
-      // ★ 2026-12-06：按个股分组需要**覆盖最近交易日的全部事件**，
+      // ★ 2026-12-06：日期筛选 + 按个股分组需要**覆盖该日全部事件**，
       //   原来 limit=30 会漏掉后面的票（分组后缺失整行）。
-      getTTradeTimeline({ limit: 300 }).then(r => (r?.data || r)?.events || []).catch(() => []),
+      //   day_from = day_to = 选中日 ⇒ 精确回放某一天。
+      getTTradeTimeline({
+        day_from: selectedDate.value || undefined,
+        day_to: selectedDate.value || undefined,
+        limit: 300,
+      }).then(r => (r?.data || r)?.events || []).catch(() => []),
       // ★ 2026-12-06：待建仓计划（user_trade_plans；与做T预案是两套体系）
       getUserPlans().then(r => (r?.data?.data || r?.data || [])).catch(() => []),
     ])
@@ -284,6 +303,13 @@ async function loadAll() {
     buyPlans.value = Array.isArray(up) ? up : []
     paperHoldings.value = Array.isArray(paper) ? paper : []
     events.value = tl
+    // 记住数据里最近交易日（供"回到最近交易日"按钮判定）
+    if (!latestDay.value && tl?.length) {
+      latestDay.value = tl.reduce((m, e) => {
+        const d = String(e.ts || '').slice(0, 10)
+        return d > m ? d : m
+      }, '')
+    }
 
     // 实时行情：两类可执行动作都要显示"距买点/空间"⇒ 一次批量拉（只读后端缓存）
     // ★ 2026-12-06：只拉"真正可执行"的代码（无底仓的做T预案已剔除）
@@ -307,6 +333,11 @@ async function loadAll() {
   } finally {
     loading.value = false
   }
+}
+
+function clearDate() {
+  selectedDate.value = ''
+  loadAll()
 }
 
 onMounted(loadAll)

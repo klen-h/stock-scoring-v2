@@ -26,6 +26,15 @@
           <div class="h-full bg-rise/70" :style="{ width: summary.winPct + '%' }"></div>
           <div class="h-full bg-fall/70" :style="{ width: (100 - summary.winPct) + '%' }"></div>
         </div>
+        <!-- ★ 2026-12-06：事件色值图例（grid 顶部常驻）—— 与 SVG 圆点/标签共用同一配色源 -->
+        <div class="w-full grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1">
+          <div v-for="l in LEGEND" :key="l.kind"
+               class="flex items-center gap-1.5 px-2 py-1 rounded bg-bg/40 border border-border/40">
+            <span class="w-2 h-2 rounded-full shrink-0" :style="{ background: l.color }"></span>
+            <span class="text-[10px] text-gray-300">{{ l.label }}</span>
+            <span class="text-[9px] text-muted/60 ml-auto font-mono">{{ l.kind }}</span>
+          </div>
+        </div>
       </div>
 
       <div class="divide-y divide-border/30">
@@ -209,14 +218,22 @@ function fmtPrice(v) {
   return v == null ? '—' : Number(v).toFixed(2)
 }
 
-/** 事件点配色（与 full 模式的圆点语义一致：建=天蓝 / 清=深蓝 / T开=琥珀 / T平=翠绿） */
-function pointColor(kind) {
-  const m = {
-    sim_open: '#38bdf8', sim_close: '#0284c7',
-    t_open: '#fbbf24', t_close: '#34d399',
-  }
-  return m[kind] || '#6b7280'
+/**
+ * ★★★ 2026-12-06（用户："建 T开 T平 清等等固定一个色值"）——
+ * **唯一配色源**：SVG 圆点 / 全模式圆点 / 标签 / 顶部图例 全部读这一份，
+ * 每种事件固定一个色值，不再三处各写一份（避免漂移）。
+ * ⚠️ Tailwind 只扫静态字面量 ⇒ cls/tag 必须写完整类名，不可拼接。
+ */
+const EVENT_STYLE = {
+  sim_open:  { label: '建仓', color: '#38bdf8', dot: 'bg-sky-400',    tag: 'bg-sky-500/15 text-sky-300' },
+  sim_close: { label: '清仓', color: '#0284c7', dot: 'bg-sky-600',    tag: 'bg-sky-600/20 text-sky-200' },
+  t_open:    { label: 'T开',  color: '#fbbf24', dot: 'bg-amber-400',  tag: 'bg-amber-500/15 text-amber-300' },
+  t_close:   { label: 'T平',  color: '#34d399', dot: 'bg-emerald-400', tag: 'bg-emerald-500/15 text-emerald-300' },
 }
+const LEGEND = Object.entries(EVENT_STYLE).map(([kind, s]) => ({ kind, ...s }))
+
+/** SVG 点色（统一从 EVENT_STYLE 取） */
+function pointColor(kind) { return EVENT_STYLE[kind]?.color || '#6b7280' }
 
 /** 整体汇总（顶部条） */
 const summary = computed(() => {
@@ -272,23 +289,7 @@ const visualGroups = computed(() => {
   })
 })
 
-function dotClass(kind) {
-  const m = {
-    sim_open: 'bg-sky-400',
-    sim_close: 'bg-sky-600',
-    t_open: 'bg-amber-400',
-    t_close: 'bg-emerald-400',
-  }
-  return m[kind] || 'bg-gray-500'
-}
-
-function tagClass(kind) {
-  const m = {
-    sim_open: 'bg-sky-500/15 text-sky-300',
-    sim_close: 'bg-sky-600/20 text-sky-200',
-    t_open: 'bg-amber-500/15 text-amber-300',
-    t_close: 'bg-emerald-500/15 text-emerald-300',
-  }
-  return m[kind] || 'bg-white/5 text-muted'
-}
+// ★ 2026-12-06：全模式圆点 / 标签也读同一配色源（统一色值）
+function dotClass(kind) { return EVENT_STYLE[kind]?.dot || 'bg-gray-500' }
+function tagClass(kind) { return EVENT_STYLE[kind]?.tag || 'bg-white/5 text-muted' }
 </script>
