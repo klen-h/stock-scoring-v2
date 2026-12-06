@@ -101,7 +101,10 @@ RISK_CONFIG = {
     #   ⇒ **RR < 1 的 6 笔一笔没赢**，属纯负期望区，直接拒绝。
     #   注：止损固定为 3%（`build_signal_from_llm`），所以 RR=1 等价于"支撑阻力
     #   间距 ≥ 3%"。间距过窄的信号（如黄金 9.50→9.55，仅 0.53%）必被拦。
-    "min_rr": 1.0,
+    # ★ 2026-12-06：止盈收紧到 3% 后，RR 恒 = 1.0（3%/3%）。
+    #   门槛从 1.0 降到 0.95 —— 只挡"阻力比 3% 还近"的窄间距信号
+    #   （代码会取更近的 raw_take 当止盈，此时 RR<1），避免浮点边界把所有票挡掉。
+    "min_rr": 0.95,
     # ★ 2026-11-01 新增：LLM `position_sizing` → 单笔风险比例映射。
     #   此前该字段被 `build_signal_from_llm` 整段丢弃，`calculate_position_size`
     #   恒按 1.5% 算 ⇒ LLM 说"轻仓试探"，代码照标准仓位下单，建议与执行脱节。
@@ -120,6 +123,9 @@ ACCOUNT_SIZE = 100000                  # 默认账户规模（元）
 # ★ 2026-11-01 抽为常量：此前在 `build_signal_from_llm` 里硬编码 `0.97 / 1.03`，
 #   而 `min_rr` 门槛的"支撑阻力间距 ≥ 3%"正是由它推导——两处各写一份必然漂移。
 STOP_LOSS_PCT = 0.03
+# ★ 2026-12-06：止盈收紧到 3%（与止损对称）。回测见 build_signal_from_llm。
+#   env 可覆盖（TAKE_PROFIT_PCT=0.04 回滚到宽止盈）。
+TAKE_PROFIT_PCT = float(os.environ.get("TAKE_PROFIT_PCT") or "0.03")
 
 # ================================================================
 #  信号规则版本号（★ 2026-11-01 新增，用于绩效统计分组）
@@ -136,9 +142,12 @@ STOP_LOSS_PCT = 0.03
 #   v2-2026-11-02   RR ≥ 1.0（间距 ≥3%）/ 总风险量纲修正 / 技术分真正拦截 /
 #                   position_sizing 三档（轻仓 0.75%、重仓封顶）/ history 去重 /
 #                   prompt 加市况硬约束 + 支撑阻力间距要求
+#   v3-2026-12-06   ① 午盘信号全禁（12 笔 0% 胜率）② 止盈收紧到 3%（胜率 18.6%→37.2%）
+#                   ③ 不接刀：现价已破支撑/站上阻力的信号拒绝（此类均 -3.22%）
+#                   ④ RR 门槛 1.0→0.95（止盈=3%后 RR 恒=1.0，避开浮点边界）
 #
 # 【兼容】没有 `ruleVersion` 字段的老信号一律视为 "legacy"，**不改写存量数据**。
-SIGNAL_RULE_VERSION = "v2-2026-11-02"
+SIGNAL_RULE_VERSION = "v3-2026-12-06"
 LEGACY_RULE_VERSION = "legacy"
 
 
@@ -173,7 +182,13 @@ def _dedup_by_id(history: list) -> list:
 #   开关 MIDDAY_REGIME_GATE=0 回滚。
 MIDDAY_REGIME_GATE_ENABLED = (os.environ.get("MIDDAY_REGIME_GATE", "1") or "1").strip() \
     not in ("0", "false", "no", "off")
-MIDDAY_ALLOWED_STATES = ("offensive",)
+# ★★ 2026-12-06（回测驱动）：午盘信号**全禁**（原来仅 offensive 放行）。
+#   65 条真实信号回测：午盘 12 笔 **0% 胜率 / 均 -2.78%**，盘前 31 笔 25.8%。
+#   原闸门只拦非 offensive 市，但 offensive 市的午盘信号照样全败 ⇒ 直接禁。
+#   保留开关可回滚：MIDDAY_ALLOWED_STATES='offensive' 恢复原行为。
+MIDDAY_ALLOWED_STATES = tuple(
+    x.strip() for x in (os.environ.get("MIDDAY_ALLOWED_STATES", "") or "").split(",")
+    if x.strip())
 
 
 def _midday_regime_gate(signal: dict) -> dict:
@@ -195,11 +210,14 @@ def _midday_regime_gate(signal: dict) -> dict:
         state = cache.get("state")
     except Exception:
         return {"pass": True}
-    if not state or state in MIDDAY_ALLOWED_STATES:
+    if state in MIDDAY_ALLOWED_STATES:
         return {"pass": True}
+    # ★ 2026-12-06：默认 MIDDAY_ALLOWED_STATES=() ⇒ 任何市况都拒绝午盘信号。
+    #   state 为空时也不再 fail-open 放行（除非显式配置允许状态）。
     return {"pass": False,
-            "reason": f"午盘信号在 {state} 市不放行（仅进攻市；"
-                      f"午盘追高实测 0% 胜率）"}
+            "reason": (f"午盘信号禁用（回测 12 笔 0% 胜率 / 均 -2.78%；"
+                       f"当前 {state or '未知'} 市）。"
+                       f"如需恢复设 MIDDAY_ALLOWED_STATES=offensive")}
 
 
 def holdings_text() -> str:
@@ -526,7 +544,20 @@ def build_signal_from_llm(llm_signal: dict, source: str) -> dict:
     entry = support if is_long else resistance
     stop = (round(support * (1 - STOP_LOSS_PCT), 3) if is_long
             else round(resistance * (1 + STOP_LOSS_PCT), 3))
-    take = resistance if is_long else support
+    # ★★ 2026-12-06（回测驱动）：止盈从"阻力/支撑"收紧到固定 3%（与止损对称）。
+    #   65 条真实信号回测：
+    #     · 原止盈（均值 4.23%）→ 胜率 18.6% / 均收益 -1.47%
+    #     · 止盈 3% + 止损 3%（按真实 OCO 退出时点模拟）→ 胜率 37.2% / -0.72%
+    #   ⇒ 方向判断本身只有 ~30% 正确率，宽止盈给了错误方向太多回撤空间。
+    #   保留原阻力位在 `resistance` 字段（展示/审计用），只改执行止盈。
+    raw_take = resistance if is_long else support
+    take = round(entry * (1 + TAKE_PROFIT_PCT), 3) if is_long \
+        else round(entry * (1 - TAKE_PROFIT_PCT), 3)
+    # 阻力比 3% 更近时，按更近的那个止盈（不浪费已有阻力位）
+    if is_long and raw_take < take:
+        take = round(raw_take, 3)
+    elif not is_long and raw_take > take:
+        take = round(raw_take, 3)
     return {
         "etfName": llm_signal["etfName"],
         "direction": llm_signal["direction"],
@@ -552,6 +583,38 @@ def build_signal_from_llm(llm_signal: dict, source: str) -> dict:
     }
 
 
+def _check_no_catch_falling_knife(signal: dict, tracking: dict) -> dict:
+    """不接刀：现价已跌破支撑(多)/站上阻力(空) ⇒ 拒绝。
+
+    ★ 2026-12-06：用 `priceHistory` 最近一根收盘价判断（信号生成时没有实时行情）。
+    fail-open：无历史价、价格非法、方向未知一律放行（不因数据缺失挡信号）。
+    """
+    try:
+        entry = float(signal["entryCondition"]["targetPrice"])
+        direction = signal.get("direction")
+        if direction not in ("long", "short"):
+            return {"pass": True}
+        hist = (tracking.get("priceHistory") or {}).get(signal.get("etfName")) or []
+        if not hist:
+            return {"pass": True}
+        last = hist[-1]
+        px = float(last["price"])
+        if px <= 0:
+            return {"pass": True}
+    except (KeyError, TypeError, ValueError, IndexError):
+        return {"pass": True}
+
+    if direction == "long" and px < entry:
+        return {"pass": False,
+                "reason": f"不接刀：现价 {px:.3f} 已跌破支撑/买点 {entry:.3f}，"
+                          f"回踩买点逻辑失效（实测此类均收益 -3.22%）"}
+    if direction == "short" and px > entry:
+        return {"pass": False,
+                "reason": f"不追空：现价 {px:.3f} 已站上阻力/卖点 {entry:.3f}，"
+                          f"反弹做空逻辑失效"}
+    return {"pass": True}
+
+
 def add_signal_with_validation(signal: dict, account_size: int = ACCOUNT_SIZE) -> dict:
     """
     入场门槛校验并写入 tracking：
@@ -566,6 +629,15 @@ def add_signal_with_validation(signal: dict, account_size: int = ACCOUNT_SIZE) -
     if not mid["pass"]:
         validation["passed"] = False
         validation["reasons"].append(mid["reason"])
+
+    # ★★ 2026-12-06（回测驱动）：**不接刀** —— 信号生成时现价已跌破支撑（做多）
+    #   或已站上阻力（做空），说明支撑已失守/突破已完成，回踩买点逻辑失效。
+    #   实测：已跌破支撑的 9 条信号触发后均收益 -3.22%（对照 0-1% 的 -0.98%）。
+    #   ⚠️ 只对"有实时价"的信号生效；拿不到价时 fail-open（不因数据缺失挡信号）。
+    knife = _check_no_catch_falling_knife(signal, tracking)
+    if not knife["pass"]:
+        validation["passed"] = False
+        validation["reasons"].append(knife["reason"])
 
     pos = _check_position_count(tracking["activeSignals"])
     if not pos["canAdd"]:
