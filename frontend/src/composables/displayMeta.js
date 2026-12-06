@@ -315,3 +315,16 @@ export const LEVEL_SOURCE = {
 
 /** 口径 badge 的 class（各页直接绑定，避免重复拼接）。 */
 export const levelSourceCls = (key) => LEVEL_SOURCE[key]?.cls || 'text-muted border-border bg-white/5'
+
+// ── "验证中心"三页的关系图（2026-12-06，L2 保守版）──
+// 【为什么需要】`/score/stats`、`/backtest`、`/performance` 都在回答"这东西到底有没有用"，
+//   但各自的**问题粒度不同**，用户不知道先去哪、也看不出三者是递进关系：
+//     评分分桶 → 单项指标准不准（评分越高收益越好吗）
+//     策略回测 → 单类战法赚不赚（三类策略历史胜率）
+//     系统绩效 → 整体有没有 edge（三轨对照，含前瞻真实）
+// ⚠️ 本轮**不合并页面**（搬移大量代码属结构性重构），只在各页标明关系 + 互链。
+export const VERIFY_SOURCES = [
+  { key: 'score', path: '/score/stats', label: '评分分桶', hint: '单项指标：评分越高，未来收益越好吗' },
+  { key: 'backtest', path: '/backtest', label: '策略回测', hint: '单类战法：三类策略的历史胜率与收益' },
+  { key: 'perf', path: '/performance', label: '系统绩效', hint: '整体：模拟盘/排行榜/战法回放三轨对照' },
+]

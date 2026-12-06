@@ -8,6 +8,8 @@
  */
 import { ref, onMounted } from 'vue'
 import { getSystemPerformance } from '../api'
+// ★ 2026-12-06（L2）：验证中心三页互链
+import { VERIFY_SOURCES } from '../composables/displayMeta'
 
 const perf = ref(null)
 const loading = ref(true)
@@ -37,7 +39,18 @@ onMounted(async () => {
 <template>
   <div class="fade-in">
     <div class="bg-card border border-border rounded-lg p-4 mb-4">
-      <h1 class="text-lg font-bold text-gray-100">系统绩效 · 有没有 Edge</h1>
+      <div class="flex items-center justify-between flex-wrap gap-2">
+        <h1 class="text-lg font-bold text-gray-100">系统绩效 · 有没有 Edge</h1>
+        <!-- ★ 2026-12-06（L2）：验证中心三页是**递进关系**（单项指标 → 单类战法 → 整体） -->
+        <div class="flex items-center gap-2">
+          <span class="text-[10px] text-muted/60">验证中心 · 当前：系统绩效</span>
+          <router-link v-for="s in VERIFY_SOURCES.filter(x => x.key !== 'perf')" :key="s.key"
+            :to="s.path" target="_blank" rel="noopener" :title="s.hint"
+            class="px-2 py-0.5 rounded text-[11px] border border-border text-muted hover:text-accent hover:border-accent/40">
+            {{ s.label }} →
+          </router-link>
+        </div>
+      </div>
       <p class="text-xs text-muted mt-0.5">
         三轨对照：模拟盘（前瞻真实）/ 排行榜（半前瞻·重叠窗口）/ 战法回放（样本内）。
         每个数字的样本量与统计属性都标在旁边——<span class="text-amber-400">样本不足时，"不知道"就是答案</span>。

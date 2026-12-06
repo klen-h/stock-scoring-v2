@@ -180,7 +180,8 @@ const navGroups = [
     { path: '/score', label: '评分排行', hint: '综合分排序' },
     { path: '/screener', label: '选股工作台', hint: '按条件筛股' },
     { path: '/strategies', label: '战法选股', hint: '形态信号命中' },
-    { path: '/score/stats', label: '评分验证', hint: '分数到底有没有用', newTab: false },
+    // ★ 2026-12-06（L2）：三页同属"验证中心"，hint 写清**粒度差异**（单项→单类→整体）
+    { path: '/score/stats', label: '评分验证', hint: '单项：评分越高收益越好吗', newTab: false },
   ]},
   { label: '交易', items: [
     // ★ 2026-12-05（P2）：总览置顶 —— 交易组的唯一入口，其余页是它的下钻
@@ -200,8 +201,9 @@ const navGroups = [
     { path: '/contradictions', label: '矛盾扫描', hint: '信号互相打架的地方' },
     { path: '/thesis', label: '推演复盘', hint: '假设后来对没对' },
     { path: '/protocols', label: '动作协议', hint: '操作纪律执行' },
-    { path: '/backtest', label: '回测中心', hint: '策略历史表现' },
-    { path: '/performance', label: '系统绩效', hint: '整体是否有效' },
+    // ⚠️ 这两页是**重页面**（绩效首访约 60s）⇒ 保持新标签，不进 L3 的同标签白名单
+    { path: '/backtest', label: '回测中心', hint: '单类：三类战法历史胜率' },
+    { path: '/performance', label: '系统绩效', hint: '整体：三轨对照有没有 edge' },
   ]},
 ]
 const openMenu = ref(null)

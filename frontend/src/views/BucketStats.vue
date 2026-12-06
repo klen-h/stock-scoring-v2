@@ -11,6 +11,13 @@
           </p>
         </div>
         <div class="flex items-center gap-2">
+          <!-- ★ 2026-12-06（L2）：验证中心三页是**递进关系**，标明当前位置与相邻两页 -->
+          <span class="text-[10px] text-muted/60">验证中心 · 当前：评分分桶</span>
+          <router-link v-for="s in VERIFY_SOURCES.filter(x => x.key !== 'score')" :key="s.key"
+            :to="s.path" target="_blank" rel="noopener" :title="s.hint"
+            class="px-2 py-0.5 rounded text-[11px] border border-border text-muted hover:text-accent hover:border-accent/40">
+            {{ s.label }} →
+          </router-link>
           <button v-for="d in dayOptions" :key="d"
             class="px-3 py-1.5 rounded text-xs border transition-colors"
             :class="days === d ? 'bg-accent/15 text-accent border-accent/40' : 'border-border text-muted hover:text-gray-200'"
@@ -127,6 +134,8 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
+// ★ 2026-12-06（L2）：验证中心三页互链
+import { VERIFY_SOURCES } from '../composables/displayMeta'
 import { getBucketStats } from '../api'
 
 const days = ref(120)

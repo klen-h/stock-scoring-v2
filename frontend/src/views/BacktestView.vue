@@ -8,6 +8,15 @@
           三类策略实时回测 + 每周五 16:00 自动生成的周度报告归档 · 信号源于 strategy_results（每日盘后扫描），行情源于 backtest_prices（每日 15:40 回填）
         </p>
       </div>
+      <!-- ★ 2026-12-06（L2）：验证中心三页是**递进关系**（单项指标 → 单类战法 → 整体） -->
+      <div class="flex items-center gap-2">
+        <span class="text-[10px] text-muted/60">验证中心 · 当前：策略回测</span>
+        <router-link v-for="s in VERIFY_SOURCES.filter(x => x.key !== 'backtest')" :key="s.key"
+          :to="s.path" target="_blank" rel="noopener" :title="s.hint"
+          class="px-2 py-0.5 rounded text-[11px] border border-border text-muted hover:text-accent hover:border-accent/40">
+          {{ s.label }} →
+        </router-link>
+      </div>
     </div>
 
     <!-- 子 Tab -->
@@ -195,7 +204,8 @@ import { useRouter } from 'vue-router'
 // ★ 2026-10-11（L1）：markdown 渲染器收拢为全站唯一实例（`composables/markdown`）
 import { renderMd } from '../composables/markdown'
 import { getBacktestStrategy, getBacktestReports, getBacktestReportContent } from '../api'
-import { xqUrl } from '../composables/displayMeta'
+// ★ 2026-12-06（L2）：验证中心三页互链
+import { xqUrl, VERIFY_SOURCES } from '../composables/displayMeta'
 
 const router = useRouter()
 
