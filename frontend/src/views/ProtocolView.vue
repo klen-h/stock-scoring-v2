@@ -39,7 +39,7 @@
           贴一段快讯/通稿，看会翻哪张卡 —— 不落库、不推送、不调 LLM
         </span>
       </div>
-      <textarea v-model="testText" rows="3"
+      <textarea v-model="testText" rows="2"
         placeholder="例：粘贴国常会通稿全文，或任意一条快讯…"
         class="w-full px-3 py-2 rounded text-xs bg-bg border border-border text-gray-200 placeholder:text-muted focus:border-accent/40 focus:outline-none resize-y"></textarea>
       <div class="flex items-center gap-2 mt-2 flex-wrap">
@@ -81,7 +81,7 @@
         <span class="text-[10px] text-muted">口径：important 或 热度 爆/沸/热</span>
       </div>
       <p v-if="news.n_gap" class="text-[11px] text-amber-300 mb-2">⚠️ {{ news.hint }}</p>
-      <div class="space-y-1 max-h-72 overflow-y-auto">
+      <div class="space-y-1 max-h-48 overflow-y-auto">
         <div v-for="(n, i) in newsList" :key="n.news_id || i"
           class="flex items-start gap-2 text-[11px] px-2 py-1.5 rounded border"
           :class="n.protocol_ids.length
@@ -177,71 +177,75 @@
       </span>
     </div>
 
+    <!-- ★ 2026-12-06（用户："卡片改为一行两个，页面太长影响体验"）：
+         两列网格 + 卡内收紧间距/字号。实测 6 张卡、首动作 20~53 字，
+         两列后从 ~6 屏压到 ~2 屏，四段动作仍保持卡内 2 列（每列约 250px 够放）。 -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
     <div v-for="p in list" :key="p.id"
-      class="bg-card border rounded-lg p-4 transition-colors"
+      class="bg-card border rounded-lg p-3 transition-colors"
       :class="hitIds.has(p.id) ? 'border-amber-500/60 shadow-lg shadow-amber-500/5' : 'border-border'">
-      <div class="flex items-start justify-between gap-3 mb-2 flex-wrap">
-        <div class="flex items-center gap-2 flex-wrap">
-          <span class="text-sm font-bold text-gray-100">{{ p.name }}</span>
-          <span class="px-1.5 py-0.5 rounded text-[10px] border"
+      <div class="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
+        <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+          <span class="text-xs font-bold text-gray-100 truncate">{{ p.name }}</span>
+          <span class="px-1 py-0.5 rounded text-[9px] border shrink-0"
             :class="p.status === 'active'
               ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
               : 'bg-white/5 text-muted border-border'">
             {{ p.status === 'active' ? '启用' : '归档' }}
           </span>
           <span v-if="hitIds.has(p.id)"
-            class="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/20 text-amber-300">当前命中</span>
+            class="px-1 py-0.5 rounded text-[9px] bg-amber-500/20 text-amber-300 shrink-0">命中</span>
         </div>
         <button v-if="p.status === 'active'" @click="archive(p)" :disabled="archiving === p.id"
-          class="text-[10px] px-2 py-0.5 rounded border border-border text-muted hover:text-fall hover:border-fall/40 transition-colors disabled:opacity-50">
+          class="text-[9px] px-1.5 py-0.5 rounded border border-border text-muted hover:text-fall hover:border-fall/40 transition-colors disabled:opacity-50 shrink-0">
           {{ archiving === p.id ? '…' : '归档' }}
         </button>
       </div>
 
       <!-- 触发器：日历事件 或 快讯关键词（二者之一） -->
       <div v-if="p.calendar && p.calendar.date"
-        class="flex items-center gap-2 text-[11px] mb-2 flex-wrap px-2 py-1.5 rounded bg-sky-500/10 border border-sky-500/25">
-        <span class="text-sky-300 shrink-0">📅 日历</span>
+        class="flex items-center gap-1.5 text-[10px] mb-1.5 flex-wrap px-1.5 py-1 rounded bg-sky-500/10 border border-sky-500/25">
+        <span class="text-sky-300 shrink-0">📅</span>
         <span class="font-mono text-sky-200">{{ p.calendar.date }}</span>
         <span class="text-gray-200">{{ p.calendar.event }}</span>
         <span v-if="p.calendar.time" class="text-muted">{{ p.calendar.time }}</span>
-        <span v-if="p.calendar.note" class="text-[10px] text-muted w-full">{{ p.calendar.note }}</span>
+        <span v-if="p.calendar.note" class="text-[9px] text-muted w-full">{{ p.calendar.note }}</span>
       </div>
       <div v-if="(p.trigger.keywords || []).length"
-        class="flex items-start gap-2 text-[11px] mb-3 flex-wrap">
+        class="flex items-start gap-1.5 text-[10px] mb-1.5 flex-wrap">
         <span class="text-muted shrink-0">触发</span>
         <span class="flex items-center gap-1 flex-wrap">
           <span v-for="k in (p.trigger.keywords || [])" :key="k"
-            class="px-1.5 py-0.5 rounded bg-white/5 border border-border/50 text-gray-300">{{ k }}</span>
+            class="px-1 py-0.5 rounded bg-white/5 border border-border/50 text-gray-300">{{ k }}</span>
         </span>
         <span class="text-muted ml-auto shrink-0">
           min_hits {{ p.trigger.min_hits || 1 }} · {{ p.trigger.window || '—' }}
         </span>
       </div>
-      <p v-if="p.trigger && p.trigger.note" class="text-[10px] text-muted mb-2 -mt-1">{{ p.trigger.note }}</p>
+      <p v-if="p.trigger && p.trigger.note" class="text-[9px] text-muted mb-1.5 -mt-0.5 leading-snug">{{ p.trigger.note }}</p>
 
-      <!-- ★ 分支预案：如果…就…（日历卡的核心，事件结果未知但动作已定） -->
-      <div v-if="(p.branches || []).length" class="mb-3 space-y-1">
+      <!-- ★ 分支预案：如果…就…（去掉"则"标签 + 收紧行高，省 1/3 垂直空间） -->
+      <div v-if="(p.branches || []).length" class="mb-1.5 space-y-0.5">
         <div v-for="(b, i) in p.branches" :key="i"
-          class="flex items-start gap-2 text-[11px] px-2 py-1.5 rounded bg-bg/70 border border-border/40">
-          <span class="shrink-0 px-1 py-0.5 rounded text-[10px] bg-sky-500/15 text-sky-300">如果</span>
-          <span class="text-gray-300 flex-1 leading-relaxed">{{ b.if }}</span>
+          class="flex items-start gap-1 text-[10px] px-1.5 py-1 rounded bg-bg/70 border border-border/40 leading-snug">
+          <span class="shrink-0 text-sky-300">如果</span>
+          <span class="text-gray-300 flex-1">{{ b.if }}</span>
           <span class="shrink-0 text-muted">→</span>
-          <span class="shrink-0 px-1 py-0.5 rounded text-[10px] bg-emerald-500/15 text-emerald-300">则</span>
-          <span class="text-gray-200 flex-1 leading-relaxed">{{ b.then }}</span>
+          <span class="text-gray-200 flex-1">{{ b.then }}</span>
         </div>
       </div>
 
-      <!-- 四段动作 -->
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+      <!-- 四段动作：卡内固定 2 列（卡片本身已占半屏，每列约 250px 够放） -->
+      <div class="grid grid-cols-2 gap-1.5">
         <div v-for="f in FIELDS" :key="f.key"
-          class="bg-bg/60 border border-border/40 rounded p-2.5">
-          <div class="text-[10px] text-muted mb-1">{{ f.icon }} {{ f.label }}</div>
-          <div class="text-[11px] leading-relaxed whitespace-pre-line" :class="f.cls">
+          class="bg-bg/60 border border-border/40 rounded px-2 py-1.5">
+          <div class="text-[9px] text-muted mb-0.5">{{ f.icon }} {{ f.label }}</div>
+          <div class="text-[10px] leading-snug whitespace-pre-line break-words" :class="f.cls">
             {{ p[f.key] || '—' }}
           </div>
         </div>
       </div>
+    </div>
     </div>
 
     <p class="text-[10px] text-muted px-1">
