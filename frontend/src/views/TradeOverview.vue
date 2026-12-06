@@ -21,31 +21,71 @@
       <div v-if="err" class="mt-2 text-xs text-fall">{{ err }}</div>
     </div>
 
-    <!-- ① 今天能做什么：可执行做T预案 -->
+    <!-- ① 今天能做什么：**两类**可执行动作（2026-12-06 用户："包含建仓和做T吗"）
+         ⚠️ 两者风险特征不同，必须分组 + 标口径：
+           · 建仓 = **新增敞口**（买点来自 user_trade_plans / waiting）
+           · 做T = 净仓位不变（t_plans 当日可行预案） -->
     <div class="bg-card border border-border rounded-lg p-4">
       <div class="flex items-center justify-between mb-3">
         <div class="flex items-center gap-2">
           <h2 class="text-sm font-bold">① 今天能做什么</h2>
-          <span class="text-[11px] text-muted">做T预案 · 按空间排序</span>
+          <span class="text-[11px] text-muted">建仓计划 + 做T预案 · 按可执行度排序</span>
         </div>
-        <router-link to="/t-trade" class="text-xs text-accent hover:underline">去做T台 →</router-link>
+        <div class="flex gap-3 text-xs">
+          <router-link to="/trade-plans" class="text-accent hover:underline">去交易计划 →</router-link>
+          <router-link to="/t-trade" class="text-accent hover:underline">去做T台 →</router-link>
+        </div>
       </div>
-      <div v-if="!plans.length" class="text-xs text-muted py-4 text-center">今日暂无可行预案</div>
-      <div v-else class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-6 gap-2">
-        <div v-for="p in plans.slice(0, 12)" :key="p.code"
-             class="px-3 py-2 rounded-md bg-bg/60 border border-border/40">
-          <div class="flex items-center justify-between">
-            <StockName :code="p.code" :name="p.name" />
-            <span v-if="p.buy_ok === false" class="text-[10px] text-amber-300">不可下单</span>
+
+      <!-- ①-A 待建仓（新增敞口） -->
+      <div class="mb-3">
+        <div class="flex items-center gap-2 mb-1.5">
+          <span class="text-[11px] font-semibold text-cyan-300">建仓计划</span>
+          <span class="text-[10px] text-muted">新增敞口 · 到达买点才触发 · {{ waitingPlans.length }} 只待触发</span>
+        </div>
+        <div v-if="!waitingPlans.length" class="text-[11px] text-muted py-2">暂无待触发的建仓计划</div>
+        <div v-else class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+          <div v-for="p in waitingPlans.slice(0, 8)" :key="p.id"
+               class="px-3 py-2 rounded-md bg-cyan-500/5 border border-cyan-500/20">
+            <div class="flex items-center justify-between">
+              <StockName :code="p.code" :name="p.name" />
+              <!-- 距买点：负数=已跌破买点（可试仓），正数=还需跌多少 -->
+              <span class="text-[10px] font-mono" :class="p._gap != null && p._gap <= 0 ? 'text-emerald-400' : 'text-muted'">
+                {{ p._gap == null ? '—' : (p._gap <= 0 ? '已到位 ' : '距 ') + p._gap.toFixed(2) + '%' }}
+              </span>
+            </div>
+            <div class="text-[11px] text-muted mt-1 font-mono">
+              买 <span class="text-cyan-300">{{ fmt(p.buy_price) }}</span>
+              · 损 <span class="text-fall">{{ fmt(p.stop_loss) }}</span>
+              · 标 <span class="text-rise">{{ fmt(p.target) }}</span>
+            </div>
           </div>
-          <div class="text-[11px] text-muted mt-1 font-mono">
-            支撑 <span class="text-cyan-300">{{ fmt(p.support) }}</span>
-            · 阻力 <span class="text-red-300">{{ fmt(p.resistance) }}</span>
-          </div>
-          <div class="text-[11px] mt-1">
-            空间 <b class="font-mono" :class="Number(p.space_pct) >= 3 ? 'text-emerald-400' : 'text-muted'">
-              {{ p.space_pct != null ? Number(p.space_pct).toFixed(2) + '%' : '—' }}</b>
-            <span class="text-muted"> ×ATR {{ p.space_atr_mult != null ? Number(p.space_atr_mult).toFixed(1) : '—' }}</span>
+        </div>
+      </div>
+
+      <!-- ①-B 做T预案（净仓位不变） -->
+      <div>
+        <div class="flex items-center gap-2 mb-1.5">
+          <span class="text-[11px] font-semibold text-amber-300">做T预案</span>
+          <span class="text-[10px] text-muted">净仓位不变 · 按空间排序 · {{ plans.length }} 只可行</span>
+        </div>
+        <div v-if="!plans.length" class="text-[11px] text-muted py-2">今日暂无可行预案</div>
+        <div v-else class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-6 gap-2">
+          <div v-for="p in plans.slice(0, 12)" :key="p.code"
+               class="px-3 py-2 rounded-md bg-bg/60 border border-border/40">
+            <div class="flex items-center justify-between">
+              <StockName :code="p.code" :name="p.name" />
+              <span v-if="p.buy_ok === false" class="text-[10px] text-amber-300">不可下单</span>
+            </div>
+            <div class="text-[11px] text-muted mt-1 font-mono">
+              支撑 <span class="text-cyan-300">{{ fmt(p.support) }}</span>
+              · 阻力 <span class="text-red-300">{{ fmt(p.resistance) }}</span>
+            </div>
+            <div class="text-[11px] mt-1">
+              空间 <b class="font-mono" :class="Number(p.space_pct) >= 3 ? 'text-emerald-400' : 'text-muted'">
+                {{ p.space_pct != null ? Number(p.space_pct).toFixed(2) + '%' : '—' }}</b>
+              <span class="text-muted"> ×ATR {{ p.space_atr_mult != null ? Number(p.space_atr_mult).toFixed(1) : '—' }}</span>
+            </div>
           </div>
         </div>
       </div>
@@ -148,14 +188,16 @@
 import { ref, computed, onMounted } from 'vue'
 import { useTTradeSummary } from '../composables/useTTradeSummary'
 import { POSITION_KIND } from '../composables/displayMeta'
-import { getPaperPositions } from '../api'
+import { getPaperPositions, getUserPlans, getBatchPricesCached } from '../api'
 import { getTTradeTimeline } from '../api/modules/system'
 import StockName from '../components/StockName.vue'
 // ★ 2026-12-06（H1）：时间线统一组件（与计划页共用份）
 import TradeTimeline from '../components/trade/TradeTimeline.vue'
 
 const summary = ref(null)
-const plans = ref([])
+const plans = ref([])          // 做T预案（t_plans）
+const buyPlans = ref([])       // ★ 2026-12-06：待建仓计划（user_trade_plans / status=waiting）
+const quotes = ref({})         // ★ 实时行情（只读后端缓存，零上游请求）
 const paperHoldings = ref([])
 const events = ref([])
 const loading = ref(false)
@@ -176,24 +218,60 @@ const simHoldings = computed(() =>
 
 const fmt = (v) => (v == null || v === '' ? '—' : Number(v).toFixed(2))
 
+// ★ 2026-12-06：待建仓计划 —— 只取 waiting（还没触发的），按"距买点由近到远"排
+//   最近的可执行动作排最前（与做T预案按空间排序的口径一致：**先看最可能发生的**）
+const waitingPlans = computed(() =>
+  buyPlans.value
+    .filter(p => (p.status || '') === 'waiting' && Number(p.buy_price) > 0)
+    .map(p => {
+      const bp = Number(p.buy_price)
+      // 用当前实时价算距离（negative = 已跌破买点，positive = 还需跌多少）
+      const q = quoteOf(p.code)
+      const px = Number(q.price || 0)
+      return { ...p, _gap: px > 0 ? (px / bp - 1) * 100 : null }
+    })
+    .sort((a, b) => Math.abs(a._gap ?? 999) - Math.abs(b._gap ?? 999)))
+
+// 复用已有的实时行情（loadAll 里已批量拉过）—— 这里补一个 quoteOf
+// ⚠️ quotes 在下方定义，函数声明提升保证此处可调用（只在 computed 求值时执行）
+function quoteOf(code) { return (quotes.value || {})[code] || {} }
+
 // ★ 2026-12-06（H1）：`tagClass` 已下沉到 TradeTimeline（唯一配色实现）
 
 async function loadAll() {
   loading.value = true
   err.value = ''
   try {
-    const [s, paper, tl] = await Promise.all([
+    const [s, paper, tl, up] = await Promise.all([
       refreshSummary(),
       getPaperPositions('holding').then(r => r?.data?.data || r?.data || []).catch(() => []),
       // ★ 2026-12-06：按个股分组需要**覆盖最近交易日的全部事件**，
       //   原来 limit=30 会漏掉后面的票（分组后缺失整行）。
       getTTradeTimeline({ limit: 300 }).then(r => (r?.data || r)?.events || []).catch(() => []),
+      // ★ 2026-12-06：待建仓计划（user_trade_plans；与做T预案是两套体系）
+      getUserPlans().then(r => (r?.data?.data || r?.data || [])).catch(() => []),
     ])
     summary.value = s || sharedSummary.value || null
     plans.value = ((s || sharedSummary.value || {}).plans || [])
       .slice().sort((a, b) => (b.space_pct || 0) - (a.space_pct || 0))
+    buyPlans.value = Array.isArray(up) ? up : []
     paperHoldings.value = Array.isArray(paper) ? paper : []
     events.value = tl
+
+    // 实时行情：两类可执行动作都要显示"距买点/空间"⇒ 一次批量拉（只读后端缓存）
+    const codes = [...new Set([
+      ...plans.value.map(p => p.code),
+      ...buyPlans.value.map(p => p.code),
+    ])].filter(Boolean)
+    if (codes.length) {
+      try {
+        const { data } = await getBatchPricesCached(codes)
+        const arr = (data && data.rows) || (Array.isArray(data) ? data : [])
+        const m = {}
+        arr.forEach(x => { m[String(x.code)] = x })
+        quotes.value = m
+      } catch { /* 行情失败保留空值，距离显示 '—' */ }
+    }
   } catch (e) {
     err.value = e?.message || '加载失败'
   } finally {
