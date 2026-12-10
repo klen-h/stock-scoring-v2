@@ -3206,11 +3206,27 @@ async def rotation_candidates_loop():
             if rules.is_trading_day(now) and _trading_session_now():
                 if time.time() - last >= ROTATION_CAND_WARM_SEC:
                     from app.rotation_candidates import (candidates as _cand,
-                                                         crowded_codes as _crowded)
+                                                         crowded_codes as _crowded,
+                                                         push_high_conf as _push_hc)
                     r = await asyncio.to_thread(_cand, None, 17, 6, 4, 20, True)
                     # ★ 2026-11-30：顺带预热「高位拥挤」名单（决策卡持仓扫描要用，
                     #   未预热时首次要 8 个 crowded 题材 × 名单外呼 ≈ 21s）
                     rc = await asyncio.to_thread(_crowded, None, 17, True)
+                    # ★★★ 2026-12-10（用户："符合并集推企微通知"）：
+                    #   高置信候选（emerging 或 主力吸筹）推企微 —— 每票每日至多一次
+                    #   （幂等靠 rotation_conf_hit 表，进程重启不会重推）。
+                    #   ⚠️ 复用上面刚算好的 `r`，零额外计算；失败不影响预热。
+                    try:
+                        pr = await asyncio.to_thread(_push_hc, r)
+                        if pr.get("pushed"):
+                            print(f"[scheduler] 高置信候选已推企微: "
+                                  f"{pr.get('pushed')} 只 {pr.get('names')}")
+                        elif pr.get("note"):
+                            print(f"[scheduler] 高置信候选: {pr.get('note')}")
+                        elif pr.get("error"):
+                            print(f"[scheduler] 高置信候选推送失败: {pr.get('error')[:70]}")
+                    except Exception as e:
+                        print(f"[scheduler] high-conf push failed: {str(e)[:80]}")
                     last = time.time()
                     if r and r.get("ok"):
                         status["last_rotation_candidates"] = now.isoformat()

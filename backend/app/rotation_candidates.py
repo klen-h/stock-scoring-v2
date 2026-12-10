@@ -50,6 +50,8 @@ import os
 import time
 from typing import Dict, List, Optional
 
+from app.database import db   # ★ 2026-12-10：高置信推送的幂等表读写
+
 # ── 阶段权重（题材层）──
 # 为什么 emerging > leading：`topic_rotation.stage()` 的注释已给出口径 ——
 #   emerging = 刚进榜 + 在加速 + 名次还不高（**风险收益比最好**）；
@@ -156,6 +158,98 @@ def _priority(plate_stage: str, phase: Optional[str],
         risks.append("5 日已涨 %.0f%%，位置偏高" % ret5)
 
     return {"priority": round(p, 2), "reasons": reasons, "risks": risks}
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  ★★★ 2026-12-10：高置信候选 → 企微推送（用户："符合并集推企微通知"）
+# ══════════════════════════════════════════════════════════════════════════
+# 【幂等】每票**每日至多推 1 次** —— 靠 `rotation_conf_hit(date, code)` 主键表。
+#   为什么不用内存集合：调度器进程重启后内存清空 ⇒ 同一票当天会被重新推一遍。
+# 【频率】预热每 10 分钟跑一次，只推"当日新增的高置信票"，且单次最多 `max_push` 条，
+#   避免 6 个候选同时命中时刷屏。
+# 【纪律】只推高置信（emerging 或 吸筹），并明确标注"观察名单 + 样本仅 9 笔"。
+_T_ALERT = "rotation_conf_hit"
+_ALERT_READY = False
+
+
+def _ensure_alert_table() -> None:
+    global _ALERT_READY
+    if _ALERT_READY:
+        return
+    try:
+        db.execute(f"""
+            CREATE TABLE IF NOT EXISTS {_T_ALERT} (
+                date TEXT NOT NULL,
+                code TEXT NOT NULL,
+                pushed_at TEXT,
+                PRIMARY KEY (date, code)
+            )
+        """)
+    except Exception as e:
+        print(f"[rotation] alert table failed: {str(e)[:80]}")
+    _ALERT_READY = True
+
+
+def push_high_conf(cand: Dict, day: Optional[str] = None,
+                   max_push: int = 8) -> Dict:
+    """把候选池里的**高置信**票（emerging 或 吸筹）推企微，每票每日一次。
+
+    参数 `cand` 是 `candidates()` 的返回值（复用已算好的结果，零额外计算）。
+    返回 `{ok, pushed, names, skipped}`；失败只打日志，**不抛**（辅助层）。
+    """
+    if not cand or not cand.get("ok"):
+        return {"ok": False, "error": "无候选结果"}
+    hc = [x for x in (cand.get("candidates") or []) if x.get("high_conf")]
+    if not hc:
+        return {"ok": True, "pushed": 0, "note": "今日无高置信候选"}
+
+    d = str(day or cand.get("date") or "")[:10]
+    if not d:
+        return {"ok": False, "error": "缺日期"}
+
+    _ensure_alert_table()
+    try:
+        done = {str(r.get("code")) for r in
+                (db.fetch(f"SELECT code FROM {_T_ALERT} WHERE date=%s", (d,)) or [])}
+    except Exception as e:
+        print(f"[rotation] alert read failed: {str(e)[:80]}")
+        done = set()
+
+    todo = [x for x in hc if str(x.get("code")) not in done][:max_push]
+    if not todo:
+        return {"ok": True, "pushed": 0, "note": "高置信均已推过", "n_hc": len(hc)}
+
+    lines = [f"【题材高置信候选】{len(todo)} 只（emerging 或 主力吸筹）"]
+    for x in todo:
+        lines.append(
+            "· %s %s | %s | %s/%s | 今 %+.2f%%"
+            % (x.get("code"), x.get("name") or "",
+               x.get("plate") or "-",
+               x.get("plate_stage_cn") or "-",
+               x.get("phase_cn") or "-",
+               float(x.get("chg_pct") or 0)))
+    lines.append("⚠️ 观察名单，非买卖建议；回测 T+3 胜率 78% 但**样本仅 9 笔**，不具统计显著性。")
+    if cand.get("env"):
+        lines.append("环境：板块广度 %s" % (cand["env"].get("label") or "-"))
+    text = "\n".join(lines)
+
+    try:
+        from app.flash.wechat import notify
+        ok = bool(notify("brief", "题材高置信候选", text))
+    except Exception as e:
+        print(f"[rotation] alert push failed: {str(e)[:80]}")
+        return {"ok": False, "error": str(e)[:80], "n_hc": len(hc)}
+
+    if ok:
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        for x in todo:
+            try:
+                db.upsert(_T_ALERT, {"date": d, "code": str(x.get("code")),
+                                     "pushed_at": now}, ["date", "code"])
+            except Exception as e:
+                print(f"[rotation] alert mark failed {x.get('code')}: {str(e)[:60]}")
+    return {"ok": ok, "pushed": len(todo) if ok else 0,
+            "names": [x.get("name") for x in todo], "n_hc": len(hc)}
 
 
 def crowded_codes(day: Optional[str] = None, plate_type: int = 17,
