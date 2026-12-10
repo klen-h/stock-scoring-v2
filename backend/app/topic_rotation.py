@@ -414,6 +414,99 @@ _MEMBERS_TTL = 24 * 3600.0
 WIDE_PLATE_THRESHOLD = 400
 
 
+# ══════════════════════════════════════════════════════════════════════════
+#  ★★★ 2026-12-10：板块级（宽口径）→ 细分题材库（精确）的映射
+# ══════════════════════════════════════════════════════════════════════════
+# 【为什么需要】源端 `plates_stocks` 的题材定义宽泛且**不给个股相关度**：
+#   「机器人概念」1313 只（含万科Ａ），只能按当日涨幅重排 ⇒ 前排全是杂票。
+#   而 `topic_table` 的细分题材是**精选**的（人形机器人核心标的 104 只，
+#   每只带产业链环节 l1 + 相关性原文 rel）⇒ 用它做精确口径。
+#
+# 【怎么匹配】两套命名整体对不上（实测 0/100 全等匹配），但**核心词包含**可用：
+#   板块名去后缀（概念/产业/产业链/…）→ 看细分题材名是否包含该核心词。
+#   例："机器人概念"→"机器人" ⊂ "人形机器人核心标的/特斯拉人形机器人/机器人数据采集"
+# 【上限】单板块最多合并 3 个细分题材（按成分数降序），避免"算力"这类词命中十几个。
+_LIB_MATCH_MAX = 3
+_PLATE_SUFFIXES = ("产业链", "概念", "产业", "板块", "主题", "指数", "链")
+
+
+def _plate_core_name(nm: str) -> str:
+    """板块/题材名 → 核心词（去常见后缀，保留 ≥2 字）。"""
+    s = str(nm or "").strip()
+    for suf in _PLATE_SUFFIXES:
+        if s.endswith(suf) and len(s) - len(suf) >= 2:
+            return s[: -len(suf)].strip()
+    return s
+
+
+def match_lib_topics(plate_name: str) -> List[Dict]:
+    """板块名 → 命中的细分题材列表（最多 `_LIB_MATCH_MAX` 个，按成分数降序）。
+
+    ⚠️ 只做**核心词包含**这一种匹配；不做编辑距离/同义词（会产出错误关联）。
+    匹配不到返回 `[]` —— 前端据此标注"无精确映射"。
+    """
+    core = _plate_core_name(plate_name)
+    if len(core) < 2:
+        return []
+    items = (topic_lib() or {}).get("items") or []
+    hits = []
+    for it in items:
+        ln = _plate_core_name(it.get("name"))
+        if ln and core in ln:
+            hits.append(it)
+    hits.sort(key=lambda x: -(int(x.get("stock_count") or 0)))
+    return hits[:_LIB_MATCH_MAX]
+
+
+def precise_constituents(plate_name: str, top: int = 15) -> Dict:
+    """用细分题材库的**精选成分**作为该板块的"相关个股"。
+
+    返回 `{items, sources, n}`：
+      · `items` 每只带 `link`（产业链环节，如"行星减速器"/"灵巧手"）与 `rel`（相关性原文）
+      · `sources` 命中的细分题材（名称/阶段/成分数），供前端标注来源
+      · `n` 去重后的精确成分总数（≠ 返回的 `top` 条数）
+
+    ⚠️ 首次调用会为每个命中题材外呼一次 `topic_table_detail`（1~3 次，之后进程缓存 1 天）。
+    """
+    ms = match_lib_topics(plate_name)
+    if not ms:
+        return {"items": [], "sources": [], "n": 0}
+    seen: Dict[str, Dict] = {}
+    sources: List[Dict] = []
+    for m in ms:
+        uk = str(m.get("unique_key") or "")
+        if not uk:
+            continue
+        d = topic_detail(uk)
+        if not d.get("ok"):
+            continue
+        sources.append({
+            "unique_key": uk,
+            "name": str(m.get("name") or ""),
+            "stage_tag": str(m.get("stage_tag") or ""),
+            "n": int(d.get("n_rows") or 0),
+        })
+        for r in (d.get("rows") or []):
+            c = str(r.get("code") or "")
+            if not c or c in seen:      # 先到先得：同一票归属第一个命中的细分题材
+                continue
+            seen[c] = {
+                "code": c,
+                "name": str(r.get("stock") or c),
+                "chg_pct": _f(r.get("chg_pct")),
+                "ret5": _f(r.get("ret5")),
+                "score": _f(r.get("score")),
+                "link": str(r.get("l1") or ""),          # 产业链环节
+                "rel": str(r.get("rel") or "")[:160],    # 相关性原文
+                "topic": _plate_core_name(m.get("name")),
+            }
+    withq = [x for x in seen.values() if x["chg_pct"] is not None]
+    noq = [x for x in seen.values() if x["chg_pct"] is None]
+    withq.sort(key=lambda x: -x["chg_pct"])
+    return {"items": (withq + noq)[:max(1, int(top))],
+            "sources": sources, "n": len(seen)}
+
+
 def _fetch_members(plate_type: int, plate_code: str) -> List[Dict]:
     """某板块的成分股名单（`[{code, name}]`），进程缓存 1 天，失败返回 []。"""
     key = (plate_type, plate_code)
@@ -438,7 +531,7 @@ def _fetch_members(plate_type: int, plate_code: str) -> List[Dict]:
 
 
 def constituents(plate_code: str, plate_type: int = 17, day: str = None,
-                 top: int = 12) -> Dict:
+                 top: int = 12, plate_name: str = None) -> Dict:
     """题材/板块 → **相关个股**（按当日涨跌幅降序取前 `top` 只）。
 
     数据来源：
@@ -532,11 +625,22 @@ def constituents(plate_code: str, plate_type: int = 17, day: str = None,
     if fallback_used:
         note += "⚠️ 所选日期尚无个股行情（日批未落库），已回退到最近有行情的交易日。"
 
+    # ★★★ 2026-12-10：精确口径 —— 板块名能映射到细分题材时，附上精选成分
+    #   （带产业链环节 + 相关性原文），前端默认展示这一套。
+    precise = {"items": [], "sources": [], "n": 0}
+    if plate_name:
+        try:
+            precise = precise_constituents(plate_name, top=max(1, int(top)))
+        except Exception as e:
+            print(f"[topic_rot] precise failed {plate_name}: {str(e)[:80]}")
+
     return {
         "ok": True, "plate_code": plate_code, "date": d,
         "n_total": _n,
         "n_with_quote": len(withp),
         "wide": wide,          # ★ 宽口径标记（前端据此显示警示）
+        # ★ 精确口径（细分题材库精选成分；空 = 该板块名没有对应细分题材）
+        "precise": precise,
         "items": (withp + without)[:max(1, int(top))],
         "note": note,
     }

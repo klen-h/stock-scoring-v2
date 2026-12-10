@@ -3499,13 +3499,20 @@ def topic_rotation_constituents(
         code: str = Query(..., description="板块代码，如 803041"),
         plate_type: int = Query(17, description="17=题材 / 15=概念 / 14=行业"),
         day: str = Query(None, description="YYYY-MM-DD，缺省=stock_facts_wide 最新日"),
-        top: int = Query(12, ge=1, le=50)):
+        top: int = Query(12, ge=1, le=50),
+        name: str = Query(None, description="板块名（用于映射细分题材库的精确成分）")):
     """板块 → **相关个股**（按当日涨跌幅降序）。
 
-    ⚠️ 首次调用会外呼 zzshare 拿成分名单（之后进程缓存 1 天）。
+    ★ 2026-12-10：`name` 传板块名时，额外返回 `precise`（细分题材库的精选成分，
+      带产业链环节 + 相关性原文）—— 宽口径题材（如「机器人概念」1313 只）
+      靠它才能给出真正相关的票。不传则只有宽口径 `items`。
+
+    ⚠️ 首次调用会外呼 zzshare 拿成分名单（之后进程缓存 1 天）；
+       `precise` 会额外拉 1~3 个细分题材详情（同样有缓存）。
     """
     from app import topic_rotation as tr
-    return tr.constituents(code, plate_type=plate_type, day=day, top=top)
+    return tr.constituents(code, plate_type=plate_type, day=day, top=top,
+                           plate_name=name)
 
 
 @router.get("/topic-rotation/lib")

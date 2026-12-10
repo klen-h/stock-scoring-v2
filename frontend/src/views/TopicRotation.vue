@@ -348,24 +348,47 @@
 
         <!-- 个股面板 -->
         <div class="bg-card border border-border rounded-lg p-3">
-          <div class="flex items-center justify-between mb-2">
+          <div class="flex items-center justify-between mb-1.5">
             <h2 class="text-sm font-bold text-gray-200 truncate">
               {{ sel ? sel.name + ' · 相关个股' : '相关个股' }}
             </h2>
-            <span v-if="stk.n_total" class="text-[10px] text-muted">
-              {{ stk.n_total }} 只成分<template v-if="stk.date"> · 行情截至 {{ stk.date.slice(5) }}</template>
+            <span v-if="stk.n_total" class="text-[10px] text-muted shrink-0">
+              <template v-if="stkView === 'precise' && stkHasPrecise">精选 {{ stk.precise.n }} 只</template>
+              <template v-else>{{ stk.n_total }} 只成分</template>
+              <template v-if="stk.date"> · 截至 {{ stk.date.slice(5) }}</template>
             </span>
           </div>
-          <!-- ★★★ 2026-12-10（用户："相关个股不对"）：源端宽口径警示。
-               实测「机器人概念」源端有 1313 只成分（含万科Ａ/神州高铁），
-               且不提供个股-题材相关度 ⇒ 前排只代表当日涨幅最高，不等于最相关。 -->
-          <div v-if="stk.wide" class="mb-2 px-2 py-1.5 rounded bg-amber-500/10 border border-amber-500/25">
+
+          <!-- ★★★ 2026-12-10（用户："相关个股不对"）：两套口径切换。
+               precise = 细分题材库精选（带产业链环节 + 相关性原文）—— 默认；
+               wide    = 源端 plates_stocks 全部成分（按当日涨幅），宽口径题材会混杂票。 -->
+          <div v-if="stkHasPrecise" class="flex items-center gap-1.5 mb-1.5 flex-wrap">
+            <button @click="stkView = 'precise'"
+              class="px-1.5 py-0.5 rounded text-[10px] border transition-colors"
+              :class="stkView === 'precise'
+                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                : 'border-border text-muted hover:text-gray-200'">
+              精选成分 {{ stk.precise.n }}
+            </button>
+            <button @click="stkView = 'wide'"
+              class="px-1.5 py-0.5 rounded text-[10px] border transition-colors"
+              :class="stkView === 'wide'
+                ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                : 'border-border text-muted hover:text-gray-200'">
+              全部成分 {{ stk.n_total }}
+            </button>
+            <span class="text-[9px] text-muted/70 truncate"
+              :title="(stk.precise.sources || []).map(s => s.name + ' · ' + s.stage_tag).join(' / ')">
+              来源：{{ (stk.precise.sources || []).map(s => s.name).join(' + ') }}
+            </span>
+          </div>
+          <!-- 无精确映射 + 宽口径 ⇒ 明确告知（不假装相关） -->
+          <div v-else-if="stk.wide" class="mb-2 px-2 py-1.5 rounded bg-amber-500/10 border border-amber-500/25">
             <p class="text-[10px] text-amber-300 leading-relaxed">
               ⚠️ 该题材源端为<b>宽口径</b>（{{ stk.n_total }} 只成分，含大量非核心票），
-              前排只代表「当日涨得最多」，<b>不等于最相关</b>。
-              看精选成分请切到
-              <button @click="activeTab = 'lib'" class="underline hover:text-amber-200">细分题材库</button>
-              （每只带产业链环节 + 相关性原文）。
+              且<b>没有对应的细分题材</b>可做精确映射 —— 前排只代表「当日涨得最多」，
+              <b>不等于最相关</b>。看精确成分请切到
+              <button @click="activeTab = 'lib'" class="underline hover:text-amber-200">细分题材库</button>。
             </p>
           </div>
           <p v-if="!sel" class="text-[11px] text-muted py-6 text-center">
@@ -382,27 +405,43 @@
             </div>
             <!-- ★ 前 3 = 龙一/龙二/龙三（当日涨幅最高的即"龙头"，题材行情看龙头脸色）；
                 当日列带相对涨幅条（面板内最大涨幅=满格），扫一眼知道谁在领涨。 -->
-            <div v-for="(s, i) in (stk.items || [])" :key="s.code"
-                class="flex items-center gap-2 text-[11px] py-0.5 hover:bg-white/5 rounded px-1">
-              <span class="flex-1 truncate">
-                <span v-if="i < 3" class="text-[9px] px-1 rounded font-bold mr-1"
-                      :class="i === 0 ? 'bg-amber-500/25 text-amber-300'
-                        : i === 1 ? 'bg-slate-400/20 text-slate-300'
-                        : 'bg-orange-800/30 text-orange-400'">龙{{ '一二三'[i] }}</span>
-                <StockName :code="s.code" :name="s.name" />
-              </span>
-              <span class="w-16 text-right relative">
-                <span v-if="(s.chg_pct || 0) > 0"
-                      class="absolute inset-y-0 right-0 rounded bg-rise/15"
-                      :style="{ width: pctBar(s.chg_pct) + '%' }"></span>
-                <span class="relative font-mono" :class="pctCls(s.chg_pct)">{{ fmt(s.chg_pct, 2) }}%</span>
-              </span>
-              <span class="w-12 text-right font-mono text-muted">{{ fmt(s.ret5, 1) }}</span>
-              <span class="w-12 text-right font-mono text-muted">{{ fmt(s.score, 0) }}</span>
+            <div v-for="(s, i) in stkShown" :key="s.code"
+                class="text-[11px] py-0.5 hover:bg-white/5 rounded px-1">
+              <div class="flex items-center gap-2">
+                <span class="flex-1 truncate min-w-0">
+                  <span v-if="i < 3" class="text-[9px] px-1 rounded font-bold mr-1"
+                        :class="i === 0 ? 'bg-amber-500/25 text-amber-300'
+                          : i === 1 ? 'bg-slate-400/20 text-slate-300'
+                          : 'bg-orange-800/30 text-orange-400'">龙{{ '一二三'[i] }}</span>
+                  <StockName :code="s.code" :name="s.name" />
+                  <!-- ★ 2026-12-10：产业链环节（来自细分题材库 l1） -->
+                  <span v-if="s.link"
+                    class="ml-1 px-1 py-0.5 rounded text-[9px] bg-sky-500/10 text-sky-300/90 border border-sky-500/20">
+                    {{ s.link }}</span>
+                </span>
+                <span class="w-16 text-right relative shrink-0">
+                  <span v-if="(s.chg_pct || 0) > 0"
+                        class="absolute inset-y-0 right-0 rounded bg-rise/15"
+                        :style="{ width: pctBar(s.chg_pct) + '%' }"></span>
+                  <span class="relative font-mono" :class="pctCls(s.chg_pct)">{{ fmt(s.chg_pct, 2) }}%</span>
+                </span>
+                <span class="w-12 text-right font-mono text-muted shrink-0">{{ fmt(s.ret5, 1) }}</span>
+                <span class="w-12 text-right font-mono text-muted shrink-0">{{ fmt(s.score, 0) }}</span>
+              </div>
+              <!-- 相关性原文（仅精确口径有；hover 看详情，避免面板被撑长） -->
+              <div v-if="s.rel" class="text-[9px] text-muted/60 truncate pl-1" :title="s.rel">
+                {{ s.rel }}
+              </div>
             </div>
           </div>
-          <p v-if="sel && !stkLoading && !stkErr && stk.note"
-            class="text-[10px] text-muted mt-2 leading-relaxed">{{ stk.note }}</p>
+          <p v-if="sel && !stkLoading && !stkErr" class="text-[10px] text-muted mt-2 leading-relaxed">
+            <template v-if="stkView === 'precise' && stkHasPrecise">
+              精选 {{ stk.precise.n }} 只（细分题材库），按当日涨幅展示前
+              {{ stkPreciseItems.length }} 条；每只标注<b class="text-gray-300">产业链环节</b>，
+              悬停看相关性原文。
+            </template>
+            <template v-else>{{ stk.note }}</template>
+          </p>
         </div>
       </div>
     </div><!-- /Tab1 盘中决策 -->
@@ -702,6 +741,15 @@ const heatH = computed(() => {
 const sel = ref(null)
 const stk = ref({})
 const stkLoading = ref(false)
+// ★ 2026-12-10：个股面板两套口径 —— precise=细分题材库精选（默认）/ wide=源端全部成分
+const stkView = ref('precise')
+const stkPreciseItems = computed(() => (stk.value.precise?.items) || [])
+const stkWideItems = computed(() => (stk.value.items) || [])
+// 当前展示的列表：有精确成分且用户没切到 wide ⇒ 用精确
+const stkShown = computed(() =>
+  (stkView.value === 'precise' && stkPreciseItems.value.length)
+    ? stkPreciseItems.value : stkWideItems.value)
+const stkHasPrecise = computed(() => stkPreciseItems.value.length > 0)
 const stkErr = ref('')
 
 const vRows = ref([])
@@ -720,7 +768,8 @@ function pctCls(v) {
 }
 // 个股"当日"列的相对涨幅条宽度（面板内最大涨幅 = 满格）
 function pctBar(v) {
-  const arr = stk.value.items || []
+  // ★ 2026-12-10：跟随当前口径（精确/全量两套列表的涨幅刻度不同）
+  const arr = stkShown.value || []
   const max = Math.max(...arr.map(x => x.chg_pct || 0), 0.01)
   return Math.max(0, Math.min(100, ((v || 0) / max) * 100))
 }
@@ -1235,8 +1284,10 @@ async function pick(x) {
   stk.value = {}
   stkErr.value = ''
   stkLoading.value = true
+  stkView.value = 'precise'   // ★ 2026-12-10：每次切换题材重置回精确口径
   try {
-    const params = { code: x.code, plate_type: plateType.value, top: 15 }
+    // ★ 2026-12-10：带上 name —— 后端据此映射细分题材库，返回 precise 精选成分
+    const params = { code: x.code, plate_type: plateType.value, top: 15, name: x.name }
     if (day.value) params.day = day.value
     const { data: d } = await getTopicRotationConstituents(params)
     if (!d || d.ok === false) stkErr.value = (d && d.error) || '无数据'
