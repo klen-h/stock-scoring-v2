@@ -38,17 +38,39 @@
     </div>
 
     <!-- ★★ 2026-12-06：LLM 每日自动起草的待确认推演（日批读三段复盘生成）。
+         ★ 2026-12-10（用户："草稿在哪里？"）：**空态也要显示入口** ——
+           原来 `v-if="pendingDrafts.length"` ⇒ 没草稿时整块消失，用户根本不知道
+           有这个功能。现在空态给「立即生成」按钮（日批可能因时序没跑到）。
          ⚠️ 点「审阅并登记」只回填表单，**不直接写库** —— 用户改完再点登记。 -->
-    <div v-if="pendingDrafts.length" class="bg-card border border-accent/40 rounded-lg p-4 space-y-3">
+    <div class="bg-card border rounded-lg p-4 space-y-3"
+         :class="pendingDrafts.length ? 'border-accent/40' : 'border-border'">
       <div class="flex items-center justify-between flex-wrap gap-2">
         <div>
-          <h2 class="text-sm font-bold text-accent">待确认推演 · LLM 每日起草</h2>
+          <h2 class="text-sm font-bold" :class="pendingDrafts.length ? 'text-accent' : 'text-gray-200'">
+            待确认推演 · LLM 每日起草
+            <span v-if="pendingDrafts.length" class="ml-1 px-1.5 py-0.5 rounded text-[10px] bg-accent/15 text-accent">
+              {{ pendingDrafts.length }} 张待确认</span>
+          </h2>
           <p class="text-[11px] text-muted mt-0.5">
-            日批每天读盘前/午盘/盘后复盘，提炼可证伪假设；<b class="text-gray-300">须你审阅后才算登记</b>。
+            读当日盘前/午盘/盘后复盘，提炼可证伪假设；<b class="text-gray-300">须你审阅后才算登记</b>。
           </p>
         </div>
-        <button @click="loadDrafts" class="text-[11px] text-muted hover:text-accent">刷新草稿</button>
+        <div class="flex items-center gap-2">
+          <button @click="loadDrafts" class="text-[11px] text-muted hover:text-accent">刷新</button>
+          <!-- 手动补跑：日批排在午间、盘后复盘 15:04 才生成 ⇒ 常常拿不到完整三段 -->
+          <button @click="genDraft" :disabled="draftGenerating"
+            class="px-2.5 py-1 rounded text-[11px] border border-accent/40 text-accent hover:bg-accent/10 disabled:opacity-50"
+            title="调 1 次 LLM 读当日三段复盘生成草稿（约 10-20 秒）">
+            {{ draftGenerating ? '生成中…' : '立即生成' }}
+          </button>
+        </div>
       </div>
+      <p v-if="draftMsg" class="text-[11px]" :class="draftMsg.startsWith('✓') ? 'text-emerald-400' : 'text-amber-400'">
+        {{ draftMsg }}
+      </p>
+      <p v-if="!pendingDrafts.length" class="text-[11px] text-muted py-1">
+        暂无待确认草稿。点「立即生成」用当日复盘起草一张；日批若在盘后复盘前跑，也会没有草稿。
+      </p>
       <div v-for="d in pendingDrafts" :key="d.date"
            class="bg-bg/60 border border-border rounded p-3 space-y-2">
         <div class="flex items-center justify-between gap-2 flex-wrap">
@@ -504,6 +526,7 @@ import {
   getThesisScenarios, createThesisScenario, getThesisDaily,
   rerunThesisReview, archiveThesisScenario, getThesisMetrics,
   parseThesisText, getThesisDrafts, rejectThesisDraft, confirmThesisDraft,
+  generateThesisDraft,
 } from '../api'
 
 const OPS = ['<=', '>=', '<', '>', '==']
@@ -564,6 +587,9 @@ const sampleCopied = ref(false)
 // ★ 2026-12-06：LLM 每日自动起草的待确认草稿
 const drafts = ref([])
 const pendingConfirmDate = ref('')   // 从草稿回填时记住日期，登记成功后标记 confirmed
+// ★ 2026-12-10：手动触发起草（日批排午间、拿不到盘后复盘 ⇒ 需要手动补跑入口）
+const draftGenerating = ref(false)
+const draftMsg = ref('')
 
 // 完整推演文本：默认收起（太长），按日期展开
 const textOpen = ref(null)
@@ -755,6 +781,26 @@ async function loadDrafts() {
   }
 }
 const pendingDrafts = computed(() => drafts.value.filter(d => d.status === 'pending'))
+
+// ★ 2026-12-10：手动补跑起草（日批排午间 12:05，盘后复盘 15:04 才生成 ⇒ 常缺三段）
+async function genDraft() {
+  draftGenerating.value = true
+  draftMsg.value = ''
+  try {
+    const { data } = await generateThesisDraft({})
+    if (data?.skipped) {
+      draftMsg.value = `· ${data.skipped}（${data.date}），如需重生成请先忽略旧草稿`
+    } else {
+      const n = (data?.draft?.scenarios || []).length
+      draftMsg.value = `✓ 已生成 ${data?.date || ''} 草稿：${data?.draft?.title || ''}（${n} 情景）`
+    }
+    await loadDrafts()
+  } catch (e) {
+    draftMsg.value = '生成失败：' + (e.response?.data?.detail || e.message)
+  } finally {
+    draftGenerating.value = false
+  }
+}
 
 function adoptDraft(d) {
   applyDraftToForm(d.draft || {}, d.warnings || [])

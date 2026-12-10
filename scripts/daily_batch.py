@@ -1861,20 +1861,24 @@ def task_thesis_draft():
        LLM 只起草，用户点「确认」那一刻才算登记。
     ★ 幂等：同日已生成则跳过；LLM 失败不写草稿，次日重跑可重试。
     """
-    try:
-        from app import thesis_scenarios as ts
-        r = ts.generate_draft(day=_batch_trading_day().isoformat())
-        if not r.get("ok"):
-            return f"推演起草: WARN {str(r.get('error'))[:70]}"
-        if r.get("skipped"):
-            return f"推演起草: {r['skipped']}（{r.get('status')}）"
-        d = r.get("draft") or {}
-        return (f"推演起草: {d.get('title') or r.get('date')} "
-                f"· {len(d.get('scenarios') or [])}情景 "
-                f"· {len(d.get('checks') or [])}验证项 "
-                f"· 待确认（warnings={len(r.get('warnings') or [])}）")
-    except Exception as e:
-        return f"推演起草: WARN {str(e)[:70]}"
+    from app import thesis_scenarios as ts
+    r = ts.generate_draft(day=_batch_trading_day().isoformat())
+    if not r.get("ok"):
+        err = str(r.get("error") or "")
+        # ★ 2026-12-10：**"复盘缺失"是合法跳过**（周末/节假日/盘前跑），不算失败；
+        #   其余（LLM 限流/配额/校验失败）**必须抛** —— 否则返回 WARN 会被主循环
+        #   当成功（它只看是否抛异常）⇒ 记进 ok_list ⇒ 当天草稿静默丢失，
+        #   且 failed_tasks 里没有它 ⇒ 下次也不会重跑。这正是 12-07~12-10 的空表原因。
+        if "复盘" in err and "缺失" in err:
+            return f"推演起草: 跳过（{err[:50]}）"
+        raise RuntimeError(f"推演起草失败: {err[:120]}")
+    if r.get("skipped"):
+        return f"推演起草: {r['skipped']}（{r.get('status')}）"
+    d = r.get("draft") or {}
+    return (f"推演起草: {d.get('title') or r.get('date')} "
+            f"· {len(d.get('scenarios') or [])}情景 "
+            f"· {len(d.get('checks') or [])}验证项 "
+            f"· 待确认（warnings={len(r.get('warnings') or [])}）")
 
 
 def task_thesis_review():
@@ -2367,11 +2371,15 @@ DEFAULT_ORDER = ["backfill",
                 # ★ 2026-11-22：推演复盘（依赖上面的成交额/情绪/关键位，且要 1 次 LLM
                 #   ⇒ 排在 daily_report 之前，避免与日报抢 provider 配额）
                 "thesis_review",
-                 "daily_report",
-                # ★★ 2026-12-06：推演起草必须排在 daily_report **之后** ——
-                #   daily_report 才生成当日三段复盘（flash_reviews），起草器读它。
-                #   排前面会读到昨天/空 ⇒  draft 内容过期。多 1 次 LLM（tier=slow）。
+                # ★★★ 2026-12-10 修正（用户："草稿在哪里？" ⇒ 查库发现 thesis_drafts 恒空）：
+                #   12-06 原把 thesis_draft 排在 `daily_report` **之后**，理由是
+                #   "daily_report 才生成当日三段复盘"。**这个判断是错的** ——
+                #   三段复盘由 `flash/scheduler` 盘中生成（09:10 / 11:33 / 15:04），
+                #   与 daily_report 无关。排在重 LLM 任务之后 ⇒ 配额被烧光 ⇒
+                #   LLM 限流 ⇒ task 返回 WARN ⇒ 日批把 WARN 当成功 ⇒ 草稿静默不生成。
+                #   ⇒ 与 `thesis_review` 相邻（都用 LLM 读三段复盘），且在 daily_report 之前。
                 "thesis_draft",
+                 "daily_report",
                  "trader_brief", "retention", "egress_report",
                  # ★★ 2026-11-04：老缺口回填排最后 —— 实测 3440s（57 分钟）且不产当日
                  #   刚需数据，绝不能再占着 [1] 的位置把后面 48 个任务压住。
