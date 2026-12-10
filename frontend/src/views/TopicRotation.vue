@@ -159,7 +159,10 @@
                   ? 'border-rise/35 bg-rise/10 text-rise'
                   : 'border-accent/30 bg-accent/10 text-accent'"
                 :title="`名次 #${p.rank}${p.rank_change != null ? '（较前日 ' + (p.rank_change > 0 ? '+' : '') + p.rank_change + '）' : ''}${p.accel != null ? ' · 加速度 ' + p.accel : ''}`">
-            {{ p.stage === 'emerging' ? '🚀' : '📈' }} {{ p.name }}
+            <!-- ★ 2026-12-11（用户："emerging、leading 等等用中文描述"）：
+                 徽章补上阶段中文（启动/主升/高位/退潮），只留图标用户无从判断含义。 -->
+            {{ p.stage === 'emerging' ? '🚀' : '📈' }}
+            <span class="font-semibold">{{ p.stage_cn }}</span> {{ p.name }}
             <span class="opacity-70">#{{ p.rank }}</span>
           </span>
         </div>
@@ -192,12 +195,12 @@
                  ? 'border-emerald-500/40 bg-emerald-500/[0.06]'
                  : 'border-border/60 bg-white/[0.02]'"
                :title="[...(c.reasons || []), ...(c.risks || []).map(r => '⚠ ' + r)].join('\n')">
-            <!-- ★ 2026-12-10：高置信 = 题材刚启动(emerging) 或 主力在吸筹(accumulation)。
-                 回测并集 n=9 T+3 胜率 78% 均 +4.74%（其余 32% / -3.29%）。
-                 ⚠️ 两个条件的**交集恒为 0**（emerging 的票主力还在盘整，吸筹的票题材已主升） -->
+            <!-- ★ 2026-12-10：高置信 = 题材刚启动 或 主力在吸筹（中文，不用 emerging/accumulation）。
+                 ★ 2026-12-11：数字改为严格口径 —— 次日开盘买入 T+3 胜率 77.8% 均 +5.19%（9/9 条重算）。
+                 ⚠️ 两个条件的**交集恒为 0**（启动的票主力还在盘整，吸筹的票题材已主升） -->
             <span v-if="c.high_conf" class="text-[9px] px-1 py-0.5 rounded shrink-0
                   bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                  title="题材刚启动 或 主力在吸筹 —— 回测 T+3 胜率 78%">★</span>
+                  title="题材刚启动 或 主力在吸筹 —— 回测 T+3 胜率 77.8% 均 +5.19%（次日开盘买入，样本 9 笔）">★</span>
             <StockName :code="c.code" :name="c.name" class="shrink-0 max-w-[104px] truncate" />
             <span class="text-[9px] px-1 py-0.5 rounded shrink-0"
                   :class="c.plate_stage === 'emerging' ? 'bg-rise/15 text-rise' : 'bg-accent/15 text-accent'">
@@ -225,6 +228,36 @@
           ST {{ cand.excluded.st || 0 }} ·
           已涨停 {{ cand.excluded.limit_up || 0 }} ·
           高位/退潮题材 {{ cand.excluded.plate_skipped || 0 }} 个（整题材不做）
+        </div>
+
+        <!-- ★★★ 2026-12-11（用户："在候选池展示以上回测的重要结论文字"）：
+             回测口径统一为**次日开盘价买入**（9/9 条完整日线重算），
+             这不是"信号日收盘价买入"的理想值。结论直接影响怎么读这批票：
+             · 隔夜低开居多 ⇒ 别在当日尾盘追，次日开盘再买
+             · 启动票 T+1 就见效，主升票要拿到 T+3
+             默认展开（用户要"展示"，不折叠），但压到 4 行小字。 -->
+        <div class="mt-2 pt-2 border-t border-border/40 space-y-0.5 text-[10px] leading-relaxed">
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <span class="text-gray-300 font-semibold">📊 回测结论</span>
+            <span class="text-muted/70">高置信口径 · 9 笔样本 · 次日开盘买入</span>
+          </div>
+          <div class="text-muted">
+            <span class="text-emerald-400 font-semibold">T+3 胜率 77.8% 均 +5.19%</span>
+            <span class="text-muted/60">（T+1 66.7% / +1.13%）</span>
+            <span class="text-muted/60">· 收盘价口径只有 +4.74%，开盘买更好</span>
+          </div>
+          <div class="text-muted">
+            <span class="text-amber-400/90">隔夜低开居多</span>（缺口均值 -0.42%、高开仅 3/9）
+            ⇒ <b class="text-gray-300">别追当日尾盘，次日开盘买</b>
+          </div>
+          <div class="text-muted">
+            分阶段：<span class="text-rise">题材启动 T+1 4/4 全胜</span>（均 +3.89%）
+            ｜ <span class="text-accent">题材主升 T+1 -1.08%</span>，但 T+3 +3.65%
+            ⇒ <b class="text-gray-300">主升的票别隔天就卖</b>
+          </div>
+          <div class="text-amber-400/80">
+            ⚠️ 样本仅 9 笔（95% 置信区间约 45%~94%），方向性参考，不是稳定胜率。
+          </div>
         </div>
       </div>
 
