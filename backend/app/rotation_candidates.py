@@ -46,6 +46,7 @@
 """
 from __future__ import annotations
 
+import os
 import time
 from typing import Dict, List, Optional
 
@@ -60,7 +61,12 @@ _PLATE_CN = {"emerging": "启动", "leading": "主升",
 
 # ── 个股层（主力阶段）加减分 ──
 # 依据 `mainforce/phases.py` 的运作路径：吸筹 → 洗盘 → 拉升 → 出货
-_PHASE_ADJ = {"accumulation": 1.5, "markup": 1.0, "shakeout": 0.5,
+# ★★★ 2026-12-10 回测调整（用户："优先吸筹阶段，拉升阶段降权（数据支持）"）：
+#   实测 吸筹 n=9 胜率 77.8% 均 +1.93% ｜ **拉升 n=21 胜率 28.6% 均 -5.90%**
+#   原权重 accumulation=1.5 / markup=1.0（拉升还比吸筹低不了多少）⇒ 拉升票大量进池。
+#   改为 accumulation=2.5（抬到最高）/ markup=-0.5（从加分改为**减分**）。
+#   洗盘维持 0.5（无独立样本，不动）。
+_PHASE_ADJ = {"accumulation": 2.5, "markup": -0.5, "shakeout": 0.5,
               "sideways": 0.0, "decline": -1.5, "distribution": -2.0}
 _PHASE_CN = {"accumulation": "吸筹", "shakeout": "洗盘", "markup": "拉升",
              "distribution": "出货", "decline": "下跌", "sideways": "盘整"}
@@ -77,6 +83,22 @@ _CACHE: Dict = {"ts": 0.0, "key": "", "val": None}
 #   共用一份会互相覆盖（先调候选池再调拥挤名单，后者直接命中前者的结果）。
 _CROWDED_CACHE: Dict = {"ts": 0.0, "key": "", "val": None}
 _CACHE_TTL = 300.0        # 5 分钟：题材/成分都是日频，盘中 5 分钟足够
+
+# ══════════════════════════════════════════════════════════════════════════
+#  ★★★ 2026-12-10：回测驱动的三条闸门（用户："先把这个做了"）
+# ══════════════════════════════════════════════════════════════════════════
+# 【回测依据】129 条候选 / 10 个信号日（次日买入、日涨跌幅复利）：
+#   整体       T+3 胜率 29.5% 均 -4.81%（基准 -1.59%）⇒ 负 alpha
+#   按题材阶段  emerging n=5 胜率 60.0% +2.59% ｜ leading n=124 胜率 28.2% -5.11%
+#   按主力阶段  吸筹 n=9 胜率 77.8% +1.93% ｜ 拉升 n=21 胜率 28.6% -5.90%
+#   按市场环境  中性 n=26 +1.94% ｜ 强势 n=66 -5.49% ｜ **弱势 n=37 -8.34%**
+#
+# ⚠️ 三条都有 env 开关可回滚（改任何一条都要重跑同一套回测再判断）。
+WEAK_ENV_GATE = (os.environ.get("ROTATION_WEAK_GATE", "1") or "1").strip() \
+    not in ("0", "false", "no", "off")
+# 无 emerging 时，leading 入选题材上限是否砍半（默认砍半；设 0 恢复原样）
+LEADING_HALF = (os.environ.get("ROTATION_LEADING_HALF", "1") or "1").strip() \
+    not in ("0", "false", "no", "off")
 
 
 def _is_st(name: str) -> bool:
@@ -104,10 +126,12 @@ def _priority(plate_stage: str, phase: Optional[str],
     if phase:
         p += _PHASE_ADJ.get(phase, 0.0)
         cn = _PHASE_CN.get(phase, phase)
-        if phase in ("accumulation", "markup", "shakeout"):
+        # ★ 2026-12-10：`markup`（拉升）已从加分改减分 ⇒ 必须归到 risks，
+        #   否则页面上会把它当"利好理由"展示（与权重方向矛盾）。
+        if phase in ("accumulation", "shakeout"):
             reasons.append("主力" + cn)
-        elif phase in _SKIP_PHASE:
-            risks.append("主力" + cn)
+        elif phase in _SKIP_PHASE or phase == "markup":
+            risks.append("主力" + cn + ("（回测 T+3 均 -5.90%）" if phase == "markup" else ""))
         else:
             reasons.append("主力" + cn)
 
@@ -255,11 +279,41 @@ def candidates(day: Optional[str] = None, plate_type: int = 17,
     st = tr.stage(d, plate_type=plate_type)
     env = tr._regime(d)          # 复用轮动自己的广度口径（比指数均线贴近"做题材能不能赚"）
 
+    # ★★★ 2026-12-10 闸门①：**弱势环境停用**（用户："先把这个做了"）
+    #   回测：弱势 n=37 T+3 胜率 21.6% 均 -8.34%（vs 中性 +1.94%）。
+    #   弱势里做题材 = 逆水行舟，候选池再怎么筛也是负期望 ⇒ 直接空池并说明。
+    _lvl = (env or {}).get("level")
+    if WEAK_ENV_GATE and _lvl == -1:
+        res = {
+            "ok": True, "date": d, "env": env,
+            "stage_counts": {k: len(v or []) for k, v in (st or {}).items()},
+            "plates": [], "skipped_plates": [],
+            "candidates": [], "limit_up": [],
+            "excluded": {"distribution": 0, "decline": 0, "no_quote": 0,
+                         "limit_up": 0, "st": 0, "plate_skipped": 0, "samples": []},
+            "gated": "weak_env",
+            "note": ("**弱势环境停用**：广度口径判定为弱势（level=-1），"
+                     "回测该环境下候选池 T+3 均 -8.34%、胜率 21.6% ⇒ 本日不给候选。"
+                     "这不是「没有机会」，是「这种环境不适合做题材」。"
+                     "如需恢复请设 ROTATION_WEAK_GATE=0。"),
+        }
+        _CACHE.update({"ts": now, "key": key, "val": res})
+        return res
+
     # ── ① 入选题材：emerging 优先，其次 leading；crowded/fading 整题材排除 ──
+    # ★★★ 2026-12-10 闸门②：**限制 leading**（用户："没有 emerging 时宁可空池，或至少砍半"）
+    #   回测：emerging n=5 胜率 60.0% +2.59% ｜ leading n=124 胜率 28.2% -5.11%；
+    #   而实际输出 **96%(124/129) 全是 leading** —— 等于在追已经涨过的题材。
+    #   ⇒ 有 emerging 时按原配额；**无 emerging 时 leading 配额砍半**。
+    _em = st.get("emerging") or []
+    _ld = st.get("leading") or []
+    _plate_cap = max(1, top_plates)
+    if not _em and LEADING_HALF:
+        _plate_cap = max(1, int(round(top_plates / 2)))
     picked: List[Dict] = []
-    for stage_key in ("emerging", "leading"):
-        for it in (st.get(stage_key) or []):
-            if len(picked) >= max(1, top_plates):
+    for stage_key, _group in (("emerging", _em), ("leading", _ld)):
+        for it in _group:
+            if len(picked) >= _plate_cap:
                 break
             picked.append({**it, "stage_key": stage_key,
                            "stage_cn": _PLATE_CN.get(stage_key, stage_key)})

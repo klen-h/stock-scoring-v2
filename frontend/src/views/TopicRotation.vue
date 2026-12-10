@@ -165,9 +165,25 @@
         </div>
 
         <!-- 候选 -->
-        <div v-if="!(cand?.candidates || []).length" class="text-xs text-muted py-3 text-center">
-          {{ candLoading ? '正在按题材拉成分股（首次约 20~25 秒）…'
-             : (candErr || '暂无候选（没有启动/主升题材，或成分均被过滤）') }}
+        <!-- ★ 2026-12-10：弱势环境停用（回测 T+3 均 -8.34%）要与"无候选"区分开，
+             否则用户会以为只是今天没选出来，实际上是不该在这种环境做题材。 -->
+        <div v-if="!(cand?.candidates || []).length" class="py-3 text-center">
+          <template v-if="candLoading">
+            <span class="text-xs text-muted">正在按题材拉成分股（首次约 20~25 秒）…</span>
+          </template>
+          <template v-else-if="cand?.gated === 'weak_env'">
+            <div class="inline-flex flex-col items-center gap-1 px-3 py-2 rounded
+                        border border-fall/30 bg-fall/5">
+              <span class="text-xs text-fall font-semibold">⛔ 弱势环境 · 候选池停用</span>
+              <span class="text-[10px] text-muted">
+                回测：弱势环境候选池 T+3 均 <b class="text-fall">-8.34%</b>、胜率 21.6%
+                —— 这种环境不适合做题材，不是「今天没选出票」。
+              </span>
+            </div>
+          </template>
+          <span v-else class="text-xs text-muted">
+            {{ candErr || '暂无候选（没有启动/主升题材，或成分均被过滤）' }}
+          </span>
         </div>
         <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-1">
           <div v-for="c in cand.candidates" :key="c.code"
