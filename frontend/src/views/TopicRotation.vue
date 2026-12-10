@@ -356,6 +356,18 @@
               {{ stk.n_total }} 只成分<template v-if="stk.date"> · 行情截至 {{ stk.date.slice(5) }}</template>
             </span>
           </div>
+          <!-- ★★★ 2026-12-10（用户："相关个股不对"）：源端宽口径警示。
+               实测「机器人概念」源端有 1313 只成分（含万科Ａ/神州高铁），
+               且不提供个股-题材相关度 ⇒ 前排只代表当日涨幅最高，不等于最相关。 -->
+          <div v-if="stk.wide" class="mb-2 px-2 py-1.5 rounded bg-amber-500/10 border border-amber-500/25">
+            <p class="text-[10px] text-amber-300 leading-relaxed">
+              ⚠️ 该题材源端为<b>宽口径</b>（{{ stk.n_total }} 只成分，含大量非核心票），
+              前排只代表「当日涨得最多」，<b>不等于最相关</b>。
+              看精选成分请切到
+              <button @click="activeTab = 'lib'" class="underline hover:text-amber-200">细分题材库</button>
+              （每只带产业链环节 + 相关性原文）。
+            </p>
+          </div>
           <p v-if="!sel" class="text-[11px] text-muted py-6 text-center">
             左侧点一个题材，这里显示它当日涨幅最高的成分股。
           </p>

@@ -409,6 +409,9 @@ def ranks_history(days: int = 8, top: int = 20, plate_type: int = 17,
 #   与 `sector_zz._SCAN_CACHE` 同口径（一次取一份，TTL 1 天）。
 _MEMBERS_CACHE: Dict[Tuple[int, str], Tuple[float, List[Dict]]] = {}
 _MEMBERS_TTL = 24 * 3600.0
+# ★ 2026-12-10：成分数超过此值视为「源端宽口径题材」—— 名单里混有大量非核心票，
+#   按涨幅取前 N 会失真（实测机器人概念 1313 只含万科Ａ）。仅用于前端警示。
+WIDE_PLATE_THRESHOLD = 400
 
 
 def _fetch_members(plate_type: int, plate_code: str) -> List[Dict]:
@@ -508,15 +511,34 @@ def constituents(plate_code: str, plate_type: int = 17, day: str = None,
     withp = [x for x in out if x["chg_pct"] is not None]
     without = [x for x in out if x["chg_pct"] is None]
     withp.sort(key=lambda x: -x["chg_pct"])
+
+    # ★★★ 2026-12-10（用户："在榜题材的相关个股不对"）：
+    #   **根因是源端题材定义宽泛，不是匹配 bug**。实测：
+    #     · 机器人概念(801159) → `plates_stocks` 返回 **1313 只**，含万科Ａ/神州高铁
+    #       （真正的机器人票汇川/埃斯顿/绿的谐波也在里面）
+    #     · 酿酒(801035) → 87 只（正常）；20 个在榜题材里 4 个 >500 只
+    #   源端只给名单、**不给个股-题材相关度**，且按代码升序返回 ⇒ 我们只能按涨幅
+    #   重排，宽口径题材的前排就必然混入"当日涨得多的杂票"。
+    #   ⇒ 不能靠行业过滤（题材跨多行业），也不做名称匹配（两套题材 0/100 对不上）。
+    #   ⇒ 如实标注 `wide`，前端警示 + 引导去「细分题材库」（那套 39 只带相关性原文）。
+    _n = len(out)
+    wide = _n > WIDE_PLATE_THRESHOLD
+    note = (f"该板块共 {_n} 只成分，按 {d} 涨跌幅降序取前 {top} 只；"
+            f"其中 {len(withp)} 只有当日行情（缺行情的不填 0，排在最后）。")
+    if wide:
+        note += (f" ⚠️ 该题材在源端为**宽口径**（{_n} 只 > {WIDE_PLATE_THRESHOLD}），"
+                 f"源端不提供个股-题材相关度 ⇒ 前排只代表「当日涨得最多」，"
+                 f"可能含非核心标的。看精确成分请用「细分题材库」。")
+    if fallback_used:
+        note += "⚠️ 所选日期尚无个股行情（日批未落库），已回退到最近有行情的交易日。"
+
     return {
         "ok": True, "plate_code": plate_code, "date": d,
-        "n_total": len(out),
+        "n_total": _n,
         "n_with_quote": len(withp),
+        "wide": wide,          # ★ 宽口径标记（前端据此显示警示）
         "items": (withp + without)[:max(1, int(top))],
-        "note": (f"该板块共 {len(out)} 只成分，按 {d} 涨跌幅降序取前 {top} 只；"
-                 f"其中 {len(withp)} 只有当日行情（缺行情的不填 0，排在最后）。"
-                 + ("⚠️ 所选日期尚无个股行情（日批未落库），已回退到最近有行情的交易日。"
-                    if fallback_used else "")),
+        "note": note,
     }
 
 
