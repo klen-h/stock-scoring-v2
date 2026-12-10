@@ -187,8 +187,17 @@
         </div>
         <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-1">
           <div v-for="c in cand.candidates" :key="c.code"
-               class="flex items-center gap-1.5 px-1.5 py-1 rounded border border-border/60 bg-white/[0.02] text-[11px] min-w-0"
+               class="flex items-center gap-1.5 px-1.5 py-1 rounded border text-[11px] min-w-0"
+               :class="c.high_conf
+                 ? 'border-emerald-500/40 bg-emerald-500/[0.06]'
+                 : 'border-border/60 bg-white/[0.02]'"
                :title="[...(c.reasons || []), ...(c.risks || []).map(r => '⚠ ' + r)].join('\n')">
+            <!-- ★ 2026-12-10：高置信 = 题材刚启动(emerging) 或 主力在吸筹(accumulation)。
+                 回测并集 n=9 T+3 胜率 78% 均 +4.74%（其余 32% / -3.29%）。
+                 ⚠️ 两个条件的**交集恒为 0**（emerging 的票主力还在盘整，吸筹的票题材已主升） -->
+            <span v-if="c.high_conf" class="text-[9px] px-1 py-0.5 rounded shrink-0
+                  bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                  title="题材刚启动 或 主力在吸筹 —— 回测 T+3 胜率 78%">★</span>
             <StockName :code="c.code" :name="c.name" class="shrink-0 max-w-[104px] truncate" />
             <span class="text-[9px] px-1 py-0.5 rounded shrink-0"
                   :class="c.plate_stage === 'emerging' ? 'bg-rise/15 text-rise' : 'bg-accent/15 text-accent'">

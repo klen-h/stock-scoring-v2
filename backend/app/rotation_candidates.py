@@ -99,6 +99,11 @@ WEAK_ENV_GATE = (os.environ.get("ROTATION_WEAK_GATE", "1") or "1").strip() \
 # 无 emerging 时，leading 入选题材上限是否砍半（默认砍半；设 0 恢复原样）
 LEADING_HALF = (os.environ.get("ROTATION_LEADING_HALF", "1") or "1").strip() \
     not in ("0", "false", "no", "off")
+# ★ 2026-12-10：是否**只显示**高置信候选（emerging 或 吸筹，并集）。
+#   实测并集 n=9 T+3 胜率 78% 均 +4.74%（其余 32% / -3.29%）——质量高但**频率低**：
+#   7 个信号日里只有 2 天有高置信票 ⇒ 默认 **0（不隐藏，只标注+置顶）**。
+HIGH_CONF_ONLY = (os.environ.get("ROTATION_HIGH_CONF_ONLY", "0") or "0").strip() \
+    in ("1", "true", "yes", "on")
 
 
 def _is_st(name: str) -> bool:
@@ -385,6 +390,14 @@ def candidates(day: Optional[str] = None, plate_type: int = 17,
                 continue
             pr = _priority(pl["stage_key"], phase, chg, ret5)
             _n_this_plate += 1
+            # ★★★ 2026-12-10 回测（用户："只要符合 emerging + 吸筹才显示能否提高胜率"）：
+            #   实测两维度**交集恒为 0**（emerging 的票 phase 全是 sideways；
+            #   吸筹的票 stage 全是 leading —— 时间上错位：主力先吸筹、题材后启动）。
+            #   而**并集**效果显著：n=9 T+3 胜率 78% 均 +4.74%
+            #   vs 其余 n=53 胜率 32% 均 -3.29%。
+            #   ⇒ 用「并集」定义 high_conf，**不隐藏其余**（否则 7 个信号日里 5 天空池）。
+            #   如需只显示高置信，设 ROTATION_HIGH_CONF_ONLY=1。
+            _hc = (pl["stage_key"] == "emerging") or (phase == "accumulation")
             out.append({
                 "code": code, "name": it.get("name") or code,
                 "plate": pl.get("name"), "plate_code": pl.get("code"),
@@ -393,6 +406,8 @@ def candidates(day: Optional[str] = None, plate_type: int = 17,
                 "score": it.get("score"),          # ★ 仅展示，不参与排序
                 "phase": phase, "phase_cn": _PHASE_CN.get(phase, phase),
                 "priority": pr["priority"],
+                # ★ 高置信：题材刚启动(emerging) 或 主力在吸筹(accumulation)
+                "high_conf": _hc,
                 "reasons": pr["reasons"], "risks": pr["risks"],
             })
 
@@ -416,7 +431,11 @@ def candidates(day: Optional[str] = None, plate_type: int = 17,
             x["reasons"] = x["reasons"] + ["同属 %d 个入选题材：%s"
                                            % (len(plates), "、".join(plates))]
             x["priority"] = round(x["priority"] + 0.3 * (len(plates) - 1), 2)
-    ranked.sort(key=lambda y: -y["priority"])
+    # ★ 2026-12-10：高置信优先（先按 high_conf 降序，再按 priority 降序）
+    ranked.sort(key=lambda y: (-int(bool(y.get("high_conf"))), -y["priority"]))
+    # 只留高置信（默认关闭；开启后大部分日子会空池，见 HIGH_CONF_ONLY 注释）
+    if HIGH_CONF_ONLY:
+        ranked = [x for x in ranked if x.get("high_conf")]
     # ★ 题材集中度上限：单个题材最多占候选池 40%（实测 11-27 地产链独占 6/20）——
     #   一个题材横扫候选池 = 把"分散到多个启动题材"的初衷抵消掉，风险全压在一个逻辑上。
     _cap = max(2, int(round(max(1, limit) * 0.4)))
