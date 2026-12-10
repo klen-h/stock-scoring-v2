@@ -229,6 +229,10 @@ def push_high_conf(cand: Dict, day: Optional[str] = None,
                x.get("phase_cn") or "-",
                float(x.get("chg_pct") or 0)))
     lines.append("⚠️ 观察名单，非买卖建议；回测 T+3 胜率 78% 但**样本仅 9 笔**，不具统计显著性。")
+    # ★ 2026-12-11（用户："10 分钟一轮会不会错过最佳上车时机？"）：
+    #   回测口径是**次日买入**，不是"推送即刻追" —— 必须写明，
+    #   否则会被读成"现在就得买"。实测候选选中时当日已涨中位 +5.99%。
+    lines.append("📌 回测口径＝次日买入（非即时追高）；当前涨幅已计入，请自行判断位置。")
     if cand.get("env"):
         lines.append("环境：板块广度 %s" % (cand["env"].get("label") or "-"))
     text = "\n".join(lines)
