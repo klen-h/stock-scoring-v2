@@ -165,6 +165,11 @@ export const getLidaxiaoView = (limit = 14) =>
 export const refreshLidaxiao = () =>
   http.post('/market/lidaxiao/refresh', null, { timeout: 110000 })
 
+// ★ 2026-12-13：李大霄评论区情绪风向标（xiaopage 抓公开评论 → LLM 三分类 → 只存聚合比例）。
+//   日频观察器，只读；只取最近 7 天，进 tab 惰性加载。⚠️ 不进任何决策链。
+export const getLidaxiaoComments = (days = 7) =>
+  http.get('/market/lidaxiao/comments', { params: { days } })
+
 // ★ 2026-10-25：流动性三件套（两融/期指基差/中美利差，日批落库的历史序列 + 最新一期；
 // 纯观察器不进决策链，口径见后端 app/liquidity_watch.py）。日频数据，进页面加载即可。
 

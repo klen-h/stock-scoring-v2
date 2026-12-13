@@ -3130,6 +3130,39 @@ def lidaxiao_refresh(user: dict = Depends(get_current_user)):
     return r
 
 
+# ══════════════════════════════════════════════════════════════════════════
+#  李大霄评论区情绪风向标（2026-12-13；观察器，不进决策链）
+#  口径与隐私白名单见 app/lidaxiao_comments.py 模块头。
+# ══════════════════════════════════════════════════════════════════════════
+@router.post("/lidaxiao/comments/push")
+def lidaxiao_comments_push(payload: dict = Body(default={}),
+                           x_lidx_token: str = Header(default="")):
+    """xiaopage 评论抓取脚本的回调（复用视角卡的 LIDX_PUSH_TOKEN，不新增 secret）。
+
+    匿名理由（AUTH_POLICY §2）：调用方是外部机器（GitHub Actions），无用户态 JWT；
+    共享密钥与 /lidaxiao/push 同一把。未配置 env 一律 403（安全默认）。
+
+    payload = {uid, items:[{bvid, sampled, positive, negative, neutral, ...}]}。
+    ★ 只接受聚合计数 —— 模块内白名单会丢弃任何多传的评论原文/身份字段。
+    """
+    if not _LIDX_TOKEN or x_lidx_token != _LIDX_TOKEN:
+        raise HTTPException(status_code=403, detail="invalid token")
+    items = (payload or {}).get("items")
+    if not isinstance(items, list) or not items:
+        return {"ok": False, "error": "items required"}
+    from app import lidaxiao_comments as lc
+    r = lc.ingest_items(items)
+    print(f"[lidaxiao-comments] push: stored={r['stored']} skipped={r['skipped']}")  # ASCII
+    return {"ok": True, **r}
+
+
+@router.get("/lidaxiao/comments")
+def lidaxiao_comments_view(days: int = Query(7, ge=1, le=90)):
+    """读最近 N 天评论区温度（按日聚合 + 趋势）。只读小表、无外呼 ⇒ 匿名可读。"""
+    from app import lidaxiao_comments as lc
+    return lc.load(days)
+
+
 @router.get("/etf-board")
 def etf_board(sort: str = Query("hot", max_length=8), top: int = Query(20, ge=5, le=50)):
     """ETF 实时热度榜（方案 B 白名单 **55 只**，独立 60s 循环）。

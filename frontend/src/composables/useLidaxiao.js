@@ -4,6 +4,8 @@
 import { ref, computed, watch, nextTick } from 'vue'
 import { getLidaxiaoView } from '../api'
 import { refreshLidaxiao } from '../api'
+// ★ 2026-12-13：评论区情绪风向标（同一张卡的第二组数据，独立加载/独立失败）
+import { getLidaxiaoComments } from '../api'
 // ★ 2026-10-25：李大霄视角卡（xiaopage LLM 解读推送；**观察器，静默失败保留上次值**）。
 //   数据由 xiaopage 在 LLM 输出解读的时刻 POST /market/lidaxiao/push 落库（事件驱动，
 //   非"通知后回拉"——该时刻 GitHub raw 尚未 commit，回拉必拿旧数据），本卡只读。
@@ -28,7 +30,38 @@ async function loadLidaxiao() {
 function ensureLidx() {
   if (lidx.value && Date.now() - lidxTs.value < LIDX_TTL_MS) return
   loadLidaxiao()
+  // ★ 2026-12-13：评论区温度同 tab 加载，但**独立成功/失败** ——
+  //   评论抓取是新链路，不能因为它挂了就把已有的视角解读一起挡住。
+  ensureLidaxiaoComments()
 }
+
+// ── 评论区情绪风向标（2026-12-13）─────────────────────────────────────
+const lidxCmt = ref(null)
+const lidxCmtTs = ref(0)
+const LIDX_CMT_TTL_MS = 30 * 60 * 1000
+async function loadLidaxiaoComments() {
+  try {
+    const { data } = await getLidaxiaoComments(7)
+    if (data && data.ok !== false) lidxCmt.value = data
+    lidxCmtTs.value = Date.now()      // 成功才记时间
+  } catch { /* 静默保留上次值（与视角卡同口径） */ }
+}
+function ensureLidaxiaoComments() {
+  if (lidxCmt.value && Date.now() - lidxCmtTs.value < LIDX_CMT_TTL_MS) return
+  loadLidaxiaoComments()
+}
+// ★ 只描述"温度"，**不翻译成买卖结论** —— 该指标未做预登记回测。
+const lidxCmtMood = computed(() => {
+  const x = lidxCmt.value && lidxCmt.value.latest
+  if (!x) return null
+  const neg = Number(x.negative_pct) || 0
+  const pos = Number(x.positive_pct) || 0
+  if (neg >= 50) return { label: '偏冷', cls: 'text-blue-300',
+                          text: '恶评占多数 · 评论区情绪偏冷' }
+  if (pos >= 40) return { label: '偏暖', cls: 'text-orange-300',
+                          text: '好评占多数 · 评论区情绪偏暖' }
+  return { label: '分歧', cls: 'text-muted', text: '好评恶评都不占优 · 分歧较大' }
+})
 // ★ 2026-10-28（用户："盘后也会有更新，加个手动更新按钮"）：手动补拉。
 //   后端拉 xiaopage 的 videos.json（~6.4MB）→ 同一个 ingest 落库（幂等）。
 //   ⚠️ 这是**慢请求**：Render 海外 1~3s，本地国内网络实测 59s ⇒
@@ -159,5 +192,7 @@ export function useLidaxiao() {
     lidx, lidxTs, lidxBusy, lidxMsg, lidxOpen, lidxSel, lidxSelId, lidxItems, lidxCur,
     lidxTabEls, setLidxTab, loadLidaxiao, ensureLidx, refreshLidx,
     lidxMarketLabel, lidxTabLabel, selectLidx, lidxLevelColor, lidxBarColor,
+    // ★ 2026-12-13：评论区情绪风向标
+    lidxCmt, lidxCmtMood, loadLidaxiaoComments, ensureLidaxiaoComments,
   }
 }

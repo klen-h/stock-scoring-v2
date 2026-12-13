@@ -3547,6 +3547,44 @@
           </div>
           <!-- ② 李大霄视角 -->
           <div v-show="sideTab === 'lidx'">
+          <!-- ★★★ 2026-12-13（用户："爬取李大霄的评论区，整合恶评率和好评率作为市场情绪的风向标"）：
+               评论区温度条 —— xiaopage 抓 B站公开评论 → LLM 三分类 → 只传聚合比例。
+               放在视角解读**之上、折叠区之外**，收起解读也能看到温度。
+               ⚠️ 预登记纪律：恶评率高 ≠ 看空信号。该指标未做回测，只描述情绪冷热，
+                  不给买卖结论、不进任何决策链。 -->
+          <div v-if="lidxCmt && lidxCmt.latest" class="mb-2 px-2 py-1.5 rounded border border-border/60 bg-bg/40">
+            <div class="flex items-center justify-between gap-1 flex-wrap mb-1">
+              <span class="text-[10px] text-gray-300 font-semibold">评论区温度
+                <span class="text-muted font-normal">{{ lidxCmt.latest.date }}</span></span>
+              <span class="text-[9px] text-muted">采样 {{ lidxCmt.latest.sampled }} / 总 {{ lidxCmt.latest.reply_total }}</span>
+            </div>
+            <div class="flex h-1.5 rounded-full overflow-hidden bg-white/5 mb-1">
+              <div class="bg-rise" :style="{ width: lidxCmt.latest.positive_pct + '%' }"></div>
+              <div class="bg-white/15" :style="{ width: lidxCmt.latest.neutral_pct + '%' }"></div>
+              <div class="bg-fall" :style="{ width: lidxCmt.latest.negative_pct + '%' }"></div>
+            </div>
+            <div class="flex justify-between text-[9px] mb-1">
+              <span class="text-rise">好评 {{ lidxCmt.latest.positive_pct }}%</span>
+              <span class="text-muted">中性 {{ lidxCmt.latest.neutral_pct }}%</span>
+              <span class="text-fall">恶评 {{ lidxCmt.latest.negative_pct }}%</span>
+            </div>
+            <div class="flex items-center gap-1 text-[9px] flex-wrap">
+              <span :class="lidxCmtMood && lidxCmtMood.cls">{{ lidxCmtMood && lidxCmtMood.label }}</span>
+              <span class="text-muted">{{ lidxCmtMood && lidxCmtMood.text }} · 非买卖信号</span>
+            </div>
+            <!-- 近 7 日恶评率趋势（细条越低越冷） -->
+            <div v-if="(lidxCmt.trend || []).length > 1" class="flex items-end gap-[2px] h-4 mt-1.5"
+                 title="近 7 日恶评率趋势（悬停各日看具体值）">
+              <div v-for="(t, i) in lidxCmt.trend" :key="i"
+                   class="flex-1 min-w-[3px] rounded-t bg-fall/60"
+                   :style="{ height: Math.max(8, Number(t.negative_pct) || 0) + '%' }"
+                   :title="`${t.date} · 恶评 ${t.negative_pct}% · 采样 ${t.sampled}`"></div>
+            </div>
+            <div v-if="lidxCmt.latest.degraded" class="text-[9px] text-amber-400/90 mt-0.5">
+              ⚠️ LLM 不可用，本次为词表降级口径（识别不了反话），不要和正常口径连看趋势
+            </div>
+          </div>
+
               <div v-if="!lidx || !lidx.latest" class="text-xs text-muted p-2">—（暂无李大霄视角数据）</div>
         <!-- ★ 2026-10-25：李大霄视角卡（xiaopage LLM 解读推送接入，**纯展示参考不进决策链**；
              事件驱动：xiaopage 在 LLM 输出解读的时刻 POST 回调落库。
@@ -4938,7 +4976,9 @@ async function loadPolicyBottom() {
 //   解构同名 ⇒ 模板零改动。见 src/INDEX.md 拆分计划。
 const { lidx, lidxTs, lidxBusy, lidxMsg, lidxOpen, lidxSel, lidxSelId, lidxItems,
         lidxCur, lidxTabEls, setLidxTab, loadLidaxiao, ensureLidx, refreshLidx,
-        lidxMarketLabel, lidxTabLabel, selectLidx, lidxLevelColor, lidxBarColor } = useLidaxiao()
+        lidxMarketLabel, lidxTabLabel, selectLidx, lidxLevelColor, lidxBarColor,
+        // ★ 2026-12-13：评论区情绪风向标（与视角解读同 tab，独立加载）
+        lidxCmt, lidxCmtMood, loadLidaxiaoComments, ensureLidaxiaoComments } = useLidaxiao()
 // ★ 2026-10-19：手动重扫公告（后端 scan_and_store(push=False)，不推企微）。
 //   重扫完必须重拉清单 —— 提示挂在清单第①条里，不重拉会显示旧结果。
 const annRefreshing = ref(false)
