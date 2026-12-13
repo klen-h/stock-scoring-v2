@@ -37,7 +37,10 @@ from __future__ import annotations
   ⑥ 强势板块（银行）补跌日           —— 自动（★ 2026-10-23，用户提供 2018 年底剧本：
       "下跌末段的最后一个信号往往是强势板块的补跌（2018 年底的银行、2024 年初的中字头）。
        工行在普跌日创新高 = 磨底没到最后一段。银行指数单日跌幅超过中证全指时记 1。"）
-      · 数据：中证银行 399986 / 中证全指 000985 的腾讯指数日 K（各 1 次请求）；
+      · 数据：中证银行 399986 / 中证全指 000985 的指数日 K
+        （腾讯 → 东财 → 日批库，**最后一级 ETF 兜底**：512800 银行ETF / 510300 沪深300ETF；
+         ★ 2026-12-13 实测 000985 从未纳入日批落库 ⇒ 前两级实时源同时挂时原本直接归零，
+         现退到 ETF。用 ETF 时 detail 会写明"代理"，且标 `degraded=True`）；
       · checked = 银行当日收跌 **且** 跑输全指（滞后 pp > `PBW_CATCHDOWN_LAG`，默认 0）；
       · 近 20 日超额一并展示（正 = 此前强势，"补跌"语义才成立），**不参与判定**；
       · ⚠️ 2026-10-22 实测口径：工行新高当日银行板块大概率跑赢 ⇒ 本条不勾 = 磨底未到最后段。
@@ -83,6 +86,16 @@ PBW_POSITION_CAP = float(os.environ.get("PBW_POSITION_CAP") or 30)  # 未达成�
 # ── ⑥ 强势板块补跌（2026-10-23）──
 PBW_BANK_IDX = os.environ.get("PBW_BANK_IDX") or "399986"   # 中证银行
 PBW_MKT_IDX = os.environ.get("PBW_MKT_IDX") or "000985"     # 中证全指
+# ★★ 2026-12-13（用户："K线不足（银行 40/全指 0，需 ≥22），拿不到可以使用银行etf代替"）：
+#   指数实时源（腾讯/东财）偶发 WAF/断连，**且 000985 从未纳入日批落库**
+#   ⇒ 库内兜底 `_db_index_kline('000985')` 恒空，两路实时源一挂就是 0 根。
+#   ETF 走东财 push2his 稳定（实测 512800/510300 各 60 根），作为最后一级兜底。
+#   ⚠️ 语义差异必须写进 detail：
+#     · 512800 银行ETF ≈ 中证银行（几乎等价）
+#     · 510300 沪深300ETF ≠ 中证全指（300 只大盘 vs 全市场 ~5000 只；
+#       银行本身是沪深300权重股 ⇒ "银行跑输"信号会被削弱，只当降级观测）
+PBW_BANK_ETF = os.environ.get("PBW_BANK_ETF") or "512800"   # 银行ETF
+PBW_MKT_ETF = os.environ.get("PBW_MKT_ETF") or "510300"     # 沪深300ETF（宽基代理）
 PBW_CATCHDOWN_LAG = float(os.environ.get("PBW_CATCHDOWN_LAG") or 0.0)  # 银行至少跑输多少 pp 才记 1
 # ★ 2026-10-23：单日逆势跌不算补跌（当天可能只是风格切换尝试），要**连续 2 日**
 PBW_CATCHDOWN_DAYS = int(os.environ.get("PBW_CATCHDOWN_DAYS") or 2)
@@ -333,6 +346,64 @@ def _chinext_weekly(as_of: str = None) -> Dict:
             "pending_chg": round(pend_chg, 2)}
 
 
+def _db_etf_kline(code: str, count: int) -> List[Dict]:
+    """从 `backtest_prices` 读 **日批已落库** 的 ETF 日线（零外呼、最可靠一级兜底）。
+
+    ★ 2026-12-13 实测：东财 push2his 对 510300 也会偶发
+    "Remote end closed connection" ⇒ 只靠实时 ETF 兜底仍会归零。
+    而 `backtest_prices.sh510300 / sh512800` 各有 617 根（日批维护），
+    所以库内 ETF 才是最后一可靠的兜底。
+    """
+    full = ("sh" if str(code)[:1] in ("5", "6") else "sz") + str(code)
+    try:
+        from app.database import db
+        rows = db.fetch(
+            "SELECT date, open, high, low, close, volume FROM backtest_prices "
+            "WHERE code=%s ORDER BY date DESC LIMIT %s", (full, int(count))) or []
+    except Exception as e:
+        print(f"[pbw] ETF 库内兜底失败 {full}: {str(e)[:60]}")   # ASCII
+        return []
+    return [{"date": str(r["date"])[:10], "open": r["open"], "high": r["high"],
+             "low": r["low"], "close": r["close"], "volume": r["volume"]}
+            for r in reversed(rows)]
+
+
+def _load_catchdown_bars(idx: str, etf: str, count: int) -> Tuple[List[Dict], str, bool]:
+    """取一条指数的日K；**不足 22 根时退到对应 ETF**，四级兜底（2026-12-13）。
+
+    链路：指数实时（腾讯→东财→日批库）→ ETF 实时 → **ETF 日批库**。
+    实测 000985 从未纳入日批落库，前两级实时源同时挂时原本直接归零；
+    现在至少能从库内 ETF 拿到上一交易日收盘，不再显示"K线不足"。
+
+    返回 `(bars, 实际使用的代码, 是否用了ETF兜底)`。
+    ⚠️ ETF 是降级口径，调用方必须把 `是否用了ETF` 写进 detail，不能悄悄替换。
+    """
+    bars: List[Dict] = []
+    try:
+        from app.contradictions.scanner import _load_index_kline
+        bars = _load_index_kline(idx, count=count) or []
+    except Exception as e:
+        print(f"[pbw] {idx} 指数K线失败: {str(e)[:60]}")   # ASCII
+    if len(bars) >= 22:
+        return bars, idx, False
+    if etf:
+        # 第二级：ETF 实时（腾讯→东财）
+        try:
+            from app.contradictions.scanner import _load_index_kline
+            alt = _load_index_kline(etf, count=count) or []
+            if len(alt) >= 22:
+                print(f"[pbw] {idx} 指数K线仅 {len(bars)} 根 → ETF实时 {etf} 兜底 {len(alt)} 根")
+                return alt, etf, True
+        except Exception as e:
+            print(f"[pbw] ETF {etf} 实时兜底失败: {str(e)[:60]}")   # ASCII
+        # 第三级：ETF 日批库（零外呼，最可靠）
+        alt = _db_etf_kline(etf, count)
+        if len(alt) >= 22:
+            print(f"[pbw] {idx} 指数/ETF实时均失败 → ETF库内 {etf} 兜底 {len(alt)} 根")
+            return alt, etf, True
+    return bars, idx, False
+
+
 def _bank_catchdown(as_of: str = None) -> Dict:
     """⑥ 强势板块（银行）补跌日（2026-10-23，用户提供 2018 年底剧本）。
 
@@ -342,20 +413,17 @@ def _bank_catchdown(as_of: str = None) -> Dict:
     · `as_of`：回放历史日时只取该日及之前的 K 线（防前视）；两指数最新日期必须
       一致且等于本日（防"一只更新一只滞后"的错位比较）。
     """
-    try:
-        from app.contradictions.scanner import _load_index_kline
-        bank = _load_index_kline(PBW_BANK_IDX, count=40) or []
-        mkt = _load_index_kline(PBW_MKT_IDX, count=40) or []
-    except Exception as e:
-        return {"checked": False, "insufficient": True,
-                "detail": f"指数K线取数失败: {str(e)[:60]}"}
+    # ★ 2026-12-13：两路实时源偶发全挂（且 000985 库内无兜底）⇒ ETF 最后一级兜底。
+    bank, bank_code, bank_etf = _load_catchdown_bars(PBW_BANK_IDX, PBW_BANK_ETF, 40)
+    mkt, mkt_code, mkt_etf = _load_catchdown_bars(PBW_MKT_IDX, PBW_MKT_ETF, 40)
     cutoff = str(as_of or "")[:10]
     if cutoff:
         bank = [b for b in bank if str(b.get("date") or "")[:10] <= cutoff]
         mkt = [b for b in mkt if str(b.get("date") or "")[:10] <= cutoff]
     if len(bank) < 22 or len(mkt) < 22:
         return {"checked": False, "insufficient": True,
-                "detail": f"K线不足（银行 {len(bank)} / 全指 {len(mkt)}，需 ≥22）"}
+                "detail": (f"K线不足（银行 {len(bank)}/{bank_code} / "
+                           f"全指 {len(mkt)}/{mkt_code}，需 ≥22；指数与ETF兜底均未达标）")}
     bd = str(bank[-1].get("date") or "")[:10]
     md = str(mkt[-1].get("date") or "")[:10]
     if bd != md:
@@ -390,18 +458,29 @@ def _bank_catchdown(as_of: str = None) -> Dict:
             break
     checked = bool(streak >= PBW_CATCHDOWN_DAYS)
     strong = "此前强势" if rs20 > 0 else "此前不强（补跌语义弱）"
+    # ★ 2026-12-13：ETF 兜底是**降级口径**，必须显式写进 detail ——
+    #   不能让用户以为"银行 vs 中证全指"，实际是"银行 vs 沪深300ETF"。
+    src = []
+    if bank_etf:
+        src.append(f"银行用ETF {bank_code} 代理")
+    if mkt_etf:
+        src.append(f"全指用ETF {mkt_code} 代理（≠中证全指，跑输信号偏保守）")
+    source_note = "；".join(src)
     return {
         "checked": checked, "insufficient": False,
         "value": round(b_chg * 100, 2), "unit": "%",
         "bank_chg": round(b_chg * 100, 2), "mkt_chg": round(m_chg * 100, 2),
         "lag_pp": round(lag, 2), "rs20_pp": round(rs20, 2), "kline_date": bd,
         "streak": streak, "need_days": PBW_CATCHDOWN_DAYS,
+        "bank_source": bank_code, "mkt_source": mkt_code,
+        "degraded": bool(src), "source_note": source_note,
         "detail": (f"银行 {b_chg * 100:+.2f}% vs 全指 {m_chg * 100:+.2f}%"
                    # ★ 2026-11-09：去掉 `**` —— 前端用 `{{ }}` 转义渲染，markdown 粗体只会裸露成
             #   字面星号（用户实测看到"连续逆势跌 **0** 日"）。文案一律纯文本。
             f"（跑输 {lag:+.2f}pp）；连续逆势跌 {streak} 日"
                    f"（门槛 ≥{PBW_CATCHDOWN_DAYS}）；"
-                   f"近20日超额 {rs20:+.2f}pp（{strong}）"),
+                   f"近20日超额 {rs20:+.2f}pp（{strong}）"
+                   + (f" · ⚠ {source_note}" if source_note else "")),
     }
 
 
