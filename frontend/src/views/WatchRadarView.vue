@@ -115,8 +115,10 @@
       :overview="overview" :globals="tbGlobals" :macro-overnight="tbMacroOvernight"
       :macro="tbMacro" :temperature="tbTemperature" :regime-label="tbRegimeLabel" />
     <!-- ★★ 盘面速览：竖向长条 **fixed 定位**（2026-11-29 用户："fixed定位，不要占用个股的空间"）——
-         左侧贴边、上下贯通，卡片流不为其预留任何宽度；内容超长走内部滚动。 -->
-    <div v-if="viewTab === 'main' && !briefCollapsed" class="fixed left-3 top-[7rem] w-[150px] z-40">
+         左侧贴边、上下贯通，卡片流不为其预留任何宽度；内容超长走内部滚动。
+         ★★ 2026-12-13 修：原条件带 `viewTab === 'main'`，切到候选池 tab 速览被整个卸载。
+         它是**全局盘面**而非个股卡属性，两个 tab 都应常驻；且 fixed 不占卡片宽度。 -->
+    <div v-if="!briefCollapsed" class="fixed left-3 top-[7rem] w-[150px] z-40">
       <div class="bg-card border border-border rounded-lg p-2 shadow-xl">
         <div class="flex items-center justify-between mb-1">
           <span class="text-xs font-semibold">盘面速览</span>
@@ -164,7 +166,7 @@
         <div class="text-[10px] text-muted mt-1 pt-1 border-t border-border/40">数据与工作台「盘面速览」同源</div>
       </div>
     </div>
-    <button v-else-if="viewTab === 'main'" @click="toggleBrief()"
+    <button v-else @click="toggleBrief()"
       class="fixed left-3 top-[7rem] z-40 px-2 py-1 rounded border border-border bg-card text-[10px] text-muted hover:text-accent hover:border-accent/40 shadow-lg">
       📊 盘面速览
     </button>
