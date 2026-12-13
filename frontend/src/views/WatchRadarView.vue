@@ -182,7 +182,7 @@
         <span class="text-[10px] mt-1 inline-block leading-relaxed">
           入选条件 = <b class="text-emerald-300">题材启动</b> 或 <b class="text-sky-300">主力吸筹</b>（并集）；
           两者<b class="text-violet-300">同时满足</b>的标为「启动+吸筹」（少数，未单独回测）。<br />
-          日批每日自动同步，休市日可点上方「↻ 同步当日候选」补跑。
+          日批每日自动同步；休市日点上方「↻ 同步当日候选」按<b class="text-gray-300">最近交易日</b>补跑。
         </span>
       </div>
       <template v-else>
@@ -651,9 +651,12 @@ async function syncRot() {
   rotMsg.value = ''
   try {
     const { data } = await syncWatchRotation()
-    rotMsg.value = data && data.note
-      ? data.note
-      : `已同步 ${(data && data.stored) || 0} 只（到期 ${(data && data.expire_date) || '—'}）`
+    const _parts = []
+    if (data && data.note) _parts.push(data.note)
+    // 休市日补跑时 note 说明「按最近交易日」，但仍要显示条数和数据日 —— 否则看不到补了什么
+    _parts.push(`已同步 ${(data && data.stored) || 0} 只`
+      + `（数据日 ${(data && data.date) || '—'}，到期 ${(data && data.expire_date) || '—'}）`)
+    rotMsg.value = _parts.join('；')
     await reload()
   } catch (e) {
     rotMsg.value = '同步失败：' + (e?.response?.data?.detail || e?.message || '未知')

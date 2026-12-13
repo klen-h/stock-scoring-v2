@@ -251,8 +251,38 @@ def _expire_date(day: str) -> str:
         return day
 
 
+def _resolve_rotation_day(day: str = None) -> str:
+    """候选池补跑的**数据日**口径（★ 2026-12-13 修休市日点按钮得到空池）。
+
+    ★ 根因：日批传的是 `latest_completed_trading_day()`（12-11），但前端「↻ 同步当日候选」
+      不传 day ⇒ 原实现 `day or datetime.now()` 把**自然日今天**（周日 12-13）喂给题材库
+      ⇒ `tr.stage(周日)` 无数据 ⇒ 候选 0 只。实测同一时刻：
+          12-13 → 0 只 ｜ 12-11 → 20 只 / 高置信 9 只
+      ⇒ 不是"没有候选"，是**日期喂错了**。
+
+    规则：
+      1. 缺省 → 最近**已完成交易日**（与日批同口径），不用 `datetime.now()`
+      2. 题材库还没落该日（例如交易日当天日批尚未跑）→ 再退到题材库最新日
+      3. 调用方**显式**传了更早的历史日 → 尊重，不回退到更新的日期
+    """
+    try:
+        from app.flash.rules import latest_completed_trading_day
+        d = str(day or latest_completed_trading_day())[:10]
+    except Exception:
+        d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
+    try:
+        from app import topic_rotation as tr
+        latest_topic = str(tr.latest_day(17, 5) or "")[:10]
+        if latest_topic and latest_topic < d:
+            d = latest_topic
+    except Exception as e:
+        # 读不到题材库最新日就沿用已解析的交易日（不静默吞掉）
+        print(f"[watch-radar] topic latest_day failed, keep {d}: {str(e)[:60]}")
+    return d
+
+
 def sync_rotation(day: str = None) -> Dict:
-    """把当日**高置信**候选写入候选池盯盘（按 date+code 幂等，可反复跑）。
+    """把**数据日**的高置信候选写入候选池盯盘（按 date+code 幂等，可反复跑）。
 
     ★ 为什么不直接进 watch_target（用户："跟现在的区分开"）：
       实测手动清单 20 只已满、其中 5 只就是候选票、持仓被挤到 0 只 ——
@@ -262,7 +292,12 @@ def sync_rotation(day: str = None) -> Dict:
       这里只做**影子跟踪**（记次日开盘价 + 到期收益），攒够样本再谈。
     """
     ensure_tables()
-    d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
+    today = datetime.now(_BJ).strftime("%Y-%m-%d")
+    req = str(day)[:10] if day else today
+    d = _resolve_rotation_day(day)
+    shifted = d != req
+    _shift_note = ("请求日 %s 非数据日（休市/题材库未落库）⇒ 按 %s 补跑"
+                   % (req, d)) if shifted else ""
     try:
         from app import rotation_candidates as rc
         cand = rc.candidates(d)
@@ -271,7 +306,9 @@ def sync_rotation(day: str = None) -> Dict:
         return {"ok": False, "error": str(e)[:80]}
     items = [x for x in (cand.get("candidates") or []) if x.get("high_conf")]
     if not items:
-        return {"ok": True, "date": d, "stored": 0, "note": "当日无高置信候选"}
+        return {"ok": True, "date": d, "requested_date": req, "shifted": shifted,
+                "stored": 0, "note": ((_shift_note + "；") if _shift_note else "")
+                                      + "当日无高置信候选"}
     exp = _expire_date(d)
     stored = 0
     picks: List[Dict] = []          # ★ 同步进 pick_signals 的台账项
@@ -321,8 +358,9 @@ def sync_rotation(day: str = None) -> Dict:
         ps.record(d, "rotation_high_conf", picks, expire_date=exp)
     except Exception as e:
         print(f"[watch-radar] pick_signals record failed: {str(e)[:70]}")
-    return {"ok": True, "date": d, "expire_date": exp,
-            "stored": stored, "n_high_conf": len(items)}
+    return {"ok": True, "date": d, "requested_date": req, "shifted": shifted,
+            "expire_date": exp, "stored": stored, "n_high_conf": len(items),
+            "note": _shift_note}
 
 
 def rotation_targets(day: str = None) -> List[Dict]:
