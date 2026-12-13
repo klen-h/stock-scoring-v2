@@ -410,7 +410,9 @@ const tlLoading = ref(false)
 const tlFilter = reactive({ from: '', to: '', code: '', kinds: '', quick: 'all' })
 // ★ 2026-12-05（用户："按时刻升序降序"）：排序方向可切换（后端固定升序，
 //   前端 reverse 即可，不重复请求）。
-const tlOrder = ref('asc')   // asc | desc
+// ★★ 2026-12-13（用户："筛选条件默认改为按时刻降序"）：默认 asc → **desc**。
+//   理由：复盘时最关心"最近发生了什么"，最新的在顶部才不用往下翻。
+const tlOrder = ref('desc')   // asc | desc
 
 const tlQuick = [
   // ★ 2026-12-05（用户："今日改为最近交易日"）：周末/节假日点"今日"必空

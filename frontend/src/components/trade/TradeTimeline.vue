@@ -17,14 +17,27 @@
         <span class="text-muted">共 <b class="text-gray-200">{{ groups.length }}</b> 只</span>
         <span class="text-rise">盈利 <b>{{ summary.win }}</b></span>
         <span class="text-fall">亏损 <b>{{ summary.lose }}</b></span>
+        <!-- ★ 2026-12-13：持平/未平 单独列出 —— 否则 7 只里 2 只凭空消失 -->
+        <span v-if="summary.flat" class="text-muted"
+              title="持平=盈亏为 0；也包含「只建仓未清仓」的票（浮盈浮亏尚未实现，事件里没有平仓 pnl）">
+          持平/未平 <b class="text-gray-300">{{ summary.flat }}</b></span>
+        <!-- ★ 2026-12-13：**胜率按已平仓算** —— 未平仓挂分母会把胜率稀释 -->
+        <span v-if="summary.closedCount" class="text-muted"
+              title="已平仓胜率 = 盈利 ÷ (盈利+亏损)，不含持平/未平仓的票">
+          胜率 <b class="text-gray-200">{{ summary.winRate }}%</b>
+          <span class="text-muted/60">({{ summary.win }}/{{ summary.closedCount }})</span>
+        </span>
         <span class="ml-auto font-mono"
               :class="summary.pnl > 0 ? 'text-rise' : summary.pnl < 0 ? 'text-fall' : 'text-muted'">
           合计 {{ summary.pnl > 0 ? '+' : '' }}{{ summary.pnl.toFixed(2) }}
         </span>
-        <!-- 盈亏分布条：红=盈利、绿=亏损（A股口径），宽度按只数 -->
-        <div class="w-full h-1.5 rounded-full overflow-hidden flex bg-bg/60" title="盈利/亏损只数分布">
+        <!-- 盈亏分布条：红=盈利、绿=亏损、灰=持平/未平（A股口径），宽度按**真实只数占比**
+             ★ 2026-12-13 修复：第 2 段原为 `100 - winPct` ⇒ 把持平票算进亏损。 -->
+        <div class="w-full h-1.5 rounded-full overflow-hidden flex bg-bg/60"
+             :title="`盈利 ${summary.win} · 亏损 ${summary.lose} · 持平/未平 ${summary.flat}（共 ${groups.length} 只）`">
           <div class="h-full bg-rise/70" :style="{ width: summary.winPct + '%' }"></div>
-          <div class="h-full bg-fall/70" :style="{ width: (100 - summary.winPct) + '%' }"></div>
+          <div class="h-full bg-fall/70" :style="{ width: summary.losePct + '%' }"></div>
+          <div class="h-full bg-white/20" :style="{ width: summary.flatPct + '%' }"></div>
         </div>
         <!-- ★ 2026-12-06：事件色值图例（grid 顶部常驻）—— 与 SVG 圆点/标签共用同一配色源 -->
         <div class="w-full grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1">
@@ -235,16 +248,38 @@ const LEGEND = Object.entries(EVENT_STYLE).map(([kind, s]) => ({ kind, ...s }))
 /** SVG 点色（统一从 EVENT_STYLE 取） */
 function pointColor(kind) { return EVENT_STYLE[kind]?.color || '#6b7280' }
 
-/** 整体汇总（顶部条） */
+/** 整体汇总（顶部条）
+ *
+ * ★★ 2026-12-13（用户："共 7 只 盈利 4 亏损 1，但页面呈现错误"）：
+ *   原实现只算 win / lose，进度条第 2 段宽度写的是 `100 - winPct`
+ *   ⇒ **把"持平/未平"的票一律当成亏损画进去**。
+ *   实测 2026-12-11：7 只里 4 盈 1 亏 2 平 ⇒ 亏损条被画成 43%（3 只），
+ *   比真实亏损（1 只 = 14.3%）大 3 倍。
+ *   ⇒ 补 `flat` 并单独一段（灰），三段之和 = 100%。
+ *   ⚠️ "持平"含两种情况：① 真的打平（pnl=0）；② **只建仓未清仓**（事件里无
+ *      平仓 pnl ⇒ 累加仍是 0）。后者是**浮盈浮亏未实现**，不等于打平 ——
+ *      所以文案用「持平/未平」而不是「持平」，不假装知道是哪一种。
+ */
 const summary = computed(() => {
   const gs = groups.value
   const win = gs.filter(g => g.pnl > 0).length
   const lose = gs.filter(g => g.pnl < 0).length
+  const flat = gs.length - win - lose
   const pnl = gs.reduce((s, g) => s + g.pnl, 0)
+  // 百分比保留 1 位（3 只以上四舍五入到整数会差 1~2 个百分点，看起来像 bug）
+  const pct = (n) => (gs.length ? Math.round(n / gs.length * 1000) / 10 : 0)
+  const closed = win + lose          // 已平仓 = 有明确盈亏的
   return {
-    win, lose,
+    win, lose, flat,
     pnl: Math.round(pnl * 100) / 100,
-    winPct: gs.length ? Math.round(win / gs.length * 100) : 0,
+    winPct: pct(win),
+    losePct: pct(lose),
+    flatPct: pct(flat),
+    // ★ 2026-12-13（用户："胜率变高了"）：**胜率只该按已平仓算** ——
+    //   把未平仓票放进分母会把胜率稀释（实测 12-11：4 盈 1 亏 2 未平，
+    //   按 7 只算 57%，按已平仓算 80%，差 23pp）。这里显式给出后者。
+    closedCount: closed,
+    winRate: closed ? Math.round(win / closed * 1000) / 10 : 0,
   }
 })
 
