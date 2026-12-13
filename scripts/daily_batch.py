@@ -867,6 +867,31 @@ def task_topic_rotation():
             f"（题材{parts[17]}/概念{parts[15]}/行业{parts[14]}）")
 
 
+def task_watch_rotation():
+    """候选池盯盘同步（★★ 2026-12-13，用户："高置信候选自动加入盯盘，切换 tab 查看"）。
+
+    两件事：
+      ① `sync_rotation`  —— 把当日**高置信**候选写进 `watch_rotation`（T+3 到期自动移出）
+      ② `update_rotation_shadow` —— 补影子跟踪（信号日次日开盘价 + 到期收益）
+
+    ★ 为什么不进模拟盘：高置信回测只有 **9 笔样本**（T+3 胜率 77.8%，
+      95%CI 约 [45%, 94%]），不足以下自动交易结论。先攒前瞻样本。
+    ★ 必须排在 `topic_rotation` **之后** —— 候选依赖当日题材阶段数据；
+      排前面会拿到空榜或昨天的阶段。
+    """
+    from app.flash.rules import latest_completed_trading_day
+    from app import watch_radar as wr
+    d = str(latest_completed_trading_day())[:10]
+    r = wr.sync_rotation(day=d)
+    if not r.get("ok"):
+        return f"候选池盯盘: WARN {str(r.get('error'))[:70]}"
+    if r.get("note"):
+        return f"候选池盯盘: {d} {r['note']}"
+    sh = wr.update_rotation_shadow(day=d)
+    return (f"候选池盯盘: {d} 写入 {r.get('stored')} 只 "
+            f"（到期 {r.get('expire_date')}）· 影子补价 {sh.get('filled', 0)} 只")
+
+
 def task_earnings_pressure():
     """盈利承压监测（P2-2，PLAN_RESERVE_SIGNALS §6.6）—— 周度出摘要 + 企微推送。
 
@@ -2243,6 +2268,8 @@ TASKS = {
     "intraday_path": (task_intraday_path, "指数分时路径归档（日内研究底座）"),
     # ★ 2026-11-28：题材轮动日增量 —— /rotation 页提示"等日批落库"，但此前**没有这个任务**
     "topic_rotation": (task_topic_rotation, "题材轮动当日落库（/rotation 数据底座）"),
+    # ★ 2026-12-13：高置信候选 → 候选池盯盘（必须排在 topic_rotation 之后）
+    "watch_rotation": (task_watch_rotation, "候选池盯盘同步（高置信候选 T+3 到期移出）"),
     # ★ 2026-10-10（P2-2）：盈利承压监测清单（滞胀 → 盈利端）—— 纯只读分析，
     #   排进"周期性复核"区（在 data_gap 之前）；每日跑但**只在周五推企微**（周度摘要）。
     "earnings_pressure": (task_earnings_pressure, "盈利承压监测清单（监测口径，非信号）"),
@@ -2358,6 +2385,9 @@ DEFAULT_ORDER = ["backfill",
                  "lhb", "holdings_lhb_digest", "holdings_news_digest", "intraday_path",
                  # ★ 2026-11-28：题材轮动（3 次 zzshare 请求 / ~2 秒，紧随分时归档）
                  "topic_rotation",
+                 # ★ 2026-12-13：候选池盯盘同步 —— **必须紧跟 topic_rotation**，
+                 #   候选依赖当日题材阶段数据；零外呼（读库 + 写库），仅 upsert 几次。
+                 "watch_rotation",
                  "zz_finance", "zz_daily",
                  "uplimit_reason",
                  "weekly_report", "subfactor_ic",

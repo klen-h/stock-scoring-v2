@@ -62,6 +62,11 @@ from app.database import db
 _T_TARGET = "watch_target"
 _T_LEVEL = "watch_level"
 _T_LOG = "watch_signal_log"
+# ★★ 2026-12-13（用户："高置信候选值得自动加入盯盘吗？跟现在的区分开，切换 tab 查看"）：
+#   候选池**独立通道** —— 不混进 watch_target。
+#   理由（实测）：手动清单 20 只已满，其中 5 只就是候选池的票，持仓被挤到 0 只。
+#   候选是**事件型**（T+3 到期即失效）/ 手动是**长期型**，混在一起必然互相挤占。
+_T_ROTATION = "watch_rotation"
 _BJ = timezone(timedelta(hours=8))
 _READY = False
 # 清单短缓存（★ 2026-11-29）：`list_targets()` 要查两张表（远程库单次往返 0.3~0.9s），
@@ -69,7 +74,16 @@ _READY = False
 _TARGET_CACHE = {"ts": 0.0, "data": []}
 _TARGET_TTL = 10.0
 
-MAX_CODES = max(1, min(20, int(os.environ.get("WATCH_MAX_CODES") or 20)))
+# ★★ 2026-12-13（用户："现在个股盯盘最多20只，有点不够了"）：20 → 30。
+#   原注释已明确 20 只是**防呆上限、不是性能边界**：
+#     盘口扫描 1 个请求拼 N 个 code（请求数不随 N 增长）；分时图是浏览器直连腾讯、
+#     折叠的卡不挂分时 ⇒ 不吃后端出口流量。
+#   仍保留上限（防手滑登记几百只），但 min() 封顶从 20 放宽到 30。
+MAX_CODES = max(1, min(30, int(os.environ.get("WATCH_MAX_CODES") or 30)))
+# 候选池独立名额（不与手动/持仓抢位）
+ROTATION_MAX = max(1, min(20, int(os.environ.get("WATCH_ROTATION_MAX") or 15)))
+# 候选有效期：信号日 + N 个**交易日**（回测口径 T+3）
+ROTATION_HOLD_DAYS = max(1, min(10, int(os.environ.get("WATCH_ROTATION_HOLD") or 3)))
 PUSH_ENABLED = (os.environ.get("WATCH_RADAR_PUSH") or "1").strip() != "0"
 CHECK_INTERVAL = max(30, int(os.environ.get("WATCH_RADAR_INTERVAL_SEC") or 60))
 
@@ -110,6 +124,19 @@ def ensure_tables() -> None:
             date TEXT, code TEXT, kind TEXT,
             price REAL, detail TEXT, pushed_at TEXT,
             PRIMARY KEY (date, code, kind)
+        )
+    """)
+    # ★ 2026-12-13：候选池盯盘（独立通道）。带影子跟踪字段 ——
+    #   入场价按**信号日次日开盘**（与回测口径一致），到期后记 T+1/T+3 收益，
+    #   用来累积分样本、判断是否够格进模拟盘（见 sync_rotation 注释）。
+    db.execute(f"""
+        CREATE TABLE IF NOT EXISTS {_T_ROTATION} (
+            date TEXT, code TEXT, name TEXT, plate TEXT,
+            stage TEXT, priority REAL, expire_date TEXT,
+            entry_price REAL, latest_price REAL,
+            t1_pct REAL, t3_pct REAL,
+            created_at TEXT,
+            PRIMARY KEY (date, code)
         )
     """)
     _READY = True
@@ -170,6 +197,8 @@ def list_targets() -> List[Dict]:
       · 合并去重：同一只票手动清单优先（source=manual）
       · 总数超 MAX_CODES 时**手动项排前**（显式意图优先），持仓按 created_at 补位
       · 手动清单为空 ⇒ 纯持仓（原兜底行为不变）
+    ★ 2026-12-13：候选池**不在这个清单里**（见 `rotation_targets`）——
+      两套通道独立计数，互不挤占。
     """
     manual = _manual_targets()
     for r in manual:
@@ -177,6 +206,155 @@ def list_targets() -> List[Dict]:
     seen = {str(r.get("code")) for r in manual}
     port = [p for p in _portfolio_targets() if str(p.get("code")) not in seen]
     return (manual + port)[:MAX_CODES]
+
+
+# ─────────────────── 候选池盯盘（★ 2026-12-13，独立通道）───────────────────
+def _future_trading_days(day: str, n: int) -> List[str]:
+    """从 day（含）往后取 n 个已知交易日。用 sh000001 日线日期做日历。"""
+    try:
+        rows = db.fetch(
+            "SELECT DISTINCT date FROM backtest_prices "
+            "WHERE code='sh000001' AND date >= %s ORDER BY date LIMIT %s",
+            (day, n)) or []
+        return [str(r["date"])[:10] for r in rows]
+    except Exception:
+        return []
+
+
+def _expire_date(day: str) -> str:
+    """到期日 = 信号日起第 ROTATION_HOLD_DAYS 个交易日（对齐回测 T+3 口径）。
+
+    数据不足（当日日线还没落库）时用自然日兜底，宁可多留几天也不提前失效。
+    """
+    ds = _future_trading_days(day, ROTATION_HOLD_DAYS + 1)
+    if len(ds) >= ROTATION_HOLD_DAYS:
+        return ds[ROTATION_HOLD_DAYS - 1]
+    try:
+        base = datetime.strptime(day[:10], "%Y-%m-%d")
+        return (base + timedelta(days=ROTATION_HOLD_DAYS * 2)).strftime("%Y-%m-%d")
+    except ValueError:
+        return day
+
+
+def sync_rotation(day: str = None) -> Dict:
+    """把当日**高置信**候选写入候选池盯盘（按 date+code 幂等，可反复跑）。
+
+    ★ 为什么不直接进 watch_target（用户："跟现在的区分开"）：
+      实测手动清单 20 只已满、其中 5 只就是候选票、持仓被挤到 0 只 ——
+      候选是**事件型**（T+3 失效）/ 手动是**长期型**，混在一起必然互相挤占。
+    ★ 为什么不直接进模拟盘：高置信回测只有 **9 笔样本**（T+3 胜率 77.8%，
+      95%CI 约 [45%, 94%])，不足以下自动交易结论。
+      这里只做**影子跟踪**（记次日开盘价 + 到期收益），攒够样本再谈。
+    """
+    ensure_tables()
+    d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
+    try:
+        from app import rotation_candidates as rc
+        cand = rc.candidates(d)
+    except Exception as e:
+        print(f"[watch-radar] rotation candidates failed: {str(e)[:80]}")   # ASCII
+        return {"ok": False, "error": str(e)[:80]}
+    items = [x for x in (cand.get("candidates") or []) if x.get("high_conf")]
+    if not items:
+        return {"ok": True, "date": d, "stored": 0, "note": "当日无高置信候选"}
+    exp = _expire_date(d)
+    stored = 0
+    for x in items[:ROTATION_MAX]:
+        code = str(x.get("code") or "")[:6]
+        if not code:
+            continue
+        try:
+            db.upsert(_T_ROTATION, {
+                "date": d, "code": code, "name": x.get("name") or "",
+                "plate": x.get("plate") or "",
+                "stage": x.get("plate_stage_cn") or "",
+                "priority": float(x.get("priority") or 0),
+                "expire_date": exp,
+                "entry_price": None, "latest_price": None,
+                "t1_pct": None, "t3_pct": None,
+                "created_at": _now(),
+            }, ["date", "code"])
+            stored += 1
+        except Exception as e:
+            print(f"[watch-radar] rotation upsert {code} failed: {str(e)[:60]}")
+    return {"ok": True, "date": d, "expire_date": exp,
+            "stored": stored, "n_high_conf": len(items)}
+
+
+def rotation_targets(day: str = None) -> List[Dict]:
+    """当日**有效**的候选池标的（expire_date >= 今天）；同一只票取最新信号。"""
+    ensure_tables()
+    d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
+    try:
+        rows = db.fetch(
+            f"SELECT * FROM {_T_ROTATION} WHERE expire_date >= %s "
+            f"ORDER BY date DESC, priority DESC", (d,)) or []
+    except Exception as e:
+        print(f"[watch-radar] rotation read failed: {str(e)[:70]}")   # ASCII
+        return []
+    out, seen = [], set()
+    for r in rows:
+        c = str(r.get("code") or "")
+        if not c or c in seen:
+            continue
+        seen.add(c)
+        out.append({
+            "code": c, "name": r.get("name") or "",
+            "plate": r.get("plate") or "", "stage": r.get("stage") or "",
+            "priority": float(r.get("priority") or 0),
+            "signal_date": str(r.get("date") or "")[:10],
+            "expire_date": str(r.get("expire_date") or "")[:10],
+            "entry_price": r.get("entry_price"),
+            "latest_price": r.get("latest_price"),
+            "t1_pct": r.get("t1_pct"), "t3_pct": r.get("t3_pct"),
+            "source": "rotation",
+        })
+        if len(out) >= ROTATION_MAX:
+            break
+    return out
+
+
+def update_rotation_shadow(day: str = None) -> Dict:
+    """候选池**影子跟踪**：补入场价（信号日次日开盘）与到期收益。
+
+    ⚠️ 口径：入场价取 `backtest_prices` 的 open（与回测一致）；
+       该表只覆盖约 1149 只，取不到就留 NULL —— **不拿收盘价冒充开盘价**。
+    用途：攒前瞻样本（当前 9 笔太少），评估是否够格进模拟盘。
+    """
+    ensure_tables()
+    d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
+    try:
+        rows = db.fetch(
+            f"SELECT * FROM {_T_ROTATION} WHERE entry_price IS NULL AND date <= %s "
+            f"ORDER BY date", (d,)) or []
+    except Exception as e:
+        print(f"[watch-radar] rotation shadow read failed: {str(e)[:70]}")
+        return {"ok": False, "error": str(e)[:70]}
+    filled = 0
+    for r in rows:
+        code, sig = str(r.get("code")), str(r.get("date") or "")[:10]
+        try:
+            ds = _future_trading_days(sig, 2)      # [信号日, 次日]
+            if len(ds) < 2:
+                continue
+            nxt = ds[1]
+            q = db.fetch_one(
+                "SELECT open FROM backtest_prices WHERE code=%s AND date=%s", (code, nxt))
+            if not q or not q.get("open"):
+                continue
+            entry = float(q["open"])
+            # 到期日收盘 → 收益
+            t3 = db.fetch_one(
+                "SELECT close FROM backtest_prices WHERE code=%s AND date=%s",
+                (code, str(r.get("expire_date") or "")[:10]))
+            t3p = (float(t3["close"]) / entry - 1) * 100 if (t3 and t3.get("close")) else None
+            db.execute(
+                f"UPDATE {_T_ROTATION} SET entry_price=%s, t3_pct=%s "
+                f"WHERE date=%s AND code=%s", (entry, t3p, sig, code))
+            filled += 1
+        except Exception as e:
+            print(f"[watch-radar] shadow {code} failed: {str(e)[:60]}")
+    return {"ok": True, "date": d, "filled": filled, "checked": len(rows)}
 
 
 def add_target(code: str, name: str = "") -> Dict:
@@ -367,16 +545,31 @@ _FRESH_ADDED = {}          # {code: "YYYY-MM-DD"} —— 今天新加的票，�
 
 
 def scan_once(day: str = None, push: bool = True) -> Dict:
-    """扫一次：1 个 HTTP 请求（≤5 只）→ 判信号 → 推送（每票每类每日一次）。"""
+    """扫一次：1 个 HTTP 请求（手动∪持仓 ∪ 候选池）→ 判信号 → 推送。
+
+    ★ 2026-12-13：候选池并入**同一次扫描**（`get_depth_batch` 是拼 code 的一次请求，
+      多 N 只的边际成本≈0，不需要第二轮请求）。两套清单**名额独立**：
+      手动∪持仓 ≤ MAX_CODES(30) + 候选池 ≤ ROTATION_MAX(15)。
+      信号里带 `tag='rotation'` 用于推送/前端区分来源。
+    """
     # ★ 集合竞价期间不判信号（见 `_past_auction` 注释里的实测）
     if push and not _past_auction():
         return {"ok": True, "n": 0, "signals": [], "pushed": 0,
                 "note": "集合竞价中（09:25 前价格是虚拟撮合价，不判信号）"}
-    targets = list_targets()
-    if not targets:
-        return {"ok": True, "n": 0, "signals": [], "note": "盯盘清单为空"}
-    codes = [str(t["code"]) for t in targets][:MAX_CODES]
     d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
+    targets = list_targets()
+    rot = rotation_targets(d)
+    if not targets and not rot:
+        return {"ok": True, "n": 0, "signals": [], "note": "盯盘清单为空"}
+    # 候选池里已在手动清单的票不重复扫（手动项优先，避免同票两条信号）
+    _seen = {str(t.get("code")) for t in targets}
+    rot_new = [r for r in rot if str(r.get("code")) not in _seen]
+    codes = [str(t["code"]) for t in targets][:MAX_CODES]
+    codes += [str(r["code"]) for r in rot_new][:ROTATION_MAX]
+    # 来源标记：rotation 的票在推送里要写明，否则用户会以为是自己加的
+    _src = {str(t.get("code")): (t.get("source") or "manual") for t in targets}
+    _src.update({str(r["code"]): "rotation" for r in rot_new})
+    _rot_map = {str(r["code"]): r for r in rot_new}
 
     from app import tencent
     depth = tencent.get_depth_batch(codes)
@@ -409,9 +602,15 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
         R = lv.get("resistance") or 0
         S = lv.get("support") or 0
 
+        _rot = _rot_map.get(code) or {}
         base = {"code": code, "name": q.get("name") or "",
                 "price": price, "prev_close": prev,
                 "resistance": R, "support": S,
+                # ★ 2026-12-13：来源标记 —— 推送/前端必须能分清"我加的"与"候选池的"
+                "tag": _src.get(code) or "manual",
+                "plate": _rot.get("plate"), "stage": _rot.get("stage"),
+                "signal_date": _rot.get("signal_date"),
+                "expire_date": _rot.get("expire_date"),
                 # ★ 2026-11-29（情报行）：均价/涨跌停一并下发，前端「关键价位」悬浮卡用
                 "avg_price": q.get("avg_price"),
                 "limit_up": q.get("limit_up"), "limit_down": q.get("limit_down"),
@@ -1010,6 +1209,10 @@ def format_push(signals: List[Dict], comment: str = "") -> str:
         _tag = ""
         if s.get("cost"):
             _tag = "  `持仓成本 %.2f`" % float(s["cost"])
+        # ★ 2026-12-13：候选池的票**必须标出来源** ——
+        #   否则用户会以为是自己加进清单的票，误判"我为什么会盯这只"。
+        if s.get("tag") == "rotation":
+            _tag += "  `候选·%s`" % (s.get("plate") or "题材池")
         lines.append("- **%s %s**  %s%s"
                      % (s.get("name") or "", s.get("code") or "",
                         ICON.get(s.get("kind"), s.get("kind")), _tag))
@@ -1018,6 +1221,10 @@ def format_push(signals: List[Dict], comment: str = "") -> str:
     lines.append("口径：阻力=昨收；支撑=min(昨收, 近5日低点)；"
                  "突破/跌破幅度 0.3%；压单需连续 2 次快照（防幌骗）。")
     lines.append("⚠️ 观察器，**不是买卖建议**；阈值未回测校准。")
+    # ★ 2026-12-13：候选池纪律 —— 回测样本仅 9 笔，不能读成推荐
+    if any(s.get("tag") == "rotation" for s in signals):
+        lines.append("📌 「候选」= 题材轮动高置信名单（T+3 到期自动移出，回测仅 9 笔样本），"
+                     "只是多盯几只，不是买入推荐。")
     return "\n".join(lines)
 
 
@@ -1040,8 +1247,14 @@ def status(day: str = None) -> Dict:
             and _now - float(_STATUS_CACHE.get("ts") or 0) < _STATUS_TTL):
         return _STATUS_CACHE["data"]
     targets = list_targets()
+    # ★ 2026-12-13：候选池独立清单（名额独立，不参与 list_targets 的 30 只上限）
+    rot = rotation_targets(d)
+    # 已在手动清单里的候选票不再重复列出（手动项优先）
+    _seen_codes = {str(t.get("code")) for t in targets}
+    rot = [r for r in rot if str(r.get("code")) not in _seen_codes]
     # ★ 2026-11-29：关键位一次批量取（原每只 1 次往返，远程库上 N 只 = N×0.5s 纯等待）
-    lv_map = get_levels_batch([str(t.get("code")) for t in targets], d)
+    lv_map = get_levels_batch(
+        [str(t.get("code")) for t in targets] + [str(r.get("code")) for r in rot], d)
     out = []
     for t in targets:
         code = str(t.get("code"))
@@ -1051,6 +1264,15 @@ def status(day: str = None) -> Dict:
                     "s_src": lv.get("s_src"), "r_src": lv.get("r_src"),
                     # ★ source: manual（用户自定义）/ portfolio（默认跟随持仓）
                     "source": t.get("source") or "manual"})
+    # 候选池 targets（带题材/到期/影子收益，前端 tab 用）
+    rot_out = []
+    for r in rot:
+        code = str(r.get("code"))
+        lv = lv_map.get(code) or {}
+        rot_out.append({**r,
+                        "support": lv.get("support"),
+                        "resistance": lv.get("resistance"),
+                        "s_src": lv.get("s_src"), "r_src": lv.get("r_src")})
     try:
         logs = [dict(r) for r in (db.fetch(
             f"SELECT * FROM {_T_LOG} WHERE date=%s ORDER BY pushed_at DESC", (d,)) or [])]
@@ -1077,6 +1299,9 @@ def status(day: str = None) -> Dict:
     res = {"ok": True, "date": d, "max_codes": MAX_CODES, "mode": _mode,
            "n_manual": _n_manual,
            "n": len(out), "targets": out, "signals": logs,
+           # ★ 2026-12-13：候选池独立通道（名额独立，T+3 到期自动移出）
+           "rotation": {"max": ROTATION_MAX, "n": len(rot_out),
+                        "hold_days": ROTATION_HOLD_DAYS, "targets": rot_out},
            # ★ 仓位管理指导（A 主力根据 / B 不追高 / C 市况 → 档位）
            "position": _pos,
            "rules": {
@@ -1107,11 +1332,17 @@ _QUOTE_CACHE = {"ts": 0.0, "key": "", "data": {}}
 
 
 def _cached_targets() -> List[Dict]:
+    """盯盘清单缓存（★ 2026-12-13：**含候选池** —— 前端价格轮询要覆盖两套清单）。"""
     now = time.time()
     got = _TARGET_CACHE.get("data") or []
     if got and (now - float(_TARGET_CACHE.get("ts") or 0) < _TARGET_TTL):
         return got
     t = list_targets()
+    seen = {str(x.get("code")) for x in t}
+    try:
+        t = t + [r for r in rotation_targets() if str(r.get("code")) not in seen]
+    except Exception as e:
+        print(f"[watch-radar] rotation merge for quotes failed: {str(e)[:60]}")
     _TARGET_CACHE.update({"ts": now, "data": t})
     return t
 
@@ -1125,9 +1356,11 @@ def quotes(codes: List[str] = None) -> Dict:
     返回 `{code: {...}}`；字段与 `scan_once` 的 snapshots 同构（前端直接 merge），
     但**不含 resistance/support**（静态关键位在前端 `status.targets` 里，保留原值）。
     """
-    cs = [str(c) for c in (codes or []) if str(c)][:MAX_CODES]
+    # ★ 2026-12-13：上限 = 手动∪持仓 + 候选池（两套名额独立，不能被 MAX_CODES 截断）
+    _cap = MAX_CODES + ROTATION_MAX
+    cs = [str(c) for c in (codes or []) if str(c)][:_cap]
     if not cs:
-        cs = [str(t.get("code")) for t in _cached_targets()][:MAX_CODES]
+        cs = [str(t.get("code")) for t in _cached_targets()][:_cap]
     if not cs:
         return {"ok": True, "n": 0, "quotes": {}, "note": "盯盘清单为空"}
 

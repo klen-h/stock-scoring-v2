@@ -26,12 +26,12 @@
             <!-- ★ 2026-12-06（H3）：口径标识（本页是最简的"阻力=昨收"，别与策略关键位混用） -->
             <span class="px-1.5 py-0 rounded text-[10px] border"
                   :class="levelSourceCls('radar')" :title="LEVEL_SOURCE.radar.desc">{{ LEVEL_SOURCE.radar.short }}</span>
-            最多 <b class="text-gray-300">{{ status.max_codes || 5 }}</b> 只 ·
+            最多 <b class="text-gray-300">{{ status.max_codes || 30 }}</b> 只 ·
             阻力=昨收 · 支撑=min(昨收, 近5日最低) · 盘中 60 秒一刷 ·
             突破/跌破/大额压单推企微
           </p>
           <p v-if="status.mode === 'portfolio' || status.mode === 'mixed'" class="text-[10px] text-muted mt-0.5">
-            清单与持仓共存：手动标的 + 持仓合并盯盘（最多 {{ status.max_codes || 20 }} 只）。
+            清单与持仓共存：手动标的 + 持仓合并盯盘（最多 {{ status.max_codes || 30 }} 只）。
           </p>
         </div>
         <div class="flex items-center gap-2 flex-wrap">
@@ -64,20 +64,45 @@
       <p v-if="scanMsg" class="text-[11px] text-muted mt-2">{{ scanMsg }}</p>
     </div>
 
-    <!-- ② 空态 -->
-    <div v-if="!loading && !(status.targets || []).length"
+    <!-- ★★ 2026-12-13（用户："跟现在的区分开，切换 tab 的方式查看"）：
+         我的盯盘 vs 候选池 —— **两套名额独立**，候选不挤占手动/持仓。 -->
+    <div class="flex items-center gap-2 flex-wrap">
+      <div class="inline-flex rounded-lg border border-border overflow-hidden">
+        <button type="button" @click="viewTab = 'main'"
+          class="px-3 py-1.5 text-xs transition-colors"
+          :class="viewTab === 'main' ? 'bg-accent/20 text-accent font-semibold' : 'text-muted hover:text-gray-200'">
+          我的盯盘 {{ (status.targets || []).length }}/{{ status.max_codes || 30 }}
+        </button>
+        <button type="button" @click="viewTab = 'rotation'"
+          class="px-3 py-1.5 text-xs transition-colors border-l border-border"
+          :class="viewTab === 'rotation' ? 'bg-emerald-500/20 text-emerald-300 font-semibold' : 'text-muted hover:text-gray-200'">
+          候选池 {{ rotTargets.length }}/{{ rotMax }}
+        </button>
+      </div>
+      <span class="text-[10px] text-muted/70">
+        手动∪持仓与候选池<b class="text-gray-300">名额独立</b> · 候选 T+{{ rotHold }} 到期自动移出
+      </span>
+      <button v-if="viewTab === 'rotation'" type="button" @click="syncRot" :disabled="syncingRot"
+        class="ml-auto px-2.5 py-1 rounded text-[10px] border border-border text-muted hover:text-emerald-300 hover:border-emerald-400/40 transition-colors disabled:opacity-50">
+        {{ syncingRot ? '同步中…' : '↻ 同步当日候选' }}
+      </button>
+    </div>
+    <p v-if="rotMsg" class="text-[10px] text-muted">{{ rotMsg }}</p>
+
+    <!-- ② 空态（仅「我的盯盘」） -->
+    <div v-if="viewTab === 'main' && !loading && !(status.targets || []).length"
       class="bg-card border border-border rounded-lg p-8 text-center text-xs text-muted">
       没有持仓，也没有自定义清单<br />
       <span class="text-[10px] mt-1 inline-block">
-        搜索代码 / 名称添加（最多 {{ status.max_codes || 20 }} 只）；清单与持仓自动合并展示
+        搜索代码 / 名称添加（最多 {{ status.max_codes || 30 }} 只）；清单与持仓自动合并展示
       </span>
       <!-- ★ 2026-12-06（M3）：自选 ↔ 盯盘打通 —— 此前用户要在两页各加一次，
-           这里直接从前 5 只自选导入（盯盘硬上限 5 只）。 -->
+           这里直接取前 5 只自选导入（5 = 单次导入批量，不是盯盘上限）。 -->
       <div class="mt-3">
         <button type="button" @click="importFromWatchlist" :disabled="importing"
           class="px-3 py-1 rounded text-xs border border-cyan-400/40 text-cyan-300
                  hover:bg-cyan-400/10 disabled:opacity-50 transition-colors">
-          {{ importing ? '导入中…' : '从自选股导入（前 5 只）' }}
+          {{ importing ? '导入中…' : '从自选股导入（取前 5 只）' }}
         </button>
       </div>
     </div>
@@ -91,7 +116,7 @@
       :macro="tbMacro" :temperature="tbTemperature" :regime-label="tbRegimeLabel" />
     <!-- ★★ 盘面速览：竖向长条 **fixed 定位**（2026-11-29 用户："fixed定位，不要占用个股的空间"）——
          左侧贴边、上下贯通，卡片流不为其预留任何宽度；内容超长走内部滚动。 -->
-    <div v-if="!briefCollapsed" class="fixed left-3 top-[7rem] w-[150px] z-40">
+    <div v-if="viewTab === 'main' && !briefCollapsed" class="fixed left-3 top-[7rem] w-[150px] z-40">
       <div class="bg-card border border-border rounded-lg p-2 shadow-xl">
         <div class="flex items-center justify-between mb-1">
           <span class="text-xs font-semibold">盘面速览</span>
@@ -139,7 +164,7 @@
         <div class="text-[10px] text-muted mt-1 pt-1 border-t border-border/40">数据与工作台「盘面速览」同源</div>
       </div>
     </div>
-    <button v-else @click="toggleBrief()"
+    <button v-else-if="viewTab === 'main'" @click="toggleBrief()"
       class="fixed left-3 top-[7rem] z-40 px-2 py-1 rounded border border-border bg-card text-[10px] text-muted hover:text-accent hover:border-accent/40 shadow-lg">
       📊 盘面速览
     </button>
@@ -149,13 +174,61 @@
          收起/展开卡片时下方自动补位；多列下 grid 的行对齐失效，间距改用卡片自身 mb-3 -->
     <!-- ★★ 2026-11-30：自定义顺序时的「恢复默认」入口（放在 columns 外，
          否则它自己也会被多列布局当成一列内容） -->
-    <div v-if="order.length && (status.targets || []).length"
+    <!-- ★★ 2026-12-13：候选池 tab —— 独立通道的简化列表（展开才挂分时，省额度） -->
+    <div v-if="viewTab === 'rotation'" class="space-y-2">
+      <div v-if="!rotTargets.length"
+        class="bg-card border border-border rounded-lg p-6 text-center text-xs text-muted">
+        候选池为空<br />
+        <span class="text-[10px] mt-1 inline-block leading-relaxed">
+          高置信 = 题材启动 或 主力吸筹。<b class="text-gray-300">日批每日自动同步</b>，
+          休市日可点上方「↻ 同步当日候选」补跑。
+        </span>
+      </div>
+      <template v-else>
+        <div v-for="r in rotTargets" :key="r.code"
+          class="bg-card border border-emerald-500/25 rounded-lg overflow-hidden">
+          <div class="flex items-center gap-2 px-2.5 py-2 text-xs flex-wrap cursor-pointer"
+               @click="toggleRot(r.code)">
+            <span class="text-muted text-[10px] shrink-0">{{ rotOpen[r.code] ? '▼' : '▶' }}</span>
+            <span class="font-bold shrink-0"><StockName :code="r.code" :name="r.name" /></span>
+            <span class="px-1.5 py-0.5 rounded text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
+              {{ r.stage || '—' }}</span>
+            <span class="text-[10px] text-muted truncate max-w-[92px] shrink-0">{{ r.plate }}</span>
+            <template v-if="snapOf(r.code)">
+              <span class="font-mono shrink-0">{{ fmtP(snapOf(r.code).price) }}</span>
+              <span class="font-mono shrink-0" :class="pctCls(chgOf(r.code))">{{ fmtPct(chgOf(r.code)) }}</span>
+            </template>
+            <span class="text-[10px] text-muted shrink-0">
+              撑 {{ r.support != null ? fmtP(r.support) : '—' }} / 阻 {{ r.resistance != null ? fmtP(r.resistance) : '—' }}
+            </span>
+            <span class="text-[10px] text-muted/70 shrink-0">到期 {{ r.expire_date }}</span>
+            <button type="button" @click.stop="promoteRot(r)" :disabled="promoting === r.code"
+              class="ml-auto px-2 py-0.5 rounded text-[10px] border border-border text-muted
+                     hover:text-accent hover:border-accent/40 transition-colors disabled:opacity-50 shrink-0">
+              {{ promoting === r.code ? '…' : '移入手动' }}
+            </button>
+          </div>
+          <div v-if="rotOpen[r.code]" class="border-t border-border/30 px-2 py-2">
+            <MinuteChart :code="r.code"
+              :resistance="toNum(r.resistance)" :support="toNum(r.support)"
+              :interval-ms="chartIntervalMs" :delay-ms="0" :regime="tbRegimeLabel" @qt="onQt" />
+          </div>
+        </div>
+        <p class="text-[10px] text-muted/70 leading-relaxed px-1">
+          ⚠️ 观察通道：回测仅 <b class="text-gray-300">9 笔样本</b>（T+3 胜率 77.8%，不具统计显著性），
+          <b class="text-gray-300">不是买入推荐</b>。到期自动移出；要长期跟踪请点「移入手动」
+          （会占手动清单名额）。
+        </p>
+      </template>
+    </div>
+
+    <div v-if="viewTab === 'main' && order.length && (status.targets || []).length"
          class="flex items-center justify-end gap-2 mb-1 -mt-1">
       <span class="text-[10px] text-muted/70">已自定义顺序 · 按住左上角 ⠿ 拖拽换位 · 收起的卡自动排到末尾</span>
       <button class="text-[10px] text-muted hover:text-accent underline decoration-dotted"
               @click="resetOrder">恢复默认</button>
     </div>
-    <div class="md:columns-2 gap-3">
+    <div v-if="viewTab === 'main'" class="md:columns-2 gap-3">
     <!-- ★★ 2026-11-30（用户："个股卡片改为可随意互换位置"）：
          原生 HTML5 拖拽 —— 按住头部 ⠿ 手柄拖动即可换位，顺序存 localStorage。
          `draggable` 恒为 true，但 `dragstart` 里会校验"本次是否从手柄按下"，
@@ -517,6 +590,8 @@ import {
   watchRadarLlmReview, getWatchRadarExtras, getWatchQuotes,
   getMarketEmotion, getAmountRealtime,
   getMacroSnapshot, getMarketRegime,
+  // ★ 2026-12-13：候选池盯盘（独立通道）
+  syncWatchRotation,
   } from '../api/modules/market'
 import { searchStock } from '../api/modules/stock'
 // ★ 2026-12-06（M3）：空态"从自选股导入"需要读自选清单
@@ -544,6 +619,51 @@ const scanning = ref(false)
 const adding = ref(false)
 const err = ref('')
 const scanMsg = ref('')
+
+// ★★ 2026-12-13（用户："高置信候选自动加入盯盘，跟现在的区分开，切换 tab 查看"）：
+//   候选池是**独立通道** —— 名额独立（不挤占手动/持仓）、T+3 到期自动移出。
+//   ⚠️ 观察通道：回测仅 9 笔样本，不是买入推荐。
+const viewTab = ref('main')                 // 'main' | 'rotation'
+const rotOpen = ref({})                     // 候选卡展开状态（展开才挂分时，省额度）
+const rotTargets = computed(() => (status.value.rotation && status.value.rotation.targets) || [])
+const rotMax = computed(() => (status.value.rotation && status.value.rotation.max) || 15)
+const rotHold = computed(() => (status.value.rotation && status.value.rotation.hold_days) || 3)
+function toggleRot(code) { rotOpen.value = { ...rotOpen.value, [code]: !rotOpen.value[code] } }
+const syncingRot = ref(false)
+const rotMsg = ref('')
+async function syncRot() {
+  if (syncingRot.value) return
+  syncingRot.value = true
+  rotMsg.value = ''
+  try {
+    const { data } = await syncWatchRotation()
+    rotMsg.value = data && data.note
+      ? data.note
+      : `已同步 ${(data && data.stored) || 0} 只（到期 ${(data && data.expire_date) || '—'}）`
+    await reload()
+  } catch (e) {
+    rotMsg.value = '同步失败：' + (e?.response?.data?.detail || e?.message || '未知')
+  } finally {
+    syncingRot.value = false
+    setTimeout(() => { rotMsg.value = '' }, 6000)
+  }
+}
+// 候选 → 手动清单（用户认可后才移；不自动迁移，保持"手动是显式意图"的语义）
+const promoting = ref('')
+async function promoteRot(r) {
+  if (promoting.value) return
+  promoting.value = r.code
+  try {
+    await addWatchTarget(r.code, r.name || '')
+    scanMsg.value = `${r.name || r.code} 已加入手动盯盘清单`
+    await reload()
+  } catch (e) {
+    scanMsg.value = '加入失败：' + (e?.response?.data?.detail || e?.message || '未知')
+  } finally {
+    promoting.value = ''
+    setTimeout(() => { scanMsg.value = '' }, 5000)
+  }
+}
 // ★ 2026-11-29：搜索添加（代码/名称统一；后端 /stock/search 走腾讯内存缓存秒回）
 const searchQ = ref('')
 const searchResults = ref([])
@@ -918,7 +1038,7 @@ async function loadTopBar(withCN = true) {
 const tSummary = ref(null)
 // ★ 2026-12-06（M3）：自选股导入状态
 const importing = ref(false)
-/** 从自选股导入前 N 只到盯盘（盯盘硬上限 5 只，逐个 add 并容忍已存在） */
+/** 从自选股导入前 N 只到盯盘（逐个 add 并容忍已存在；上限由后端判定） */
 async function importFromWatchlist() {
   importing.value = true
   try {
@@ -934,7 +1054,8 @@ async function importFromWatchlist() {
       } catch { /* 已存在/超上限：跳过，不中断整批 */ }
     }
     await reload()   // 本页加载函数名是 reload（不是 loadStatus）
-    alert(ok ? `已导入 ${ok} 只到盯盘` : '没有新增（可能已在盯盘，或已达 5 只上限）')
+    alert(ok ? `已导入 ${ok} 只到盯盘`
+             : `没有新增（可能已在盯盘，或已达上限 ${status.value.max_codes || 30} 只）`)
   } catch (e) {
     alert('导入失败：' + (e?.message || '未知错误'))
   } finally {

@@ -30,6 +30,13 @@ export const getRotationCandidates = (params = {}) =>
 export const getWatchRadarExtras = (codes) =>
   http.get('/market/watch-radar/extras', { params: { codes: codes.join(',') }, timeout: 60000 })
 
+// ★★ 2026-12-13：候选池盯盘（独立通道，名额独立、T+3 到期自动移出）。
+//   ⚠️ 观察通道，不是买入推荐（回测仅 9 笔样本，不进决策链）。
+export const syncWatchRotation = (day = '') =>
+  http.post('/market/watch-radar/rotation/sync', null, { params: day ? { day } : {}, timeout: 60000 })
+export const getWatchRotation = (day = '') =>
+  http.get('/market/watch-radar/rotation', { params: day ? { day } : {}, timeout: 30000 })
+
 // ★★ 2026-11-29：盯盘实时快照（3 秒级）——只取价/五档，不判信号。
 //   腾讯快照接口一次可拼 ~100 只 ⇒ 20 只只占 1 个请求；服务端另有 3 秒共享缓存，
 //   多用户不会叠加请求。前端 3 秒轮询它，分时图反而降到 30 秒（分钟粒度没新点）。

@@ -202,10 +202,12 @@
             <!-- 操作 -->
             <td class="py-2 px-3 text-center whitespace-nowrap">
               <!-- ★ 2026-12-06（M3）：自选 ↔ 盯盘打通 —— 此前同一只票要在两页各加一次，
-                   且自选页不知道自己有没有在盯盘。盯盘硬上限 5 只，超了给明确提示。 -->
+                   且自选页不知道自己有没有在盯盘。
+                   ★ 2026-12-13：文案里写死的"5 只"早过时（11-29 已放到 20，今又到 30）
+                     ⇒ 不再写死数字，改由后端报错文案给准确上限。 -->
               <button @click="addToRadar(row.item)"
                 class="text-xs text-cyan-300 hover:underline mr-2"
-                title="加入「个股盯盘」（实时关键位 + 盘口大单，最多 5 只）">盯盘</button>
+                title="加入「个股盯盘」（实时关键位 + 盘口大单；上限由后端下发，超额会提示）">盯盘</button>
               <button @click="editItem(row.item)"
                 class="text-xs text-accent hover:underline mr-2">编辑</button>
               <button @click="confirmRemove(row.item)"
@@ -256,10 +258,12 @@ async function addToRadar(item) {
     await addWatchTarget(String(item.code), item.name || '')
     showRadarToast(`已加入盯盘：${item.name || item.code}（去「个股盯盘」查看）`)
   } catch (e) {
-    // 后端硬上限 5 只 ⇒ 400；给出可操作的提示（而不是裸报错）
+    // 后端有上限（当前 30 只，随 env 可变）⇒ 400；给出可操作提示（而不是裸报错）。
+    // ★ 2026-12-13：不再写死"5 只" —— 直接把后端那句含真实上限的 detail 透出去，
+    //   上限改了就自动跟着变，不会再出现"文案说 5、实际 30"。
     const detail = e?.response?.data?.detail || e?.message || '添加失败'
-    showRadarToast(/上限|最多|5/.test(String(detail))
-      ? '盯盘清单已满（最多 5 只），请先到「个股盯盘」移除一只'
+    showRadarToast(/上限|最多/.test(String(detail))
+      ? `${detail}（到「个股盯盘」移除一只再试）`
       : `加入盯盘失败：${detail}`)
   }
 }

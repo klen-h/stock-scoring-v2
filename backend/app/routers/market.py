@@ -3288,7 +3288,7 @@ def watch_radar_status(day: str = Query(None, description="YYYY-MM-DD，缺省=�
 @router.post("/watch-radar/targets")
 def watch_radar_add(code: str = Query(..., description="6 位代码，如 000725"),
                     name: str = Query("", description="名称（可选，仅展示）")):
-    """加入盯盘清单。**硬上限 5 只**，超出返回 400。"""
+    """加入盯盘清单。**上限 WATCH_MAX_CODES（默认 30）**，超出返回 400。"""
     from app import watch_radar as wr
     r = wr.add_target(code, name)
     if not r.get("ok"):
@@ -3300,6 +3300,26 @@ def watch_radar_add(code: str = Query(..., description="6 位代码，如 000725
 def watch_radar_remove(code: str):
     from app import watch_radar as wr
     return {"ok": wr.remove_target(code)}
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  候选池盯盘（★ 2026-12-13，用户："高置信候选自动加入盯盘，跟现在的区分开，切换 tab"）
+#  独立通道：名额独立、T+3 到期自动移出、影子跟踪（不进模拟盘）。
+# ══════════════════════════════════════════════════════════════════════════
+@router.post("/watch-radar/rotation/sync")
+def watch_radar_rotation_sync(day: str = Query(None, description="YYYY-MM-DD，缺省=今天"),
+                              _user: dict = Depends(get_current_user)):
+    """手动把当日高置信候选同步进候选池盯盘（日批会自动跑，这里供补跑/调休日补）。"""
+    from app import watch_radar as wr
+    return wr.sync_rotation(day=day)
+
+
+@router.get("/watch-radar/rotation")
+def watch_radar_rotation_list(day: str = Query(None, description="YYYY-MM-DD，缺省=今天")):
+    """候选池盯盘清单（只读）。⚠️ 观察通道，不是买入推荐（回测仅 9 笔样本）。"""
+    from app import watch_radar as wr
+    return {"ok": True, "max": wr.ROTATION_MAX, "hold_days": wr.ROTATION_HOLD_DAYS,
+            "targets": wr.rotation_targets(day)}
 
 
 @router.post("/watch-radar/scan")
