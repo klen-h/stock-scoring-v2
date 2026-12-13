@@ -291,6 +291,24 @@ def task_regime_alert():
     return run_alert()
 
 
+def task_event_alert_backfill():
+    """E2 政策脉冲**漏推兜底**（★★ 2026-12-13，实测漏过一次才补的）。
+
+    背景：`market_events` 里 2026-11-27 与 12-08 都 `e2_policy_surge=1`，
+    但 `event_alert_log` 只有 12-08 一条 ⇒ **11-27 触发后没送达**（`push_log` 亦无）。
+    根因：`scheduler.event_alert_loop` 的 `run_alert()` 依赖实时行情缓存
+    （`get_event_signal()` → `tencent._cache`）；盘后服务重启/快照未恢复时
+    `available=False` ⇒ 直接 return 且**不写 mark_done**，到次日日期一变就永远补不回来。
+
+    本任务：日批读**已落库**的 `market_events`（不依赖实时缓存）补推。
+    ⚠️ **只补送达，不重新判定** —— 读的是 scheduler 已判定的 `e2_policy_surge`，
+    不重算 E2（两处判定必然漂移，本项目铁律）。
+    ⚠️ 回看窗口仅 5 自然日；更早的推了也没用，且会与当前市况错位。
+    """
+    from app.events.alert import run_alert_backfill
+    return run_alert_backfill()
+
+
 def task_mainforce_state():
     """主力行为状态日批（mainforce_state 表，原 Render 17:30 循环）。
 
@@ -2159,6 +2177,10 @@ TASKS = {
     # ★ 2026-09-22 新增：市况转档提醒（把"等待"自动化）——紧排 regime 判定之后，
     #   保证当日状态已落库再比对；同日去重（regime_alert_log），切换日 force 推企微。
     "regime_alert": (task_regime_alert, "市况转档提醒（切换日推企微）"),
+    # ★★ 2026-12-13 新增：E2 政策脉冲**漏推兜底**（实测 11-27 触发但没送达）。
+    #   紧排 regime_alert 之后（同为"通知类"）；读的是 market_events 已落库快照，
+    #   **不重算 E2**；回看 5 自然日 ⇒ 当天快照未落库也能在后续批次补上。
+    "event_alert_backfill": (task_event_alert_backfill, "E2 推送漏推兜底（读快照补推）"),
     "mainflow": (task_mainflow, "主力资金流回填"),
     "market_snapshot": (task_market_snapshot, "全市场行情快照"),
     # ★ 2026-10-25 新增：等权锚日增量（H3 双锚 / H2' 阴跌门控的单一事实源）。
@@ -2335,7 +2357,10 @@ DEFAULT_ORDER = ["backfill",
                  # ★ 2026-10-26：紧凑收盘列（closes61）维护——排在 backfill 之后
                  #   （新 bar 已入库）；常态 0 行，历史行一次性补齐。
                  "kline_closes",
-                 "market_regime", "regime_alert", "mainflow", "market_snapshot",
+                 "market_regime", "regime_alert",
+                 # ★★ 2026-12-13：E2 漏推兜底（读 market_events 快照，回看 5 自然日）
+                 "event_alert_backfill",
+                 "mainflow", "market_snapshot",
                  "eq_anchor",
                  "calendar",
                  # ★ 2026-10-24（BK-47 补漏）：risk_calendar 曾注册于 TASKS 却漏进本清单

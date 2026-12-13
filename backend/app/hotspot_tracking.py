@@ -41,8 +41,22 @@
 """
 import os
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Optional
+
+
+_TZ_BJ = timezone(timedelta(hours=8))
+
+
+def _now_iso() -> str:
+    """北京时间 ISO 串（★ 铁律：`datetime.now()` 在服务器 UTC 下差 8h，
+    落库时间戳一律走 `beijing_now()`；**兜底也必须带 tz**，否则等于没修）。"""
+    try:
+        from app.flash.rules import beijing_now
+        return beijing_now().isoformat()
+    except Exception as e:
+        print(f"[hotspot] beijing_now 不可用，回退 +08:00: {str(e)[:60]}")
+        return datetime.now(_TZ_BJ).isoformat()
 
 # ── 阈值（env 可调，默认值写死在此；改判据须在本文件头新开一节）──────────────
 HOTSPOT_MIN_DAYS = int(os.getenv("HOTSPOT_MIN_DAYS", "3"))
@@ -503,7 +517,7 @@ def analyze_with_llm(days: int = 30, plate_type: int = 17, limit: int = 10,
         db.execute(f"INSERT INTO {_TABLE} (hotspot_key, news_id, link_type, lead_days, "
                    f"evidence, model, created_at) VALUES (%s,%s,%s,%s,%s,%s,%s)",
                    (p["hotspot_key"], nid, lt, lead,
-                    str(x.get("evidence") or "")[:80], model, datetime.now().isoformat()))
+                    str(x.get("evidence") or "")[:80], model, _now_iso()))
         n += 1
     print(f"[hotspot] LLM analyzed={n} model={model}")
     return {"ok": True, "analyzed": n, "model": model,

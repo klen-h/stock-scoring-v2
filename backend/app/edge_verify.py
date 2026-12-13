@@ -168,6 +168,14 @@ SCRIPTS = (
     #   ⇒ 判据（`PLAN_HOTSPOT_PRECURSOR_V2.md` §5）预先写死"两个口径都跑不出来就收工、
     #     不再排期复检"，故移除。再跑只是重复同一条结论，属于"月月推没结论"的噪音。
     #   ★ 脚本保留：`scripts/hotspot_precursor_check.py --focus policy_us` 可人工复现。
+    # ⚠️ **`limitup_cluster_edge_check`（板块效应→连板）刻意【不】注册**（2026-12-13，同日跑完即收工）：
+    #   预登记 KILL（`PLAN_LIMITUP_CLUSTER_EDGE.md` §7）：连板率差 +2.09pct 虽显著，
+    #   但次日开盘买入的超额差 −0.227pp、T+3 −0.975pp（CI 全负）⇒ 溢价在开盘即被定价完。
+    #   不注册有**两个**理由（与 `lhb_youzi_edge_check` 同处置）：
+    #   ① 结论已定案，月度复检只会重复同一句话，属"月月推没结论"的噪音；
+    #   ② 它依赖本地 4.15GiB `data/zzshare_daily.db`，线上必然 SKIPPED（若注册还得占一条 `_LOCAL_DB_REQUIRED`）。
+    #   ★ 脚本保留：`python scripts/limitup_cluster_edge_check.py --gate-only|--json` 可人工复现。
+    #   ⚠️ 别再以"打板/连板/板块效应/跟随"名义立规则；换窗口或换行业映射都是同一批数据的再挖。
     # ★★ 2026-10-14：**`mf_edge_check`（主力节奏）刻意【不】注册** —— 已评估后移除。
     #   理由（环境错配，不是判据问题）：本模块的 `run_monthly` 由**日批在 Render 上**调用，
     #   而该脚本依赖本地回填库 `backend/data/mf_edge_daily.db`（~300MB，**gitignore**）

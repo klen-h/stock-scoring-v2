@@ -1,0 +1,89 @@
+[preflight] 数据包 OK：pack_date=20261202 (DATA_SOURCE=local) → 不会回退 Supabase
+9aadfcc0-4a6e-4c89-a65b-a7c706ff98b6
+[启动] K线缓存从磁盘恢复: 13 条 / 1158 根 / 约 0 MB
+[database] 使用 PostgreSQL 数据库
+[persistence] signal_history 表初始化完成
+INFO:     Started server process [1788]
+INFO:     Waiting for application startup.
+[main] 默认线程池封顶 6（asyncio.to_thread 并发闸）
+[main] WARN MALLOC_ARENA_MAX not set: glibc opens arenas by CPU count; memory fragments are not returned to OS under threads -> set MALLOC_ARENA_MAX=2 in Render console
+[database] schema.sql 的 30 张表均已存在 ⇒ 跳过 init_tables（避免 schema cache 重载）
+[env_check] 关键开关生效值自检：
+  [OK] WHITELIST_CRITERION = expectancy（期望 expectancy）
+  [OK] CONTRADICTION_RISK_HOOK = 1（期望 1）
+  [OK] MAINFORCE_MODE = off（期望 off）
+  [OK] STRATEGY_GRIND_GATE = on（期望 on）
+  [OK] STRATEGY_WIDE_SCAN = on（期望 on）
+  [OK] STRATEGY_MAINFORCE_GATE = on（期望 on）
+  [OK] TRADE_GATE = on（期望 on）
+  [OK] WARFARE_EXIT_POLICY = v2（期望 v2）
+  [OK] MIDDAY_REGIME_GATE = 1（期望 1）
+  [OK] SECTOR_LINKAGE_MODE = shadow（期望 shadow）
+  [!!] WECHAT_BUSINESS_ALERTS = 0（期望 1）
+  [OK] WECHAT_HOOK = set（期望 set）
+[env_check] ⚠️ 生效值与部署意图不符: ['WECHAT_BUSINESS_ALERTS'] —— 检查部署环境变量（Render 控制台 / GitHub Actions workflow env）
+[env_check] LLM provider 链 = free:sensenova-6.8-flash-lite
+[snapshot] 已从收盘快照恢复行情: 5261 只 (快照时间 2026-12-02T20:26:15.123738+08:00 / 数据日 2026-12-02)
+[scheduler] 窗口常量自检通过
+[market_regime] 重启恢复缓存: 2026-12-02 defensive 权重={'technical': 0.12, 'capital': 0.15, 'fundamental': 0.25, 'growth': 0.13, 'quality': 0.35}
+[scheduler] 重启恢复市场状态: 2026-12-02 defensive 权重={'technical': 0.12, 'capital': 0.15, 'fundamental': 0.25, 'growth': 0.13, 'quality': 0.35}
+[scheduler] ★ 只读模式（RENDER_READ_ONLY / DEPLOY_READ_ONLY 任一=1）：已关闭全部重任务（战法扫描/回测回填/资金流/主力行为/龙虎榜/快照/日报/矛盾扫描…），仅保留 快讯/跟踪/健康检查/持仓消息/评分权重/行情缓存/模拟盘/**宏观快照**（macro_daily 是刻意留的例外 —— 日批无对应任务，见 start() 内注释）
+[scheduler] 已启动: 快讯60s(盘中)/300s(非盘中) / 跟踪300s / 行情缓存120s / K线缓存每日15:30 / 指标缓存每日16:40 由 GitHub Actions 跑（本进程已关闭） / 回测价格每日15:40 / 战法扫描每日15:40 / 市场状态每日15:40 / 主力资金流每日17:00 / 主力行为状态每日17:30 / 龙虎榜每日17:45 / 周度回测报告周五16:00 / 评分快照每日18:00 / 行情收盘快照每日15:05 / 消息分快照每日19:20 / 持仓负面消息盘中每10分钟 / 财经日历每日7:00 / 行业映射每月1号03:00 / 主线日报每日19:15 / 板块快照交易日15:10 / 矛盾扫描每日15:35 / 宏观锁定每日8:55 / 人物立场每日22:00 / 复盘窗口 {'premarket': (550, 690), 'lunchbreak': (692, 780), 'postmarket': (903, 1439)} | LLM✅ 金十✅ 微信✅
+[main] 后端数据包就绪: 20261202，2884 只
+[macro] 新浪缺失 3 项，备用源补齐: ['gold', 'gold_spot', 'kospi']
+[coach] 教练循环启动（enabled=True, 轮询 30s）
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+INFO:     127.0.0.1:49371 - "GET /api/system/timeline HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:49374 - "GET /api/system/timeline HTTP/1.1" 401 Unauthorized
+[main] READ_ONLY 模式跳过系统绩效预热（省 egress）
+[data_files] OK  财经日历（金十）: 149 条，更新于 2026-12-02T21:30
+[data_files] OK  LLM 用量/日熔断基线: 库中 7 天（近 7 天），今日 26 次
+[data_files] OK  K线磁盘缓存: 0.1MB
+[data_files] OK  后端数据包: pack_date=20261202, 201.0MB
+INFO:     127.0.0.1:54803 - "GET /api/market/amreview?date=2026-12-02 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63185 - "GET /api/system/timeline HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:64588 - "GET /api/system/timeline HTTP/1.1" 401 Unauthorized
+[macro] 新浪缺失 3 项，备用源补齐: ['gold', 'gold_spot', 'kospi']
+[t-trade] auto_pick 2026-12-02: +15 -15 (held 8 / manual 0 skipped)
+[t-trade] auto_plan 2026-12-02: built 3 (cand 50 / drop {'kind': 283, 'dist': 0, 'expect': 33, 'busy': 19})
+[t-trade] scan done in 543s {'date': '2026-12-02', 'scanned': 1030, 'feasible': 385, 'stale_marked': 0, 'pool_picked': 15, 'pool_removed': 15, 'auto_plans': 3, 'started_at': '2026-12-02 23:54:46', 'finished_at': '2026-12-03 00:03:40', 'note': '只落库 feasible=True 的预案；本次未重算的旧预案标为不可行；池子只替换自动挑选的行'}
+[t-trade] WARN scan too slow, T_TRADE_SCAN=0 to stop
+[macro] 新浪缺失 3 项，备用源补齐: ['gold', 'gold_spot', 'kospi']
+INFO:     127.0.0.1:54291 - "GET /api/market/watch-radar HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57953 - "GET /api/market/temperature HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53651 - "GET /api/market/overview HTTP/1.1" 200 OK
+[market] emotion closes 命中本机缓存（1122 只）-> 零 Supabase 流量
+INFO:     127.0.0.1:57951 - "GET /api/market/amount-realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51120 - "GET /api/strategies/market/regime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53650 - "GET /api/market/watch-radar/extras?codes=601628,600176,002432,002452,601872,002164,000029,600549,000725,605008,601398,000429,000628 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57952 - "GET /api/macro/snapshot HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57866 - "GET /api/t-trade/summary HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61691 - "POST /api/market/watch-radar/scan?push=false HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53652 - "GET /api/market/emotion HTTP/1.1" 200 OK
+[macro] 新浪缺失 3 项，备用源补齐: ['gold', 'gold_spot', 'kospi']
+INFO:     127.0.0.1:62952 - "GET /api/system/push-log?day=2026-12-02 HTTP/1.1" 200 OK
+[macro] 新浪缺失 3 项，备用源补齐: ['gold', 'gold_spot', 'kospi']
+INFO:     127.0.0.1:52026 - "GET /api/flash/push-log HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52038 - "GET /api/system/timeline HTTP/1.1" 401 Unauthorized
+[macro] 新浪缺失 3 项，备用源补齐: ['gold', 'gold_spot', 'kospi']
+INFO:     127.0.0.1:64531 - "GET /api/flash/push-log?date=2026-12-02&limit=120 HTTP/1.1" 200 OK
+[macro] 新浪缺失 3 项，备用源补齐: ['gold', 'gold_spot', 'kospi']
+[macro] 新浪缺失 3 项，备用源补齐: ['gold', 'gold_spot', 'kospi']
+[macro] 新浪缺失 3 项，备用源补齐: ['gold', 'gold_spot', 'kospi']
+[macro] 新浪缺失 3 项，备用源补齐: ['gold', 'gold_spot', 'kospi']
+[macro] 新浪缺失 3 项，备用源补齐: ['gold', 'gold_spot', 'kospi']
+[macro] 新浪缺失 3 项，备用源补齐: ['gold', 'gold_spot', 'kospi']
+[macro] 新浪缺失 3 项，备用源补齐: ['gold', 'gold_spot', 'kospi']
+[macro] 新浪缺失 3 项，备用源补齐: ['gold', 'gold_spot', 'kospi']
+[macro] 新浪缺失 3 项，备用源补齐: ['gold', 'gold_spot', 'kospi']
+[macro] 新浪缺失 3 项，备用源补齐: ['gold', 'gold_spot', 'kospi']
+[macro] 新浪缺失 3 项，备用源补齐: ['gold', 'gold_spot', 'kospi']
+INFO:     127.0.0.1:52490 - "GET /api/t-trade/sim HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52486 - "GET /api/t-trade/summary HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52489 - "GET /api/t-trade/pool HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52488 - "GET /api/t-trade/plans?watch_only=false&limit=500 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52487 - "GET /api/t-trade/plans?watch_only=true&limit=200 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57362 - "GET /api/score/batch-prices?codes=000027,000031,000420,000536,000778,000900,000928,002092,002146,002309,002390,002454,002673,600125,600300,600626,600649,600906,601011,601279,601658,601800,603077,000002,000009,000019,000049,000059,000061,000089,000403,000501,000503,000528,000531,000563,000597,000612,000620,000650,000685,000686,000715,000728,000758,000783,000791,000795,000803,000828,000852,000876,000877,001203,001205,001207,001872,002007,002016,002027,002033,002034,002042,002044,002049,002098,002101,002108,002120,002124,002128,002140,002166,002204,002218,002226,002230,002243,002266,002268,002277,002373,002375,002386,002414,002419,002423,002438,002439,002452,002458,002467,002469,002500,002517,002521,002524,002532,002537,002541,002546,002572,002590,002603,002608,002615,002626,002645,002648,002675,002745,002752,002755,002926,002987,002997,003035,600016,600017,600028,600033,600054,600060,600081,600096,600100,600104,600131,600155,600185,600210,600236,600271,600278,600299,600320,600336,600338,600368,600376,600383,600388,600395,600400,600422,600499,600500,600516,600519,600570,600582,600587,600595,600694,600703,600717,600812,600827,600845,600860,600864,600894,600956,600966,600977,600984,600993,601058,601098,601107,601117,601169,601226,601398,601528,601577,601600,601618,601619,601808,601995,603013,603111,603170,603317,603352,603406,603500,603599,603612,603708,603881,603969,603987,605001,605009,605033,605183,605228,605368,000589,000921,002004,002064,002107,002162,002271,002489,002616,002839,002948,600179,600308,600496,600578,601000,601333,601997,000957,600010,600415,603511,605305,002685,600675,600686,601628,000567,000697,000719,000902,002985,600536,600571,601555,002312,002510,002522,002632,300573,601567,603025,603237,000429,002078,600461,600546,600916,601702,601919,603901,605507,000937,002690,600203,600309,600435,600566,600841,600884,601061,603693,002043,002298,600095,600458,600585,600777,601038,605008,002267,002793,601326,000581,002215,002237,002497,002606,600006,600196,600267,600784,601012,001356,002085,002093,002344,002688,002901,300009,600072,600199,600285,000690,000973,001322,002039,002057,300628,300832,600177,600711,600780,600850,601077,605365,000065,001286,002040,002250,002339,002539,300181,301109,600018,600256,600640,600665,601369,603081,000623,600749,601156,603100,603277,603606,603707,000423,000920,000983,002335,002555,002697,600064,600718,601311,603071,002100,002807,002950,600020,600312,603235,000848,000951,002202,002400,600089,600335,601360,601717,605050,000088,002003,002533,600742,600909,603108,603323,605116,000716,000721,000915,600502,601318,603219,603223,603408,000519,001358,001366,002351,002683,002758,002777,002900,003039,600189,600295,600315,600358,600583,601699,603680,603909,000628,000725,000408&cached=1 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49287 - "GET /api/t-trade/history?limit=200 HTTP/1.1" 200 OK
+[macro] 新浪缺失 3 项，备用源补齐: ['gold', 'gold_spot', 'kospi']
