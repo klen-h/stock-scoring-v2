@@ -26,6 +26,13 @@
             <option value="first_date">按首现时间</option>
             <option value="precursor">按前兆数</option>
           </select>
+          <!-- ★ 2026-12-13（用户）：只看"政策"与"美国/海外"两类快讯 -->
+          <div class="flex bg-bg border border-border rounded-lg p-0.5">
+            <button v-for="f in FOCUS" :key="f.v"
+                    class="px-2.5 py-1 rounded text-xs transition-colors cursor-pointer"
+                    :class="focus === f.v ? 'bg-amber-400/15 text-amber-300' : 'text-muted hover:text-gray-200'"
+                    @click="focus = f.v; load()">{{ f.label }}</button>
+          </div>
           <button @click="analyze" :disabled="analyzing || !selected"
                   class="px-3 py-1 rounded text-xs border border-indigo-400/40 text-indigo-300
                          bg-indigo-400/5 hover:bg-indigo-400/15 disabled:opacity-40 cursor-pointer">
@@ -148,9 +155,12 @@ const FILTERS = [
   { v: 'all', label: '全部' }, { v: 'precursor', label: '前兆' },
   { v: 'sync', label: '同日' }, { v: 'followup', label: '后续' },
 ]
+// ★ 2026-12-13（用户）：快讯关注面 —— 只看"政策"与"美国/海外"两类
+const FOCUS = [{ v: '', label: '全部快讯' }, { v: 'policy_us', label: '政策·美国' }]
 const days = ref(30)
 const plateType = ref(17)
 const sort = ref('heat')
+const focus = ref('')
 const data = ref({})
 const hotspots = ref([])
 const selected = ref(null)
@@ -167,7 +177,8 @@ const filteredNews = computed(() => {
 function load() {
   loading.value = true
   error.value = ''
-  getHotspotTracking({ days: days.value, plate_type: plateType.value, sort: sort.value })
+  getHotspotTracking({ days: days.value, plate_type: plateType.value,
+                       sort: sort.value, focus: focus.value })
     .then(r => {
       const d = r && r.data
       data.value = d || {}
@@ -186,7 +197,8 @@ function select(h) { selected.value = h; newsFilter.value = 'all' }
 function analyze() {
   if (!selected.value) return
   analyzing.value = true
-  analyzeHotspotLinks({ days: days.value, plate_type: plateType.value, limit: 10 })
+  analyzeHotspotLinks({ days: days.value, plate_type: plateType.value,
+                        limit: 10, focus: focus.value })
     .then(r => {
       const d = r && r.data
       if (d && d.ok === false) error.value = d.error || 'LLM 精判失败'

@@ -3646,15 +3646,20 @@ def topic_rotation_verify(
 def hotspot_tracking_view(
         days: int = Query(30, ge=1, le=90, description="回溯天数；实际起点受快讯库最早日期约束"),
         plate_type: int = Query(17, description="17=题材 / 15=概念"),
-        sort: str = Query("heat", description="heat / first_date / precursor")):
+        sort: str = Query("heat", description="heat / first_date / precursor"),
+        focus: str = Query("", description="''=全部快讯 ｜ policy_us=只看政策+美国/海外")):
     """热点回顾 + 前兆快讯（只读、无外呼、无 LLM）。
 
     匿名理由（AUTH_POLICY §2 / Guardrails §12）：本接口**只读既有两张表**、
     零外呼、不触发 LLM、不改任何生产表；同一份数据在 `/hotspot-tracking` 页只有一处展示。
-    前端轮询缓存 30min，不要高频调用（扫 3500 条快讯建倒排索引）。
+    前端轮询缓存 30min，不要高频调用（扫几千条快讯建倒排索引）。
+
+    ★ 2026-12-13（用户）：`focus=policy_us` 只看"政策 + 美国/海外"两类快讯，
+    口径见 `app/hotspot_tracking.match_focus()`（与检验脚本同一实现，不另写一套）。
     """
     from app import hotspot_tracking as ht
-    return ht.load(days=days, plate_type=plate_type, sort=sort)
+    return ht.load(days=days, plate_type=plate_type, sort=sort,
+                   focus=(focus or None))
 
 
 @router.post("/hotspot/analyze")
@@ -3662,6 +3667,7 @@ def hotspot_analyze(
         days: int = Query(30, ge=1, le=90),
         plate_type: int = Query(17, description="17=题材 / 15=概念"),
         limit: int = Query(10, ge=1, le=20, description="最多精判几个热点"),
+        focus: str = Query("", description="''=全部快讯 ｜ policy_us=只看政策+美国/海外"),
         _user: dict = Depends(get_current_user)):
     """手动触发 LLM 语义精判（★ 烧 token，必须登录；默认不自动触发）。
 
@@ -3670,4 +3676,5 @@ def hotspot_analyze(
     前端调用后需刷新 GET 才能看到新结论（不做隐式二次调用）。
     """
     from app import hotspot_tracking as ht
-    return ht.analyze_with_llm(days=days, plate_type=plate_type, limit=limit)
+    return ht.analyze_with_llm(days=days, plate_type=plate_type, limit=limit,
+                               focus=(focus or None))

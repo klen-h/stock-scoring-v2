@@ -53,7 +53,7 @@ def test_timing_precursor_sync_followup():
     ]
     orig_window, orig_load = ht._window, ht._load_news
     ht._window = lambda days: ("2026-12-01", "2026-12-13", "2026-10-17")
-    ht._load_news = lambda start, end: news
+    ht._load_news = lambda start, end, focus=None: news
     try:
         out = ht.link_news(h, 30)
         by = {x["news_id"]: x for x in out["by_hotspot"]["x"]}
@@ -85,7 +85,7 @@ def test_body_only_match_is_dropped_and_agg_title_excluded():
     ]
     orig_window, orig_load = ht._window, ht._load_news
     ht._window = lambda days: ("2026-12-01", "2026-12-13", "2026-10-17")
-    ht._load_news = lambda start, end: news
+    ht._load_news = lambda start, end, focus=None: news
     try:
         out = ht.link_news(h, 30)
         ids = {x["news_id"] for x in out["by_hotspot"]["retail"]}

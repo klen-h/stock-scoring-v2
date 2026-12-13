@@ -81,8 +81,11 @@ def _mean(xs):
     return sum(xs) / float(len(xs)) if xs else 0.0
 
 
-def build_dataset():
-    """返回 (obs, meta)。obs = [{code, date, has_pre, rets{1:..,5:..}}]。"""
+def build_dataset(focus=None):
+    """返回 (obs, meta)。obs = [{code, date, has_pre, rets{1:..,5:..}}]。
+
+    `focus`：None=全量口径（v1.0）｜'policy_us'=只看政策+美国/海外（v2.0，用户 2026-12-13 要求）。
+    """
     from app.database import db
     from app import hotspot_tracking as ht
 
@@ -127,7 +130,7 @@ def build_dataset():
         # GUARDRAILS #11：except 处理体不允许只有 pass（静默吞错无法排查）
         print(f"[precursor] news start query failed, fallback {news_start}: {str(e)[:60]}")
     end = days[-1]
-    all_news = ht._load_news(news_start, end)
+    all_news = ht._load_news(news_start, end, focus)
     by_day = defaultdict(list)
     for n in all_news:
         t = n.get("title") or ""
@@ -213,9 +216,12 @@ def emit(verdict, n, detail):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--focus", default="", help="''=全量口径(v1.0) ｜ policy_us=政策+美国(v2.0)")
+    ap.add_argument("--gate-only", action="store_true",
+                    help="只打印样本闸、不算收益（预登记前的可用性核查专用）")
     args = ap.parse_args()
 
-    obs, meta = build_dataset()
+    obs, meta = build_dataset(args.focus or None)
     print("=" * 78)
     print("「题材前兆快讯」预测力检验（预登记 v1.0）")
     print("=" * 78)
@@ -242,6 +248,12 @@ def main():
             lacks.append("有前兆观测 %d<%d" % (len(pre), MIN_OBS))
         print("\n[闸门] ⇒ INSUFFICIENT（**按预登记纪律不打任何收益数字**）")
         emit("INSUFFICIENT", len(pre), "；".join(lacks))
+        return
+
+    if args.gate_only:
+        # 预登记纪律：跑数之前只允许看可用性，不许看收益
+        print("\n[gate-only] 闸门通过（focus=%s），**未计算任何收益数字**"
+              % (args.focus or "all"))
         return
 
     rnd = random.Random(BOOT_SEED)

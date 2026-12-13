@@ -160,15 +160,14 @@ SCRIPTS = (
     #   PASS（=切锚必要性成立；切评分权重挂点须用户拍板）；无 KILL 语义（持续跟踪）。
     #   只读 Postgres（market_regime_history + eq_anchor_history）。
     ("eq_anchor_check", "市况锚双口径（300锚 vs 等权锚错配率）", 60, "双锚交集日"),
-    # ★★ 2026-12-13 新增（判据冻结于 `PLAN_HOTSPOT_PRECURSOR.md` v1.0）：
-    #   **「题材前兆快讯」预测力** —— 把 `hotspot_tracking` 观察器里刻意留白的问题
-    #   （"有关联快讯的题材后续真的更好吗"）做成可证伪检验。
-    #   首跑 2026-12-13 = **INSUFFICIENT**（有前兆题材 40 ✓ / 观测 189 < 200，差 11 条），
-    #   判据要求"不足就不打任何收益数字"⇒ 只报闸门。
-    #   接进来是为了**到点自动出结论**：快讯库每天 +44 条，预计 1~2 周跨过 200。
-    #   ★ 只读 Postgres（topic_rotation + flash_news + jin10_tidy_news），
-    #     不依赖任何本地大库 ⇒ 与两个 LHB 脚本不同，线上可安全跑。
-    ("hotspot_precursor_check", "题材前兆快讯预测力（观察器升级检验）", 200, "有前兆观测"),
+    # ⚠️ **`hotspot_precursor_check` 已移除**（2026-12-13 当日注册→当日移除，留痕防再加回）：
+    #   首跑 = INSUFFICIENT（189/200）⇒ 回补金十历史到 2026-07 后重跑 = **PARTIAL**
+    #   （全量口径 T+5 差 +0.072pp、P=0.41）；
+    #   同日按用户要求缩窄到"政策+美国"两类再跑 = **仍是 PARTIAL 且更弱**
+    #   （+0.057pp、P=0.46）。
+    #   ⇒ 判据（`PLAN_HOTSPOT_PRECURSOR_V2.md` §5）预先写死"两个口径都跑不出来就收工、
+    #     不再排期复检"，故移除。再跑只是重复同一条结论，属于"月月推没结论"的噪音。
+    #   ★ 脚本保留：`scripts/hotspot_precursor_check.py --focus policy_us` 可人工复现。
     # ★★ 2026-10-14：**`mf_edge_check`（主力节奏）刻意【不】注册** —— 已评估后移除。
     #   理由（环境错配，不是判据问题）：本模块的 `run_monthly` 由**日批在 Render 上**调用，
     #   而该脚本依赖本地回填库 `backend/data/mf_edge_daily.db`（~300MB，**gitignore**）

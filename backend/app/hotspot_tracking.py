@@ -262,6 +262,38 @@ def _link_type(text: str) -> str:
 _AGG_TITLE_KW = ("汇总", "速递", "预告", "要闻", "盘点", "一览", "早报", "晚报",
                  "整理", "重点关注", "财经数据与事件")
 
+# ══════════════════════════════════════════════════════════════════════════
+# 快讯焦点筛选（★ 2026-12-13，用户："快讯类别缩小到内容是美国的对 A 股题材的影响，
+# 政策对 A 股题材的影响"）
+# ══════════════════════════════════════════════════════════════════════════
+# 为什么用「内容词 + 栏目 + 已有 tags」三重判定，而不是只挑栏目：
+#   · `政策` 不是一个独立栏目，它散落在六个栏目里（`jin10_tidy._TAGS` 里已有 708 条打了该标签）；
+#   · `欧美汇总`(50023) / `昨日今晨`(50022) 是**栏目级**的海外来源，可直接用；
+#   · `flash_news`（金十快讯流）没有栏目和标签 ⇒ 只能靠内容词。
+# ⚠️ 这是"关注面"筛选，不是"利好/利空"筛选 —— 命中只代表"讲的是美国/政策"。
+_US_KW = ("美国", "美股", "美联储", "纳指", "纳斯达克", "标普", "道指", "英伟达",
+          "特斯拉", "苹果公司", "微软", "谷歌", "亚马逊", "Meta", "台积电",
+          "关税", "降息", "加息", "美元指数", "美债", "非农", "CPI")
+_POLICY_KW_FOCUS = ("国务院", "发改委", "商务部", "央行", "财政部", "证监会",
+                    "四部门", "工信部", "政策性金融工具", "专项债", "以旧换新",
+                    "政策", "监管", "规划", "补贴", "指导意见", "试点")
+_FOCUS_US_CATS = (50022, 50023)      # 昨日今晨 / 欧美汇总
+
+
+def match_focus(title: str, text: str, tags: str, category_id, focus=None) -> bool:
+    """焦点筛选。focus 为 None/"" ⇒ 全放行；否则按 'policy' / 'us' 任一命中即收。"""
+    if not focus:
+        return True
+    f = str(focus)
+    blob = "%s %s" % (title or "", text or "")
+    if "policy" in f:
+        if "政策" in str(tags or "") or any(k in blob for k in _POLICY_KW_FOCUS):
+            return True
+    if "us" in f:
+        if category_id in _FOCUS_US_CATS or any(k in blob for k in _US_KW):
+            return True
+    return False
+
 
 def _title_of(text: str) -> str:
     """flash_news 正文形如 `【标题】正文`；无【】时取首句。"""
@@ -274,10 +306,11 @@ def _is_agg_title(title: str) -> bool:
     return any(k in str(title or "") for k in _AGG_TITLE_KW)
 
 
-def _load_news(start: str, end: str) -> List[Dict]:
+def _load_news(start: str, end: str, focus=None) -> List[Dict]:
     """读两类快讯（只读、有界）。失败返回空列表，不抛异常。
 
     ★ 每条都单独保留 `title` —— 关键词**只匹配标题**（见 link_news 的判据说明）。
+    ★ `focus`（None / 'policy_us'）：只保留"政策"或"美国/海外"相关的快讯（见 match_focus）。
     """
     from app.database import db
     out = []
@@ -286,8 +319,11 @@ def _load_news(start: str, end: str) -> List[Dict]:
                            "FROM flash_news WHERE time>=%s AND time<=%s ORDER BY time",
                            (start + " 00:00:00", end + " 23:59:59")) or []):
             text = str(r.get("content") or "")
+            title = _title_of(text)
+            if not match_focus(title, text, "", None, focus):
+                continue
             out.append({"id": str(r.get("id")), "time": str(r.get("time")),
-                        "title": _title_of(text), "text": text,
+                        "title": title, "text": text, "cat": None,
                         "source": ("flash:" + str(r.get("hot") or "")),
                         "group": str(r.get("cluster") or "")})
     except Exception as e:
@@ -299,16 +335,21 @@ def _load_news(start: str, end: str) -> List[Dict]:
             nid = "j10_%s_%s_%s" % (r.get("date"), r.get("category_id"), r.get("seq"))
             title = str(r.get("title") or "")
             content = str(r.get("content") or "")
+            tags = str(r.get("tags") or "")
+            cat = r.get("category_id")
+            if not match_focus(title, content, tags, cat, focus):
+                continue
             out.append({"id": nid, "time": str(r.get("date")),
                         "title": title, "text": (title + " " + content),
+                        "cat": cat,
                         "source": str(r.get("group_name") or "jin10"),
-                        "group": str(r.get("tags") or "")})
+                        "group": tags})
     except Exception as e:
         print(f"[hotspot] jin10_tidy_news query failed: {str(e)[:60]}")
     return out
 
 
-def link_news(hotspots: List[Dict], days: int = 30) -> Dict:
+def link_news(hotspots: List[Dict], days: int = 30, focus=None) -> Dict:
     """关键词倒排关联；返回 {ok, news_count, by_hotspot:{key:[link...]}}。
 
     ★★ **只匹配标题，不匹配正文**（2026-12-13 收紧，宁漏勿滥）：
@@ -320,7 +361,7 @@ def link_news(hotspots: List[Dict], days: int = 30) -> Dict:
     start, end, news_start = _window(days)
     if not start or not end:
         return {"ok": False, "insufficient": True, "news_count": 0, "by_hotspot": {}}
-    news = _load_news(start, end)
+    news = _load_news(start, end, focus)
     by_hotspot: Dict[str, List[Dict]] = {}
     for h in hotspots:
         kws = _keywords(h.get("name"))
@@ -359,12 +400,15 @@ def link_news(hotspots: List[Dict], days: int = 30) -> Dict:
             "news_start": news_start, "by_hotspot": by_hotspot}
 
 
-def load(days: int = 30, plate_type: int = 17, sort: str = "heat") -> Dict:
-    """GET 主入口：热点识别 + 关键词关联 + LLM 缓存合并（不触发 LLM）。"""
+def load(days: int = 30, plate_type: int = 17, sort: str = "heat", focus=None) -> Dict:
+    """GET 主入口：热点识别 + 关键词关联 + LLM 缓存合并（不触发 LLM）。
+
+    `focus`（None / 'policy_us'）：只看"政策 + 美国/海外"的快讯（用户 2026-12-13 要求）。
+    """
     hs = identify_hotspots(days, plate_type)
     if not hs.get("hotspots"):
         return {**hs, "news_count": 0, "links": {}}
-    links = link_news(hs["hotspots"], days)
+    links = link_news(hs["hotspots"], days, focus)
     try:
         ensure_table()
         from app.database import db
@@ -398,9 +442,10 @@ def load(days: int = 30, plate_type: int = 17, sort: str = "heat") -> Dict:
             "llm_cached": len(cached), "sort": sort}
 
 
-def analyze_with_llm(days: int = 30, plate_type: int = 17, limit: int = 10) -> Dict:
+def analyze_with_llm(days: int = 30, plate_type: int = 17, limit: int = 10,
+                     focus=None) -> Dict:
     """手动触发：一次 call_llm 批量精判关联，结构化 JSON 落缓存。"""
-    data = load(days, plate_type)
+    data = load(days, plate_type, focus=focus)
     if not data.get("hotspots"):
         return {"ok": False, "error": "no hotspots", "analyzed": 0}
     payload = []
