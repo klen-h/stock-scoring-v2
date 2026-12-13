@@ -31,6 +31,7 @@
 | A2 | ★ **回避侧反向检验**（判据已冻结：`PLAN_SCORE_EDGE.md` §11） | `ranking_live` 5/20 快照日 | ≥20 且每档 ≥400 观测 | ≈**2026-11 中旬** | ★ 唯一含**小开发动作**的项：实现 `score_edge_check --source=live`（骨架复用、数据源换 `ranking_live` 10 档）+ 接入 `edge_verify`。⚠️ **达标之前不实现、不看任何数字**（§11 纪律） |
 | A3 | `shadow_rank` 权重解冻复检（base vs grad/zero） | 12 快照日（7 到期） | ≥20 | ≈2026-11 中旬 | 自动出结论；**解冻属决策链变更，须人确认**（脚本只出证据） |
 | A4 | 其余月度复检（`reversal_composite` / `flow_consec` / `lhb` / `intraday_midday` 等） | — | 各自脚本头 | 持续 | 已在 `edge_verify.SCRIPTS` 队列，自动 |
+| A5 | ★ **「题材前兆快讯」预测力**（判据 `PLAN_HOTSPOT_PRECURSOR.md` v1.0） | 有前兆题材 **40 ✓** / 观测 **189 ✗** | 题材 ≥20 ∧ 观测 ≥200 | ≈**1~2 周**（快讯库每天 +44 条） | 首跑 2026-12-13 = **INSUFFICIENT**（差 11 条观测）。已注册 `edge_verify.SCRIPTS`（只读 PG、无本地库依赖）⇒ 到点自动出 GO/KILL 并推送，**不需要人工盯**。⚠️ 判据要求"不足不打任何收益数字"，所以现在连描述性数字都没有，别去手动跑 |
 
 ---
 
