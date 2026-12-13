@@ -153,7 +153,10 @@ def _ensure_table() -> None:
     """)
     # ★ E4 加列（兼容已存在的旧表：CREATE IF NOT EXISTS 不会给已有表补列）
     for _col, _ddl in [("e4_limit_surge", "INTEGER DEFAULT 0"),
-                       ("limit_up_ma20", "REAL")]:
+                       ("limit_up_ma20", "REAL"),
+                       # ★★ 2026-12-13：数据**所属**日（≠ 写入时的键）。见 `record_event_snapshot`
+                       #   的日期校验 —— 实测 36 行里 7 行把"上一交易日"的数据写到了今天键下。
+                       ("data_date", "TEXT")]:
         try:
             db.execute(f"ALTER TABLE market_events ADD COLUMN {_col} {_ddl}")
         except Exception:
@@ -216,9 +219,22 @@ def detect_events(force: bool = False) -> dict:
     e4 = bool(available and lu_ma20 is not None
               and limit_up > E4_LIMIT_UP_BOOST * lu_ma20)
 
+    # ★★ 2026-12-13：行情缓存**新鲜度**（修「日内停更零告警」）——
+    #   实测 2026-11-27 缓存全天冻结在 09:37，而 `data_date` 一直是 11-27 ⇒ 原巡检（只比日）通过。
+    #   这里把年龄暴露出来，供前端/日报/补推判断"这次 E2 是不是在冻结数据上判的"。
+    _fresh = {}
+    try:
+        from app.routers.market import quote_freshness
+        _fresh = quote_freshness() or {}
+    except Exception as e:
+        print(f"[events] 行情新鲜度读取失败: {str(e)[:60]}")     # ASCII
+
     result = {
         "available": available,
         "date": today,
+        "data_age_min": _fresh.get("age_min"),
+        "quotes_stale": bool(_fresh.get("stale")),
+        "quotes_freshness_note": _fresh.get("reason"),
         "up_ratio": round(up_ratio, 4) if up_ratio is not None else None,
         "limit_up": limit_up,
         "limit_down": limit_down,
@@ -234,9 +250,13 @@ def detect_events(force: bool = False) -> dict:
         "e4_limit_surge": e4,
         "limit_up_ma20": round(lu_ma20, 2) if lu_ma20 is not None else None,
         "e4_stats": E4_STATS if e4 else None,
-        "note": ("盘中口径：涨停用 change_pct>=9.9 近似（20cm 板块会高估家数），"
-                 "与回测的精确口径略有差异；本版仅展示，不进决策链"
-                 if available else "行情缓存为空，事件不可判定"),
+        # ★★ 2026-12-13：原 note 写「涨停用 change_pct>=9.9 近似」，但 2026-10-10 起
+        #   `_market_breadth_now()` 已迁到 `limit_stats.counts_best`（唯一口径），
+        #   这句话**早已不成立**，会让人误判口径差异 —— 一并改正。
+        "note": ((("⚠️ 行情缓存停更（%s）⇒ 本次判定可能基于过时宽度；" % _fresh.get("reason"))
+                  if _fresh.get("stale") else "")
+                 + ("涨停口径 = `limit_stats.counts_best`（rt_k 精确优先 → 真值限价 → 板幅容差）；"
+                    "本版仅展示，不进决策链" if available else "行情缓存为空，事件不可判定")),
     }
     _CACHE.update(ts=time.time(), data=result)
     return result
@@ -252,34 +272,70 @@ def get_event_signal() -> dict:
                 "note": f"事件判定异常: {e}"}
 
 
+def _quote_data_date():
+    """行情缓存里数据**实际所属**的交易日（`_cache["data_date"]`），取不到返回 None。"""
+    try:
+        from app.routers.market import _cache
+        dd = _cache.get("data_date")
+        return str(dd)[:10] if dd else None
+    except Exception as e:
+        print(f"[events] 读取行情 data_date 失败: {str(e)[:60]}")     # ASCII
+        return None
+
+
 def record_event_snapshot(date: str = None) -> int:
-    """盘后落库当日事件快照（幂等覆盖）。返回写入行数。"""
+    """盘后落库当日事件快照（幂等覆盖）。返回写入行数。
+
+    ★★ 2026-12-13 修「日期键错位」（**写入时刻 ≠ 数据所属时刻**，本项目第 5 次踩）：
+      原实现 `d = date or ev["date"]` —— **无条件**用调用方给的日期做键，从不校验
+      `_cache` 里那份数据到底属于哪一天。而调用方是
+      `scheduler → record_event_snapshot(date=cache["date"])`，一旦在**盘前 / 重启后**
+      （行情缓存还是上一交易日收盘快照）被调用，就把上一交易日的数据写到了今天键下。
+      实测（2026-10-08~12-11 共 36 行）**7 行错位**，与 zzshare 权威 `ban_info` 比对：
+        10-26 记录 82 涨停 = 10-23 的 82（精确吻合）；11-04 记录 48 = 11-03 的 50；
+        11-18 记录 40 = 11-17 的 40 …… 而当日权威分别是 56 / 119 / 43。
+      后果：`market_events` 被 E4 滚动均值、日报「1.5 事件信号」、补推兜底三处消费
+      ⇒ 错位数据会一路传下去。
+
+    现在的规则（**以数据为准，不以调用方为准**）：
+      · 缓存报出 `data_date` 且与传入 `date` 不符 ⇒ **用 `data_date` 做键**（数据属于那天）
+      · 拿不到 `data_date` ⇒ **不写**（宁缺勿错；日志留痕）
+    """
     ev = detect_events(force=True)
     if not ev.get("available"):
         return 0
     d = date or ev["date"]
+    data_date = _quote_data_date()
+    if not data_date:
+        print("[events] 行情 data_date 未知，跳过落库（无法确认数据所属日）")
+        return 0
+    if data_date != str(d)[:10]:
+        print(f"[events] ⚠️ 日期错位已纠正：调用方 date={d}，"
+              f"行情 data_date={data_date} ⇒ 按 data_date 落库")
+        d = data_date
     try:
         _ensure_table()
         db.execute("""
             INSERT INTO market_events
             (date, up_ratio, limit_up, limit_down, n_up, n_down,
-             e1_capitulation, e2_policy_surge, e4_limit_surge, limit_up_ma20)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+             e1_capitulation, e2_policy_surge, e4_limit_surge, limit_up_ma20, data_date)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (date) DO UPDATE
             SET up_ratio = EXCLUDED.up_ratio, limit_up = EXCLUDED.limit_up,
                 limit_down = EXCLUDED.limit_down, n_up = EXCLUDED.n_up,
                 n_down = EXCLUDED.n_down, e1_capitulation = EXCLUDED.e1_capitulation,
                 e2_policy_surge = EXCLUDED.e2_policy_surge,
                 e4_limit_surge = EXCLUDED.e4_limit_surge,
-                limit_up_ma20 = EXCLUDED.limit_up_ma20
+                limit_up_ma20 = EXCLUDED.limit_up_ma20,
+                data_date = EXCLUDED.data_date
         """, (d, ev["up_ratio"], ev["limit_up"], ev["limit_down"],
               ev["n_up"], ev["n_down"],
               1 if ev["e1_capitulation"] else 0,
               1 if ev["e2_policy_surge"] else 0,
               1 if ev["e4_limit_surge"] else 0,
-              ev["limit_up_ma20"]))
+              ev["limit_up_ma20"], data_date))
         print(f"[events] {d} 事件快照已落库"
-              f"（E2={ev['e2_policy_surge']}, E4={ev['e4_limit_surge']}）")
+              f"（E2={ev['e2_policy_surge']}, E4={ev['e4_limit_surge']}, data_date={data_date}）")
         return 1
     except Exception as e:
         print(f"[events] 落库失败: {e}")

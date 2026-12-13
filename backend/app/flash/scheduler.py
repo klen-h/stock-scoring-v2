@@ -330,6 +330,7 @@ async def stock_cache_refresh_loop():
     """
     fails = 0
     last_warn = ""
+    last_intraday_warn = ""      # ★ 日内停更告警的去重键（按小时）
     while True:
         market = rules.get_china_market_status()
         if market["is_open"]:
@@ -340,6 +341,25 @@ async def stock_cache_refresh_loop():
             except Exception as e:
                 fails += 1
                 print(f"[scheduler] 行情缓存刷新失败(连续 {fails} 次): {e}")
+            # ★★ 2026-12-13：**日内停更**巡检 —— 补下面那条"只比日期"的巡检的洞。
+            #   实测 2026-11-27：缓存全天冻结在 09:37（8 个采样点 data_as_of 全一样），
+            #   而 `data_date` 一直是 11-27 ⇒ 原巡检通过、零告警，E2 就在冻结宽度上判了一次。
+            #   ⇒ 同日冻结必须单独喊出来（按小时去重，避免刷屏）。
+            try:
+                from app.routers.market import quote_freshness
+                _fr = quote_freshness() or {}
+                if _fr.get("stale"):
+                    _ikey = rules.beijing_now().strftime("%Y-%m-%d %H")
+                    if _ikey != last_intraday_warn:
+                        last_intraday_warn = _ikey
+                        _imsg = (f"行情缓存**日内停更**：{_fr.get('reason')}"
+                                 f"（本轮前已连续失败 {fails} 次）"
+                                 f" —— 宽度/涨停/评分都在用旧价，E2 事件判定可能失准")
+                        print(f"[scheduler] [WARN] {_imsg}")
+                        from app.flash.wechat import notify as _inotify
+                        _inotify("alert", "⚠️ 行情缓存日内停更", _imsg, force=True)
+            except Exception as _ie:
+                print(f"[scheduler] 日内停更巡检失败: {str(_ie)[:90]}")
         else:
             # ★★ 2026-10-18（用户报"最新的快照有问题：行情 10-16 03:10 · 快照"）：
             #   本循环原先**只在盘中刷新**，非交易时段什么都不做 ⇒ 若进程在**盘后/夜间**

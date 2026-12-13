@@ -1691,6 +1691,62 @@ def _breadth_now() -> Dict:
     }
 
 
+# ── 行情缓存「数据年龄」巡检（★★ 2026-12-13，修「日内停更零告警」）──────────────
+# 【为什么需要】原巡检（`scheduler.stock_cache_refresh_loop`）只比**日期**
+#   （`_cache["data_date"]` vs 期望交易日）⇒ 只要没跨日串，**同一天内冻结数小时也不告警**。
+#   实测 2026-11-27：8 个采样点 `data_as_of` 全卡在 `09:37`（`up/down` 恒定不变，
+#   只有走 rt_k 的 `limit_up` 在变），而 `data_date` 一直是 11-27 ⇒ 巡检通过、零告警。
+#   ⇒ 当晚 E2 就在"冻结的宽度"上判了一次（幸好那次收盘前刷新了，否则漏判）。
+# 【口径】**交易日中比"分钟年龄"；盘后比"是否已更新到当日收盘"**。
+#   两者不可互换：收盘后分钟年龄必然持续增长，拿它判停更会天天误报。
+QUOTE_STALE_MIN = 15
+_BJ_TZ = timezone(timedelta(hours=8))
+
+
+def quote_freshness() -> Dict:
+    """行情缓存新鲜度 → `{age_min, stale, reason}`（**零网络、零落库**）。"""
+    stocks = _cache.get("stocks") or {}
+    try:
+        ts = float(_cache.get("data_ts") or 0)
+    except (TypeError, ValueError):
+        ts = 0.0
+    if not stocks or not ts:
+        return {"age_min": None, "stale": False, "reason": "缓存为空（不可判定）"}
+
+    try:
+        from app.flash.rules import (beijing_now as _bj_now,
+                                     get_china_market_status as _mkt,
+                                     is_trading_day as _is_td)
+        now = _bj_now()
+        is_open = bool((_mkt() or {}).get("is_open"))
+    except Exception as e:
+        print(f"[market] 交易状态读取失败: {str(e)[:60]}")      # ASCII
+        return {"age_min": None, "stale": False, "reason": "交易状态不可读（不判定）"}
+
+    # ★ 用 `beijing_now()` 而非 `time.time()` 算年龄：两者在服务器 UTC 下等价，
+    #   但前者是**项目唯一时钟**（可被测试打桩），也避免混用两个时间源。
+    age = round((now.timestamp() - ts) / 60.0, 1)
+
+    if is_open:
+        return {"age_min": age, "stale": age > QUOTE_STALE_MIN,
+                "reason": "盘中数据年龄 %.0f 分钟" % age}
+
+    # 盘后：应持有「当日收盘」。交易日 15:00 之后仍停在盘中时刻 ⇒ 停更。
+    if _is_td(now) and (now.hour, now.minute) >= (15, 0):
+        try:
+            ts_dt = datetime.fromtimestamp(ts, tz=_BJ_TZ)
+        except (TypeError, ValueError, OSError) as e:
+            print(f"[market] data_ts 解析失败: {str(e)[:60]}")  # ASCII
+            return {"age_min": age, "stale": False, "reason": "data_ts 异常（不判定）"}
+        if ts_dt.strftime("%Y-%m-%d") != now.strftime("%Y-%m-%d"):
+            return {"age_min": age, "stale": True,
+                    "reason": "盘后仍未拿到当日数据（缓存停在 %s）" % ts_dt.strftime("%m-%d %H:%M")}
+        if (ts_dt.hour, ts_dt.minute) < (14, 55):
+            return {"age_min": age, "stale": True,
+                    "reason": "当日收盘未更新（缓存停在 %s）" % ts_dt.strftime("%H:%M")}
+    return {"age_min": age, "stale": False, "reason": "正常"}
+
+
 _TAIL_IDX_CACHE = {"ts": 0.0, "val": {}}   # ★ BK-31：60s TTL（尾盘判读 120s 轮询减半外呼）
 
 

@@ -207,7 +207,7 @@ def run_alert_backfill(dry_run: bool = False,
         start = (datetime.strptime(today, "%Y-%m-%d")
                  - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
         rows = db.fetch(
-            "SELECT date, up_ratio, limit_up, n_up, n_down FROM market_events "
+            "SELECT date, up_ratio, limit_up, n_up, n_down, data_date FROM market_events "
             "WHERE date >= %s AND e2_policy_surge = 1 ORDER BY date DESC", (start,)) or []
     except Exception as e:
         return f"补推: 读取 market_events 失败（{str(e)[:60]}）"
@@ -221,8 +221,17 @@ def run_alert_backfill(dry_run: bool = False,
         print(f"[event_alert] 补推读取去重表失败: {e}")     # 读不到宁可别推，避免重复
         return f"补推: 去重表不可读，跳过（{str(e)[:50]}）"
 
+    bad_rows = 0
     for row in rows:
         day = str(row["date"])[:10]
+        # ── ★★ 日期校验（防用错位数据补推）──────────────────────────────────
+        #   `market_events` 曾把"上一交易日"的数据写到今天键下（2026-12-13 查明 36 行里 7 行），
+        #   根因是写入侧没校验 `_cache["data_date"]`（已修）。
+        #   老行没有 data_date ⇒ 无法确认归属 ⇒ **一律不补推**（宁缺勿错：推错比漏推更糟）。
+        dd = str(row.get("data_date") or "")[:10]
+        if dd != day:
+            bad_rows += 1
+            continue
         # ── 与 run_alert 完全同一套簇去重：距**上次推送**不足 28 自然日 ⇒ 同一簇 ──
         if last and last.get("date"):
             try:
@@ -255,4 +264,6 @@ def run_alert_backfill(dry_run: bool = False,
             print(f"[event_alert] 补推去重记录写入失败（已推送，可能重复推）: {e}")
         return f"补推: 已补推 {day} E2（漏推兜底，force）"
 
-    return f"补推: {start}~{today} 的 E2 都已有推送记录或被簇去重覆盖，无需补"
+    tail = (f"（另有 {bad_rows} 行因**日期校验不通过**被跳过：老行无 data_date 或与键不符）"
+            if bad_rows else "")
+    return f"补推: {start}~{today} 的 E2 都已有推送记录或被簇去重覆盖，无需补{tail}"

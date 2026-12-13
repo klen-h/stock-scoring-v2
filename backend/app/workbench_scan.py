@@ -224,6 +224,18 @@ def collect() -> Dict:
     except Exception:
         pass
 
+    # ★★ 2026-12-13：**缓存停更判定**（与"收盘快照"是两个不同的病）。
+    #   实测 2026-11-27 全天 `data_as_of` 卡在 09:37，而 `from_snapshot=False`
+    #   ⇒ 旧逻辑照样判分，`up_ratio` 用的是上午的宽度。这里补上"日内停更"。
+    try:
+        from app.routers.market import quote_freshness
+        _fr = quote_freshness() or {}
+        snap["quotes_stale"] = bool(_fr.get("stale"))
+        snap["quotes_age_min"] = _fr.get("age_min")
+        snap["quotes_freshness_note"] = _fr.get("reason")
+    except Exception as e:
+        print(f"[workbench_scan] 新鲜度读取失败: {str(e)[:70]}")   # ASCII
+
     try:
         from app.routers.market import _index_snapshot
         snap["indices"] = _index_snapshot() or {}
@@ -322,9 +334,14 @@ def _judge(snap: Dict, d: Dict) -> Tuple[int, bool, List[Dict], int, str]:
         bias += int(dir_) * int(pts)
         reasons.append({"tag": tag, "text": text, "pts": int(pts), "dir": int(dir_)})
 
-    if snap.get("from_snapshot"):
+    # ★★ 2026-12-13：两类"不能判分"的行情状态 ——
+    #   ① 收盘快照（非实时）；② **日内停更**（缓存冻结在更早的时点）。
+    #   第②类此前完全没有识别（`from_snapshot=False` 就照判），实测 11-27 全天用它判了 8 档。
+    if snap.get("from_snapshot") or snap.get("quotes_stale"):
+        _why = ("行情缓存是收盘快照（非实时）" if snap.get("from_snapshot")
+                else "行情缓存停更（%s）" % (snap.get("quotes_freshness_note") or "数据年龄超阈值"))
         return 0, False, [{"tag": "stale", "pts": 0, "dir": 0,
-                           "text": "行情缓存是收盘快照（非实时）⇒ 本档不计分"}], 0, "none"
+                           "text": _why + " ⇒ 本档不计分"}], 0, "none"
     if d.get("baseline"):
         return 0, False, [{"tag": "baseline", "pts": 0, "dir": 0,
                            "text": "当日基线采样（无可比上一档）"}], 0, "none"
