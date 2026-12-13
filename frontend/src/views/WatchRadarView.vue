@@ -180,8 +180,9 @@
         class="bg-card border border-border rounded-lg p-6 text-center text-xs text-muted">
         候选池为空<br />
         <span class="text-[10px] mt-1 inline-block leading-relaxed">
-          高置信 = 题材启动 或 主力吸筹。<b class="text-gray-300">日批每日自动同步</b>，
-          休市日可点上方「↻ 同步当日候选」补跑。
+          入选条件 = <b class="text-emerald-300">题材启动</b> 或 <b class="text-sky-300">主力吸筹</b>（并集）；
+          两者<b class="text-violet-300">同时满足</b>的标为「启动+吸筹」（少数，未单独回测）。<br />
+          日批每日自动同步，休市日可点上方「↻ 同步当日候选」补跑。
         </span>
       </div>
       <template v-else>
@@ -191,9 +192,15 @@
                @click="toggleRot(r.code)">
             <span class="text-muted text-[10px] shrink-0">{{ rotOpen[r.code] ? '▼' : '▶' }}</span>
             <span class="font-bold shrink-0"><StockName :code="r.code" :name="r.name" /></span>
-            <span class="px-1.5 py-0.5 rounded text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
-              {{ r.stage || '—' }}</span>
-            <span class="text-[10px] text-muted truncate max-w-[92px] shrink-0">{{ r.plate }}</span>
+            <!-- ★★ 2026-12-13（用户："进入条件是不是带徽章的？比如启动+吸筹"）：
+                 主徽章 = **入选理由**（题材启动 / 主力吸筹 / 启动+吸筹）—— 一眼知道它为什么在池里；
+                 副信息 = 题材阶段 + 主力阶段（完整两维，便于对照回测的分阶段结论）。 -->
+            <span class="px-1.5 py-0.5 rounded text-[10px] border shrink-0 font-semibold"
+                  :class="reasonCls(r.reason)">{{ r.reason || '高置信' }}</span>
+            <span class="text-[10px] text-muted/80 shrink-0">
+              {{ r.stage || '—' }}<template v-if="r.phase"> · 主力{{ r.phase }}</template>
+            </span>
+            <span class="text-[10px] text-muted truncate max-w-[80px] shrink-0">{{ r.plate }}</span>
             <template v-if="snapOf(r.code)">
               <span class="font-mono shrink-0">{{ fmtP(snapOf(r.code).price) }}</span>
               <span class="font-mono shrink-0" :class="pctCls(chgOf(r.code))">{{ fmtPct(chgOf(r.code)) }}</span>
@@ -629,6 +636,13 @@ const rotTargets = computed(() => (status.value.rotation && status.value.rotatio
 const rotMax = computed(() => (status.value.rotation && status.value.rotation.max) || 15)
 const rotHold = computed(() => (status.value.rotation && status.value.rotation.hold_days) || 3)
 function toggleRot(code) { rotOpen.value = { ...rotOpen.value, [code]: !rotOpen.value[code] } }
+// 入选理由配色（用户："方便区分"）：启动=绿 / 吸筹=蓝 / 两者都满足=紫（实测不会出现）
+function reasonCls(reason) {
+  if (reason === '启动+吸筹') return 'bg-violet-500/15 text-violet-300 border-violet-500/30'
+  if (reason === '题材启动') return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+  if (reason === '主力吸筹') return 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+  return 'bg-white/5 text-muted border-border'
+}
 const syncingRot = ref(false)
 const rotMsg = ref('')
 async function syncRot() {

@@ -129,16 +129,31 @@ def ensure_tables() -> None:
     # ★ 2026-12-13：候选池盯盘（独立通道）。带影子跟踪字段 ——
     #   入场价按**信号日次日开盘**（与回测口径一致），到期后记 T+1/T+3 收益，
     #   用来累积分样本、判断是否够格进模拟盘（见 sync_rotation 注释）。
+    # ★★ 2026-12-13（用户："进入条件是不是带徽章的？有没有标记，比如启动+吸筹"）：
+    #   原表只有 stage（题材阶段）⇒ **"为什么进池"这条信息丢了**：
+    #   high_conf 是「题材启动 **或** 主力吸筹」的**并集**，只看 stage 无法分辨
+    #   这只票是走启动进来（stage=启动）还是走吸筹进来（stage=主升+phase=吸筹）。
+    #   ⇒ 补 phase（主力阶段）+ reason（入选理由，落库时算好，前端直接用）。
     db.execute(f"""
         CREATE TABLE IF NOT EXISTS {_T_ROTATION} (
             date TEXT, code TEXT, name TEXT, plate TEXT,
-            stage TEXT, priority REAL, expire_date TEXT,
+            stage TEXT, phase TEXT, reason TEXT,
+            priority REAL, expire_date TEXT,
             entry_price REAL, latest_price REAL,
             t1_pct REAL, t3_pct REAL,
             created_at TEXT,
             PRIMARY KEY (date, code)
         )
     """)
+    # 已有表不会因 CREATE IF NOT EXISTS 自动加列（同 lidaxiao_views 的写法）
+    for _col in ("phase", "reason"):
+        try:
+            db.fetch_one(f"SELECT {_col} FROM {_T_ROTATION} LIMIT 1")
+        except Exception:
+            try:
+                db.execute(f"ALTER TABLE {_T_ROTATION} ADD COLUMN {_col} TEXT")
+            except Exception as e:
+                print(f"[watch-radar] add column {_col} failed: {str(e)[:70]}")   # ASCII
     _READY = True
 
 
@@ -263,11 +278,25 @@ def sync_rotation(day: str = None) -> Dict:
         code = str(x.get("code") or "")[:6]
         if not code:
             continue
+        # ★ 入选理由（用户："方便区分，有没有做标记，比如启动+吸筹"）：
+        #   high_conf = 题材启动 **或** 主力吸筹（并集）。
+        #   ⚠️ **2026-12-13 修正**：此前（11-24/11-27 那 9 条样本）观察到"交集恒为 0"，
+        #      但 12-11 实测 002277 友阿股份 = emerging + accumulation **同时满足**
+        #      ⇒ 交集**不是恒为 0**，是早先样本太少（n=9）的错觉。
+        #      所以 `启动+吸筹` 分支是真实存在的，必须保留并单独标注
+        #      （双条件同时成立的票可能比单边更强，但**未单独回测**，不能当结论）。
+        _em = str(x.get("plate_stage") or "") == "emerging"
+        _ac = str(x.get("phase") or "") == "accumulation"
+        _reason = ("启动+吸筹" if (_em and _ac) else
+                   "题材启动" if _em else
+                   "主力吸筹" if _ac else "")
         try:
             db.upsert(_T_ROTATION, {
                 "date": d, "code": code, "name": x.get("name") or "",
                 "plate": x.get("plate") or "",
                 "stage": x.get("plate_stage_cn") or "",
+                "phase": x.get("phase_cn") or "",
+                "reason": _reason,
                 "priority": float(x.get("priority") or 0),
                 "expire_date": exp,
                 "entry_price": None, "latest_price": None,
@@ -301,6 +330,8 @@ def rotation_targets(day: str = None) -> List[Dict]:
         out.append({
             "code": c, "name": r.get("name") or "",
             "plate": r.get("plate") or "", "stage": r.get("stage") or "",
+            # ★ 2026-12-13：入选理由 + 主力阶段（区分"启动进来"还是"吸筹进来"）
+            "phase": r.get("phase") or "", "reason": r.get("reason") or "",
             "priority": float(r.get("priority") or 0),
             "signal_date": str(r.get("date") or "")[:10],
             "expire_date": str(r.get("expire_date") or "")[:10],
@@ -609,6 +640,7 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
                 # ★ 2026-12-13：来源标记 —— 推送/前端必须能分清"我加的"与"候选池的"
                 "tag": _src.get(code) or "manual",
                 "plate": _rot.get("plate"), "stage": _rot.get("stage"),
+                "phase": _rot.get("phase"), "reason": _rot.get("reason"),
                 "signal_date": _rot.get("signal_date"),
                 "expire_date": _rot.get("expire_date"),
                 # ★ 2026-11-29（情报行）：均价/涨跌停一并下发，前端「关键价位」悬浮卡用
@@ -1209,10 +1241,11 @@ def format_push(signals: List[Dict], comment: str = "") -> str:
         _tag = ""
         if s.get("cost"):
             _tag = "  `持仓成本 %.2f`" % float(s["cost"])
-        # ★ 2026-12-13：候选池的票**必须标出来源** ——
+        # ★ 2026-12-13：候选池的票**必须标出来源与理由** ——
         #   否则用户会以为是自己加进清单的票，误判"我为什么会盯这只"。
+        #   理由（启动/吸筹）比题材名更能回答"它为什么在池里"，优先展示。
         if s.get("tag") == "rotation":
-            _tag += "  `候选·%s`" % (s.get("plate") or "题材池")
+            _tag += "  `候选·%s`" % (s.get("reason") or s.get("plate") or "题材池")
         lines.append("- **%s %s**  %s%s"
                      % (s.get("name") or "", s.get("code") or "",
                         ICON.get(s.get("kind"), s.get("kind")), _tag))

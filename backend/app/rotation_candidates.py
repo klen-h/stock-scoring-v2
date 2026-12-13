@@ -498,8 +498,12 @@ def candidates(day: Optional[str] = None, plate_type: int = 17,
             pr = _priority(pl["stage_key"], phase, chg, ret5)
             _n_this_plate += 1
             # ★★★ 2026-12-10 回测（用户："只要符合 emerging + 吸筹才显示能否提高胜率"）：
-            #   实测两维度**交集恒为 0**（emerging 的票 phase 全是 sideways；
+            #   那 9 条样本里两维度**恰好没有重合**（emerging 的票 phase 全是 sideways；
             #   吸筹的票 stage 全是 leading —— 时间上错位：主力先吸筹、题材后启动）。
+            #   ⚠️ **2026-12-13 修正**：这句"交集恒为 0"写过头了 —— 12-11 实测
+            #      002277 友阿股份 = emerging + accumulation **同时满足**
+            #      ⇒ 交集**存在**，只是先前样本太少（n=9）没遇到。
+            #      双条件票**未单独回测**，不能假设它比单边更强。
             #   而**并集**效果显著：n=9 T+3 胜率 78% 均 +4.74%
             #   vs 其余 n=53 胜率 32% 均 -3.29%。
             #   ⇒ 用「并集」定义 high_conf，**不隐藏其余**（否则 7 个信号日里 5 天空池）。
