@@ -116,7 +116,9 @@
               <span v-if="n.origin === 'llm'" class="px-1.5 py-0.5 rounded bg-indigo-400/15 text-indigo-300">LLM 精判</span>
               <span class="ml-auto text-muted">{{ n.source }} · {{ n.time }}</span>
             </div>
-            <p class="mt-1.5 text-xs text-gray-300 leading-relaxed">{{ n.text }}</p>
+            <!-- ★ 2026-12-13：标题才是关键词匹配依据，正文只是补充 —— 先把命中的那句给用户看 -->
+            <p class="mt-1.5 text-xs text-gray-200 leading-relaxed font-medium">{{ n.title || n.text }}</p>
+            <p v-if="n.title && n.text" class="mt-1 text-[10px] text-muted/80 leading-relaxed">{{ n.text }}</p>
             <p v-if="n.evidence" class="mt-1 text-[10px] text-indigo-300/80">依据：{{ n.evidence }}</p>
           </div>
           <div v-if="selected && !filteredNews.length" class="px-4 py-10 text-center text-xs text-muted">

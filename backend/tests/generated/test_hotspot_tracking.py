@@ -42,20 +42,14 @@ def test_stage_labels_are_descriptive_not_advice():
 
 
 def test_timing_precursor_sync_followup():
-    class FakeDB:
-        @staticmethod
-        def fetch_one(sql, params=None):
-            return {"d": "2026-12-13"}
-
-        @staticmethod
-        def fetch(sql, params=None):
-            return []
-
     h = [{"key": "x", "name": "机器人概念", "first_date": "2026-12-10"}]
     news = [
-        {"id": "a", "time": "2026-12-08", "text": "机器人概念获政策支持", "source": "flash", "group": ""},
-        {"id": "b", "time": "2026-12-10", "text": "机器人概念有新进展", "source": "flash", "group": ""},
-        {"id": "c", "time": "2026-12-12", "text": "机器人概念后续消息", "source": "flash", "group": ""},
+        {"id": "a", "time": "2026-12-08", "title": "机器人概念获政策支持",
+         "text": "机器人概念获政策支持", "source": "flash", "group": ""},
+        {"id": "b", "time": "2026-12-10", "title": "机器人概念有新进展",
+         "text": "机器人概念有新进展", "source": "flash", "group": ""},
+        {"id": "c", "time": "2026-12-12", "title": "机器人概念后续消息",
+         "text": "机器人概念后续消息", "source": "flash", "group": ""},
     ]
     orig_window, orig_load = ht._window, ht._load_news
     ht._window = lambda days: ("2026-12-01", "2026-12-13", "2026-10-17")
@@ -67,6 +61,35 @@ def test_timing_precursor_sync_followup():
         assert by["b"]["timing"] == "sync" and by["b"]["lead_days"] == 0
         assert by["c"]["timing"] == "followup" and by["c"]["lead_days"] == -2
         assert by["a"]["link_type"] == "policy"
+    finally:
+        ht._window, ht._load_news = orig_window, orig_load
+
+
+def test_body_only_match_is_dropped_and_agg_title_excluded():
+    """★ 2026-12-13 收紧：正文提到但标题没提 ⇒ 不关联；汇总类标题整条排除。"""
+    h = [{"key": "retail", "name": "零售", "first_date": "2026-12-10"}]
+    news = [
+        # 标题讲"GDP数据"，正文出现"社会消费品零售总额" ⇒ 旧的全文匹配会误报
+        {"id": "body_only", "time": "2026-12-05",
+         "title": "中国第三季度GDP年率公布", 
+         "text": "中国第三季度GDP年率公布 社会消费品零售总额同比…",
+         "source": "flash", "group": ""},
+        # 标题就是汇总类 ⇒ 即使命中也不收
+        {"id": "agg", "time": "2026-12-05",
+         "title": "A股盘前市场要闻速递", "text": "A股盘前市场要闻速递 零售板块…",
+         "source": "flash", "group": ""},
+        # 标题直接命中且非汇总 ⇒ 收
+        {"id": "good", "time": "2026-12-08",
+         "title": "零售板块获政策支持", "text": "零售板块获政策支持",
+         "source": "flash", "group": ""},
+    ]
+    orig_window, orig_load = ht._window, ht._load_news
+    ht._window = lambda days: ("2026-12-01", "2026-12-13", "2026-10-17")
+    ht._load_news = lambda start, end: news
+    try:
+        out = ht.link_news(h, 30)
+        ids = {x["news_id"] for x in out["by_hotspot"]["retail"]}
+        assert ids == {"good"}
     finally:
         ht._window, ht._load_news = orig_window, orig_load
 

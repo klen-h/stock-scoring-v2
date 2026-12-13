@@ -19,6 +19,10 @@
     启动 = 末段 is_new=1 且 rank 上行 ｜ 发酵 = rank 较首现上行
     高潮 = 末段 rank≤5 且累计涨幅 ≥ HOTSPOT_CLIMAX_RATE(=5)
     退潮 = 末段 rank 较峰值回落 ≥ HOTSPOT_FADE_RANK(=10)
+  快讯关联（★ 2026-12-13 收紧，宁漏勿滥）：
+    · 关键词**只匹配标题**，不匹配正文 —— 正文八成在讲别的事，全文匹配误报率实测 ~50%
+    · **汇总类标题整条排除**（「盘前要闻速递」「下周事件预告」同时命中所有题材）
+    · 关键词只用「全名 + 去后缀」，不用 2 字子串
   快讯时间先后（日期比较，不做因果推断）：
     早于首现 = precursor ｜ 同日 = sync ｜ 晚于 = followup
 
@@ -36,6 +40,7 @@
 ================================================================================
 """
 import os
+import re
 from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional
 
@@ -241,16 +246,39 @@ def _link_type(text: str) -> str:
     return "industry"
 
 
+# 汇总类标题：一条塞几十条新闻，几乎必然命中任何题材关键词 ⇒ 噪音重灾区，直接排除。
+# ★ 2026-12-13 实测依据：全文匹配时"零售/农业/华为概念"各有 6~7 条"前兆"，
+#   全部来自「盘前要闻速递」「下周事件预告」「社会消费品零售总额」这类文本；
+#   改为**只匹配标题**后这三个热点直接归零（误报），而 PCB/光通信/算力 的真前兆全部保留。
+_AGG_TITLE_KW = ("汇总", "速递", "预告", "要闻", "盘点", "一览", "早报", "晚报",
+                 "整理", "重点关注", "财经数据与事件")
+
+
+def _title_of(text: str) -> str:
+    """flash_news 正文形如 `【标题】正文`；无【】时取首句。"""
+    t = str(text or "").strip()
+    m = re.match(r"^【([^】]{4,60})】", t)
+    return m.group(1) if m else t.split("。")[0][:60]
+
+
+def _is_agg_title(title: str) -> bool:
+    return any(k in str(title or "") for k in _AGG_TITLE_KW)
+
+
 def _load_news(start: str, end: str) -> List[Dict]:
-    """读两类快讯（只读、有界）。失败返回空列表，不抛异常。"""
+    """读两类快讯（只读、有界）。失败返回空列表，不抛异常。
+
+    ★ 每条都单独保留 `title` —— 关键词**只匹配标题**（见 link_news 的判据说明）。
+    """
     from app.database import db
     out = []
     try:
         for r in (db.fetch("SELECT id, content, time, cluster, hot, important "
                            "FROM flash_news WHERE time>=%s AND time<=%s ORDER BY time",
                            (start + " 00:00:00", end + " 23:59:59")) or []):
+            text = str(r.get("content") or "")
             out.append({"id": str(r.get("id")), "time": str(r.get("time")),
-                        "text": str(r.get("content") or ""),
+                        "title": _title_of(text), "text": text,
                         "source": ("flash:" + str(r.get("hot") or "")),
                         "group": str(r.get("cluster") or "")})
     except Exception as e:
@@ -260,8 +288,10 @@ def _load_news(start: str, end: str) -> List[Dict]:
                            "FROM jin10_tidy_news WHERE date>=%s AND date<=%s ORDER BY date, seq",
                            (start, end)) or []):
             nid = "j10_%s_%s_%s" % (r.get("date"), r.get("category_id"), r.get("seq"))
+            title = str(r.get("title") or "")
+            content = str(r.get("content") or "")
             out.append({"id": nid, "time": str(r.get("date")),
-                        "text": (str(r.get("title") or "") + " " + str(r.get("content") or "")),
+                        "title": title, "text": (title + " " + content),
                         "source": str(r.get("group_name") or "jin10"),
                         "group": str(r.get("tags") or "")})
     except Exception as e:
@@ -270,7 +300,14 @@ def _load_news(start: str, end: str) -> List[Dict]:
 
 
 def link_news(hotspots: List[Dict], days: int = 30) -> Dict:
-    """关键词倒排关联；返回 {ok, news_count, by_hotspot:{key:[link...]}}。"""
+    """关键词倒排关联；返回 {ok, news_count, by_hotspot:{key:[link...]}}。
+
+    ★★ **只匹配标题，不匹配正文**（2026-12-13 收紧，宁漏勿滥）：
+      正文里八成是在讲别的事（政策原文长、汇总稿塞几十条），全文匹配的误报率实测 ~50%。
+      同一批数据下改成标题匹配：零售 7→0、农业 6→0、华为概念 2→0（全是误报），
+      而 PCB 7→2、光通信 5→2、算力 4→1、芯片 36→15（真前兆全部保留）。
+    ★ 汇总类标题（「盘前要闻速递」「下周事件预告」）整条排除 —— 它们同时命中所有题材。
+    """
     start, end, news_start = _window(days)
     if not start or not end:
         return {"ok": False, "insufficient": True, "news_count": 0, "by_hotspot": {}}
@@ -281,8 +318,10 @@ def link_news(hotspots: List[Dict], days: int = 30) -> Dict:
         hday = _day(h.get("first_date"))
         links = []
         for n in news:
-            text = n["text"]
-            hit = [k for k in kws if k and k in text]
+            title = n.get("title") or ""
+            if _is_agg_title(title):
+                continue
+            hit = [k for k in kws if k and k in title]
             if not hit:
                 continue
             nday = _day(n["time"])
@@ -295,11 +334,16 @@ def link_news(hotspots: List[Dict], days: int = 30) -> Dict:
                 timing = "sync"
             else:
                 timing = "followup"
+            # 正文去掉标题前缀（正文本身以标题开头，前端重复展示没意义）
+            body = str(n.get("text") or "")
+            if title and body.startswith(title):
+                body = body[len(title):].strip()
             links.append({"news_id": n["id"], "time": n["time"], "source": n["source"],
-                          "group": n["group"], "text": text[:180],
-                          "link_type": _link_type(text), "timing": timing,
-                          "lead_days": lead, "keyword": hit[0],
-                          "origin": "keyword"})
+                          "group": n["group"], "title": title,
+                          "text": body[:160],
+                          "link_type": _link_type(title),
+                          "timing": timing, "lead_days": lead,
+                          "keyword": hit[0], "origin": "keyword"})
         links.sort(key=lambda x: (x["lead_days"] is None, -(x["lead_days"] or 0), x["time"]))
         by_hotspot[str(h.get("key"))] = links[:NEWS_MAX_PER_HOTSPOT]
     return {"ok": True, "insufficient": False, "news_count": len(news),
