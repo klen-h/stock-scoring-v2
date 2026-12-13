@@ -1,0 +1,257 @@
+# -*- coding: utf-8 -*-
+from __future__ import annotations
+"""
+================================================================================
+【文件作用】选股信号**统一台账** —— 各信源「今天选了谁」的单一事实源
+================================================================================
+★ 2026-12-13（用户："全力用候选池+建仓计划，为后续统计及优化及加入战法做下基础"）
+
+【为什么需要】
+  本项目有多套选股信源，此前**各存各表、没有统一维度**：
+    · 题材轮动候选池  → `watch_rotation`（T+3 到期）
+    · 建仓计划        → `t_plans` + `user_trade_plans`
+    · 战法信号        → `signal_history` / `strategy_results`
+  导致**无法横向比较"哪个信源真的有用"**（各表字段不同、口径不同）。
+  本表用 `source` 一个维度把它们拉平，收益口径统一，才能回答：
+    「候选池 vs 建仓计划 vs 某战法，谁的超额更高、谁该加权」。
+
+【表结构（PK = date + code + source）】
+  · 同一只票可能同时来自多个信源 ⇒ 三个字段一起才唯一（不合并，保留可对比性）
+  · `reason` 写人话理由（题材启动/主力吸筹/ratio 高…），`detail_json` 存信源原始上下文
+  · **影子跟踪**：`entry_price` = 信号日**次日开盘**（与回测口径一致），
+    取不到就留 NULL —— **绝不拿收盘价冒充开盘价**（同 watch_rotation 纪律）
+  · `adopted` 记录用户是否采纳（0 未采纳 / 1 已采纳），供"采纳 vs 未采纳"对比
+
+【写入点（新增信源只要调 record() 即可）】
+  · `watch_radar.sync_rotation`     → source='rotation_high_conf'
+  · `t_trade_exec.auto_build_plans` → source='build_plan'
+  · 未来战法                       → source='strategy_<name>'
+
+★ 预登记声明：本表**只记账、不参与任何决策**（不改评分/不进闸门/不碰模拟盘）。
+  它的价值是"事后能算清谁有用"，而不是"自动按它下单"。
+================================================================================
+"""
+from datetime import datetime, timedelta, timezone
+from typing import Dict, List, Optional
+
+from app.database import db
+
+_T = "pick_signals"
+_READY = False
+_BJ = timezone(timedelta(hours=8))
+
+# 信源白名单（新增信源在此登记，避免拼写漂移导致统计分裂）
+SOURCES = ("rotation_high_conf", "build_plan", "manual")
+_SOURCE_CN = {
+    "rotation_high_conf": "题材候选(高置信)",
+    "build_plan": "建仓计划",
+    "manual": "手工登记",
+}
+
+# 影子跟踪持有期（交易日）
+HOLDS = (1, 3, 5)
+
+
+def ensure_table() -> None:
+    global _READY
+    if _READY:
+        return
+    db.execute(f"""
+        CREATE TABLE IF NOT EXISTS {_T} (
+            date TEXT NOT NULL,
+            code TEXT NOT NULL,
+            source TEXT NOT NULL,
+            name TEXT,
+            reason TEXT,
+            detail_json TEXT,
+            expire_date TEXT,
+            adopted INTEGER DEFAULT 0,
+            adopted_at TEXT,
+            entry_price REAL,
+            latest_price REAL,
+            t1_pct REAL, t3_pct REAL, t5_pct REAL,
+            status TEXT DEFAULT 'pending',
+            created_at TEXT,
+            PRIMARY KEY (date, code, source)
+        )
+    """)
+    _READY = True
+
+
+def _i(v) -> int:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _f(v) -> Optional[float]:
+    try:
+        x = float(v)
+        return x if x == x else None       # NaN 过滤
+    except (TypeError, ValueError):
+        return None
+
+
+def record(day: str, source: str, items: List[Dict],
+           expire_date: str = "") -> Dict:
+    """把某信源当日选出的标的写入台账（按 date+code+source 幂等，可反复跑）。
+
+    `items` 每项至少要有 `code`；`name` / `reason` / `detail` 可选。
+    ⚠️ 幂等：同一天同一信源重跑只覆盖，不重复计数。
+    ⚠️ 已 `adopted` 的记录**不覆盖** adopted 状态（重跑不会把用户采纳冲掉）。
+    """
+    ensure_table()
+    if source not in SOURCES:
+        # 战法未来接入时先加到 SOURCES 白名单，避免静默丢弃
+        return {"ok": False, "error": f"unknown source: {source}"}
+    if not isinstance(items, list):
+        return {"ok": False, "error": "items required"}
+    d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
+    exp = str(expire_date or "")[:10]
+    stored = skipped = 0
+    for x in items:
+        if not isinstance(x, dict):
+            skipped += 1
+            continue
+        code = str(x.get("code") or "")[:6]
+        if not code or not code.isdigit():
+            skipped += 1
+            continue
+        try:
+            old = db.fetch_one(
+                f"SELECT adopted, adopted_at FROM {_T} WHERE date=%s AND code=%s AND source=%s",
+                (d, code, source)) or {}
+            db.upsert(_T, {
+                "date": d, "code": code, "source": source,
+                "name": str(x.get("name") or "")[:40],
+                "reason": str(x.get("reason") or "")[:200],
+                "detail_json": str(x.get("detail") or "")[:2000],
+                "expire_date": exp,
+                # 重跑不冲掉已采纳状态
+                "adopted": _i(old.get("adopted")),
+                "adopted_at": old.get("adopted_at"),
+                "entry_price": None, "latest_price": None,
+                "t1_pct": None, "t3_pct": None, "t5_pct": None,
+                "status": "adopted" if _i(old.get("adopted")) else "pending",
+                "created_at": datetime.now(_BJ).strftime("%Y-%m-%d %H:%M:%S"),
+            }, ["date", "code", "source"])
+            stored += 1
+        except Exception as e:
+            print(f"[picks] record {code} failed: {str(e)[:70]}")   # ASCII
+            skipped += 1
+    return {"ok": True, "date": d, "source": source,
+            "stored": stored, "skipped": skipped}
+
+
+def _trading_day_after(day: str, n: int) -> Optional[str]:
+    """day 之后第 n 个交易日（用 sh000001 日线做日历）。"""
+    try:
+        rows = db.fetch(
+            "SELECT DISTINCT date FROM backtest_prices WHERE code='sh000001' "
+            "AND date > %s ORDER BY date LIMIT %s", (day, n)) or []
+        if len(rows) >= n:
+            return str(rows[n - 1]["date"])[:10]
+        return None
+    except Exception:
+        return None
+
+
+def update_shadow(day: str = None, limit_days: int = 30) -> Dict:
+    """补影子跟踪：入场价（次日开盘）+ T+1/T+3/T+5 收益。
+
+    ⚠️ 口径：入场 = 信号日**次日开盘**（`backtest_prices.open`），与回测一致；
+       取不到 open 就留 NULL，**不拿收盘价冒充**。
+    只处理最近 `limit_days` 天内、entry_price 还空着的行（老数据不追）。
+    """
+    ensure_table()
+    d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
+    since = (datetime.strptime(d, "%Y-%m-%d") - timedelta(days=limit_days)).strftime("%Y-%m-%d")
+    try:
+        rows = db.fetch(
+            f"SELECT date, code, source FROM {_T} WHERE entry_price IS NULL "
+            f"AND date >= %s AND date <= %s ORDER BY date", (since, d)) or []
+    except Exception as e:
+        print(f"[picks] shadow read failed: {str(e)[:70]}")   # ASCII
+        return {"ok": False, "error": str(e)[:70]}
+
+    filled = 0
+    for r in rows:
+        code, sig = str(r.get("code")), str(r.get("date"))[:10]
+        src = str(r.get("source"))
+        try:
+            nxt = _trading_day_after(sig, 1)
+            if not nxt:
+                continue
+            q = db.fetch_one(
+                "SELECT open FROM backtest_prices WHERE code=%s AND date=%s", (code, nxt))
+            entry = _f((q or {}).get("open"))
+            if not entry or entry <= 0:
+                continue
+            sets = {"entry_price": entry}
+            for n in HOLDS:
+                td = _trading_day_after(sig, n)
+                if not td:
+                    continue
+                c = db.fetch_one(
+                    "SELECT close FROM backtest_prices WHERE code=%s AND date=%s", (code, td))
+                close = _f((c or {}).get("close"))
+                if close and close > 0:
+                    sets[f"t{n}_pct"] = round((close / entry - 1) * 100, 2)
+            cols = ", ".join(f"{k}=%s" for k in sets)
+            db.execute(f"UPDATE {_T} SET {cols} WHERE date=%s AND code=%s AND source=%s",
+                       tuple(sets.values()) + (sig, code, src))
+            filled += 1
+        except Exception as e:
+            print(f"[picks] shadow {code} failed: {str(e)[:70]}")
+    return {"ok": True, "date": d, "filled": filled, "checked": len(rows)}
+
+
+def compare(days: int = 60) -> Dict:
+    """**信源横向对比**：各 source 的样本数、胜率、均值（按 T+1/T+3/T+5）。
+
+    只统计**已有 entry_price 且对应持有期有值**的行（未到期的自然缺席）。
+    ⚠️ 样本 < 5 时明确标 `thin=True`，避免拿 2~3 笔当结论。
+    """
+    ensure_table()
+    d = datetime.now(_BJ).strftime("%Y-%m-%d")
+    since = (datetime.strptime(d, "%Y-%m-%d") - timedelta(days=max(1, int(days)))
+             ).strftime("%Y-%m-%d")
+    try:
+        rows = db.fetch(f"SELECT * FROM {_T} WHERE date >= %s", (since,)) or []
+    except Exception as e:
+        print(f"[picks] compare read failed: {str(e)[:70]}")
+        return {"ok": False, "error": str(e)[:70], "rows": []}
+
+    out = []
+    for src in SOURCES:
+        g = [x for x in rows if str(x.get("source")) == src]
+        if not g:
+            continue
+        item = {"source": src, "label": _SOURCE_CN.get(src, src), "n": len(g)}
+        for n in HOLDS:
+            vals = [_f(x.get(f"t{n}_pct")) for x in g]
+            vals = [v for v in vals if v is not None]
+            if not vals:
+                item[f"t{n}"] = None
+                continue
+            win = sum(1 for v in vals if v > 0)
+            item[f"t{n}"] = {
+                "n": len(vals),
+                "win_rate": round(win / len(vals) * 100, 1),
+                "mean": round(sum(vals) / len(vals), 2),
+                "median": round(sorted(vals)[len(vals) // 2], 2),
+                "thin": len(vals) < 5,
+            }
+        adopted = [x for x in g if _i(x.get("adopted"))]
+        item["n_adopted"] = len(adopted)
+        out.append(item)
+
+    return {
+        "ok": True,
+        "since": since, "days": days, "n_rows": len(rows),
+        "rows": out,
+        "note": ("各信源的选股结果**只记账、不参与决策**。收益口径=信号日次日开盘买入，"
+                 "T+N 收盘卖出；样本 <5 标 thin（不可当结论）。"
+                 "⚠️ 未扣交易成本，也未做 bootstrap 显著性检验。"),
+    }

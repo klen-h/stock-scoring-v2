@@ -3322,6 +3322,21 @@ def watch_radar_rotation_list(day: str = Query(None, description="YYYY-MM-DD，�
             "targets": wr.rotation_targets(day)}
 
 
+# ══════════════════════════════════════════════════════════════════════════
+#  选股信号统一台账（★ 2026-12-13，只记账不决策；供"哪个信源有用"横向对比）
+# ══════════════════════════════════════════════════════════════════════════
+@router.get("/pick-signals/compare")
+def pick_signals_compare(days: int = Query(60, ge=1, le=365,
+                                           description="回溯天数")):
+    """各选股信源的胜率/均值对比（题材候选 vs 建仓计划 vs 手工）。
+
+    ⚠️ 只读小表 + 只读聚合，无外呼 ⇒ 匿名可读。
+    ⚠️ 口径：收益 = 信号日**次日开盘**买入、T+N 收盘卖出；样本 <5 标 thin。
+    """
+    from app import pick_signals as ps
+    return ps.compare(days)
+
+
 @router.post("/watch-radar/scan")
 def watch_radar_scan(push: bool = Query(False, description="是否真推企微（手动调试默认不推）")):
     """手动扫一次（盘后调试用）。**默认不推送**，避免调试时吵到自己。"""

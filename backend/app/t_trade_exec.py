@@ -1007,6 +1007,26 @@ def auto_build_plans(day: str = None, top: int = None,
     if built:
         print(f"[t-trade] auto_plan {d}: built {len(built)} "
               f"(cand {len(scored)} / drop {dropped})")
+        # ★ 2026-12-13：同步进**统一选股台账**（与题材候选池同一张表，可横向对比）。
+        #   fail-soft：台账失败不影响建计划本身；dry_run 不写（避免污染）。
+        if not dry_run:
+            try:
+                from app import pick_signals as ps
+                ps.record(d, "build_plan", [{
+                    "code": b.get("code"), "name": b.get("name"),
+                    "reason": (f"ratio排序 · 距买点 {b.get('dist_pct')}% · "
+                               f"期望 {b.get('expect_pct')}%"),
+                    "detail": json.dumps({
+                        "buy_price": b.get("buy_price"),
+                        "stop_loss": b.get("stop_loss"),
+                        "target": b.get("target"),
+                        "support_type": b.get("support_type"),
+                        "dist_pct": b.get("dist_pct"),
+                        "expect_pct": b.get("expect_pct"),
+                    }, ensure_ascii=False),
+                } for b in built])
+            except Exception as e:
+                print(f"[t-trade] pick_signals record failed: {str(e)[:70]}")
     return {"ok": True, "date": d, "built": built,
             "candidates": len(scored), "dropped": dropped, "top": limit,
             "note": "只建计划不建仓；价格到买点才自动建模拟底仓"}

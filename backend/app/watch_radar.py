@@ -274,6 +274,7 @@ def sync_rotation(day: str = None) -> Dict:
         return {"ok": True, "date": d, "stored": 0, "note": "当日无高置信候选"}
     exp = _expire_date(d)
     stored = 0
+    picks: List[Dict] = []          # ★ 同步进 pick_signals 的台账项
     for x in items[:ROTATION_MAX]:
         code = str(x.get("code") or "")[:6]
         if not code:
@@ -304,8 +305,22 @@ def sync_rotation(day: str = None) -> Dict:
                 "created_at": _now(),
             }, ["date", "code"])
             stored += 1
+            picks.append({
+                "code": code, "name": x.get("name") or "",
+                "reason": f"{_reason} · {x.get('plate') or ''}"
+                          f"/{x.get('plate_stage_cn') or ''}/{x.get('phase_cn') or ''}",
+                "detail": json.dumps({"priority": x.get("priority")},
+                                     ensure_ascii=False),
+            })
         except Exception as e:
             print(f"[watch-radar] rotation upsert {code} failed: {str(e)[:60]}")
+    # ★ 2026-12-13：同步进**统一选股台账**（供各信源横向对比，只记账不决策）。
+    #   fail-soft：台账写失败绝不影响盯盘清单本身。
+    try:
+        from app import pick_signals as ps
+        ps.record(d, "rotation_high_conf", picks, expire_date=exp)
+    except Exception as e:
+        print(f"[watch-radar] pick_signals record failed: {str(e)[:70]}")
     return {"ok": True, "date": d, "expire_date": exp,
             "stored": stored, "n_high_conf": len(items)}
 

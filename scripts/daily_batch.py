@@ -888,8 +888,16 @@ def task_watch_rotation():
     if r.get("note"):
         return f"候选池盯盘: {d} {r['note']}"
     sh = wr.update_rotation_shadow(day=d)
+    # ★ 2026-12-13：统一选股台账的影子跟踪（各信源共用同一套口径）
+    ps_msg = ""
+    try:
+        from app import pick_signals as ps
+        s2 = ps.update_shadow(day=d)
+        ps_msg = f" · 台账补价 {s2.get('filled', 0)} 只"
+    except Exception as e:
+        ps_msg = f" · 台账WARN {str(e)[:40]}"
     return (f"候选池盯盘: {d} 写入 {r.get('stored')} 只 "
-            f"（到期 {r.get('expire_date')}）· 影子补价 {sh.get('filled', 0)} 只")
+            f"（到期 {r.get('expire_date')}）· 影子补价 {sh.get('filled', 0)} 只{ps_msg}")
 
 
 def task_earnings_pressure():
