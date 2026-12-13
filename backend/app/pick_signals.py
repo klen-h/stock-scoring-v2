@@ -25,12 +25,14 @@ from __future__ import annotations
 【写入点（新增信源只要调 record() 即可）】
   · `watch_radar.sync_rotation`     → source='rotation_high_conf'
   · `t_trade_exec.auto_build_plans` → source='build_plan'
+  · `events.signal.record_event_snapshot` → source='e2_wide_base'（★ 2026-12-13，持 20 日）
   · 未来战法                       → source='strategy_<name>'
 
 ★ 预登记声明：本表**只记账、不参与任何决策**（不改评分/不进闸门/不碰模拟盘）。
   它的价值是"事后能算清谁有用"，而不是"自动按它下单"。
 ================================================================================
 """
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
@@ -41,15 +43,27 @@ _READY = False
 _BJ = timezone(timedelta(hours=8))
 
 # 信源白名单（新增信源在此登记，避免拼写漂移导致统计分裂）
-SOURCES = ("rotation_high_conf", "build_plan", "manual")
+SOURCES = ("rotation_high_conf", "build_plan", "manual", "e2_wide_base")
 _SOURCE_CN = {
     "rotation_high_conf": "题材候选(高置信)",
     "build_plan": "建仓计划",
     "manual": "手工登记",
+    # ★ 2026-12-13（`PLAN_E2_DECISION_CHAIN` v1.0，用户"E2 进决策链"）：
+    #   E2 政策脉冲 ⇒ **宽基择时**（持 20 日）。它不是个股信源，跟着比是为回答
+    #   "宽基择时 vs 选股，谁的超额更高"，而不是把它混进选股池。
+    "e2_wide_base": "E2宽基择时",
 }
 
 # 影子跟踪持有期（交易日）
 HOLDS = (1, 3, 5)
+# ★ 按信源追加持有期：E2 的口径是 **T+20**（与 `event_edge_check` / `realindex_check` 全部
+#   验证一致）；个股类仍是 T+1/3/5。混用会把 E2 的收益记到错误的窗口上。
+_HOLDS_EXTRA = {"e2_wide_base": (20,)}
+
+# ★ code 形态（2026-12-13 扩展）：个股 = 6 位数字；**指数/ETF = sh|sz + 6 位**。
+#   起因：E2 的影子标的只能用指数（本地无 ETF 价格，见 `PLAN_E2_DECISION_CHAIN §3`），
+#   而 `backtest_prices` 里指数就是 `sh000852` 这种带前缀的形态。
+_CODE_RE = re.compile(r"^(?:(?:sh|sz)\d{6}|\d{6})$")
 
 
 def ensure_table() -> None:
@@ -69,12 +83,19 @@ def ensure_table() -> None:
             adopted_at TEXT,
             entry_price REAL,
             latest_price REAL,
-            t1_pct REAL, t3_pct REAL, t5_pct REAL,
+            t1_pct REAL, t3_pct REAL, t5_pct REAL, t20_pct REAL,
             status TEXT DEFAULT 'pending',
             created_at TEXT,
             PRIMARY KEY (date, code, source)
         )
     """)
+    # 老表补列（`CREATE IF NOT EXISTS` 不会给已存在的表加列）
+    # ⚠️ 用 `continue` 而不是 `pass`：卫生门 GUARDRAILS #11 禁「except 体只有 pass」。
+    for _col, _ddl in (("t20_pct", "REAL"),):
+        try:
+            db.execute(f"ALTER TABLE {_T} ADD COLUMN {_col} {_ddl}")
+        except Exception:
+            continue      # 列已存在 ⇒ 跳过这一列
     _READY = True
 
 
@@ -114,8 +135,8 @@ def record(day: str, source: str, items: List[Dict],
         if not isinstance(x, dict):
             skipped += 1
             continue
-        code = str(x.get("code") or "")[:6]
-        if not code or not code.isdigit():
+        code = str(x.get("code") or "")[:8]
+        if not _CODE_RE.match(code):
             skipped += 1
             continue
         try:
@@ -132,7 +153,7 @@ def record(day: str, source: str, items: List[Dict],
                 "adopted": _i(old.get("adopted")),
                 "adopted_at": old.get("adopted_at"),
                 "entry_price": None, "latest_price": None,
-                "t1_pct": None, "t3_pct": None, "t5_pct": None,
+                "t1_pct": None, "t3_pct": None, "t5_pct": None, "t20_pct": None,
                 "status": "adopted" if _i(old.get("adopted")) else "pending",
                 "created_at": datetime.now(_BJ).strftime("%Y-%m-%d %H:%M:%S"),
             }, ["date", "code", "source"])
@@ -157,20 +178,29 @@ def _trading_day_after(day: str, n: int) -> Optional[str]:
         return None
 
 
-def update_shadow(day: str = None, limit_days: int = 30) -> Dict:
-    """补影子跟踪：入场价（次日开盘）+ T+1/T+3/T+5 收益。
+def update_shadow(day: str = None, limit_days: int = 45) -> Dict:
+    """补影子跟踪：入场价（次日开盘）+ 各持有期收益（个股 T+1/3/5，E2 T+20）。
 
     ⚠️ 口径：入场 = 信号日**次日开盘**（`backtest_prices.open`），与回测一致；
        取不到 open 就留 NULL，**不拿收盘价冒充**。
-    只处理最近 `limit_days` 天内、entry_price 还空着的行（老数据不追）。
+    只处理最近 `limit_days` 天内的行（老数据不追）。
+
+    ★★ 2026-12-13 修一个会**静默失效**的 bug（加 T+20 后暴露）：
+      原查询只捞 `entry_price IS NULL` 的行 —— 一旦入场价填上，该行**永不再被访问**
+      ⇒ 个股 T+1/3/5 恰好一次就齐（所以以前没暴露），但 **T+20 要等 20 个交易日，
+      那时 entry_price 早已非空 ⇒ `t20_pct` 永远是 NULL**（影子台账悄悄失效）。
+      现在改为「入场价缺失 **或** T+20 缺失」都要重访，已到期的值重复计算幂等（同值覆盖）。
+      `limit_days` 30 → **45**：20 个交易日 ≈ 28 自然日，30 天窗口没有任何余量。
     """
     ensure_table()
     d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
     since = (datetime.strptime(d, "%Y-%m-%d") - timedelta(days=limit_days)).strftime("%Y-%m-%d")
     try:
         rows = db.fetch(
-            f"SELECT date, code, source FROM {_T} WHERE entry_price IS NULL "
-            f"AND date >= %s AND date <= %s ORDER BY date", (since, d)) or []
+            f"SELECT date, code, source, entry_price FROM {_T} "
+            f"WHERE date >= %s AND date <= %s "
+            f"AND (entry_price IS NULL OR t20_pct IS NULL) ORDER BY date",
+            (since, d)) or []
     except Exception as e:
         print(f"[picks] shadow read failed: {str(e)[:70]}")   # ASCII
         return {"ok": False, "error": str(e)[:70]}
@@ -183,13 +213,16 @@ def update_shadow(day: str = None, limit_days: int = 30) -> Dict:
             nxt = _trading_day_after(sig, 1)
             if not nxt:
                 continue
-            q = db.fetch_one(
-                "SELECT open FROM backtest_prices WHERE code=%s AND date=%s", (code, nxt))
-            entry = _f((q or {}).get("open"))
+            sets = {}
+            entry = _f(r.get("entry_price"))
             if not entry or entry <= 0:
-                continue
-            sets = {"entry_price": entry}
-            for n in HOLDS:
+                q = db.fetch_one(
+                    "SELECT open FROM backtest_prices WHERE code=%s AND date=%s", (code, nxt))
+                entry = _f((q or {}).get("open"))
+                if not entry or entry <= 0:
+                    continue
+                sets["entry_price"] = entry
+            for n in HOLDS + _HOLDS_EXTRA.get(src, ()):
                 td = _trading_day_after(sig, n)
                 if not td:
                     continue
@@ -198,6 +231,8 @@ def update_shadow(day: str = None, limit_days: int = 30) -> Dict:
                 close = _f((c or {}).get("close"))
                 if close and close > 0:
                     sets[f"t{n}_pct"] = round((close / entry - 1) * 100, 2)
+            if not sets:
+                continue
             cols = ", ".join(f"{k}=%s" for k in sets)
             db.execute(f"UPDATE {_T} SET {cols} WHERE date=%s AND code=%s AND source=%s",
                        tuple(sets.values()) + (sig, code, src))
@@ -229,7 +264,7 @@ def compare(days: int = 60) -> Dict:
         if not g:
             continue
         item = {"source": src, "label": _SOURCE_CN.get(src, src), "n": len(g)}
-        for n in HOLDS:
+        for n in HOLDS + _HOLDS_EXTRA.get(src, ()):
             vals = [_f(x.get(f"t{n}_pct")) for x in g]
             vals = [v for v in vals if v is not None]
             if not vals:

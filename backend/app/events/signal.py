@@ -48,6 +48,7 @@
   record_event_snapshot() 盘后落库 market_events（供未来实盘样本复核）
 ================================================================================
 """
+import json
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -336,10 +337,50 @@ def record_event_snapshot(date: str = None) -> int:
               ev["limit_up_ma20"], data_date))
         print(f"[events] {d} 事件快照已落库"
               f"（E2={ev['e2_policy_surge']}, E4={ev['e4_limit_surge']}, data_date={data_date}）")
+        _record_wide_base(d, ev)
         return 1
     except Exception as e:
         print(f"[events] 落库失败: {e}")
         return 0
+
+
+def _record_wide_base(d: str, ev: dict) -> None:
+    """★ 2026-12-13（`PLAN_E2_DECISION_CHAIN` v1.0）：E2 触发 ⇒ 宽基择时进**影子台账**。
+
+    ★ 为什么记**指数** `sh000852` 而不是 ETF `512100`：本地**没有 ETF 价格**
+      （`backtest_prices` 无 `sh512100`；zzshare 日线是纯个股，51/15 前缀 0 行）
+      ⇒ 若记 512100，`pick_signals.update_shadow` 永远取不到入场价，会**静默不结算**。
+      `sh000852` 正是 `event_realindex_check.py` 当初算 +2.46pp 用的同一标的，
+      **与验证口径完全一致**。⚠️ ETF 跟踪误差/申赎价差未扣，已在展示层披露。
+
+    ★ 幂等：`record()` 按 (date, code, source) 覆盖，日批重跑不重复计数。
+    ★ fail-soft：台账失败绝不影响事件落库（台账只记账、不参与决策）。
+    """
+    if not ev.get("e2_policy_surge"):
+        return
+    try:
+        from app import pick_signals as ps
+        ps.record(d, "e2_wide_base", [{
+            "code": "sh000852",
+            "name": "中证1000(指数口径)",
+            "reason": ("E2 政策脉冲：涨家数占比 %s、涨停 %s 家"
+                       % (ev.get("up_ratio"), ev.get("limit_up"))),
+            "detail": json.dumps({
+                "signal": "E2",
+                "target_etf": "512100",
+                "index_code": "sh000852",
+                "hold_days": 20,
+                "entry": "T+1 开盘",
+                "exit": "T+20 收盘",
+                "up_ratio": ev.get("up_ratio"),
+                "limit_up": ev.get("limit_up"),
+                "limit_up_ratio": ev.get("limit_up_ratio"),
+                "quotes_stale": ev.get("quotes_stale"),
+                "data_date": d,
+            }, ensure_ascii=False),
+        }])
+    except Exception as e:
+        print(f"[events] E2 影子台账写入失败（忽略）: {str(e)[:70]}")     # ASCII（铁律⑥）
 
 
 def event_summary_line() -> str:

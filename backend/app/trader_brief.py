@@ -982,6 +982,96 @@ _REGIME_STANCE = {
 _MERGED_CAP = 10      # 合并买入清单上限
 
 
+# ★★ 2026-12-13（`PLAN_E2_DECISION_CHAIN` v1.0；用户"E2 进决策链"）：
+#   E2 政策脉冲 ⇒ **宽基择时**建议（事件日次日开盘买、持 20 日）。
+#
+# 【为什么是宽基，不是个股】E2 的全部证据都长在"买宽基持 20 日"这个口径上：
+#   中证1000 扣双边 0.3% 成本 **+2.46pp**（P=0.0012，n=143 事件日 / 60 独立簇）。
+#   而"防御态内把个股仓位 0.5→1.0"只有 31 簇、效应 0.69pt、噪声 3.35pt ⇒
+#   t≈1.1、功效 20% ⇒ 同日已被否决（`PLAN_REGIME_E2_RELEASE`）。
+#   把宽基证据挪去背书个股 = 换口径，不成立。
+#
+# 【硬边界】只解禁**宽基**；不改 regime 状态、不改战法准入、不改个股评分/仓位。
+#   个股在防御市**仍然全禁**，这条不能松。
+#
+# 【数据面】本地无 ETF 价格（`backtest_prices` 无 sh512100），影子跟踪用**指数**
+#   `sh000852`（与 `event_realindex_check.py` 算 +2.46pp 的同一标的）；
+#   ETF 跟踪误差未扣，展示层必须披露。
+_WIDE_BASE_REVIEW_N = 5      # 实盘触发 ≥5 次才够格做实盘复核（PLAN §4.3）
+
+# ETF ↔ 用于影子跟踪的指数（`backtest_prices` 里只存在后者）
+_ETF_INDEX = {
+    "512100": ("sh000852", "中证1000"),
+    "510500": ("sh000905", "中证500"),
+    "159915": ("sz399006", "创业板指"),
+}
+
+
+def _e2_live_n() -> int:
+    """实盘 E2 触发次数（`market_events`）。失败返回 0 ⇒ 文案标"未复核"（宁保守）。"""
+    try:
+        from app.database import db
+        r = db.fetch_one(
+            "SELECT COUNT(*) AS n FROM market_events WHERE e2_policy_surge=1")
+        return int((r or {}).get("n") or 0)
+    except Exception:
+        return 0
+
+
+def _wide_base_advice(ev: dict) -> dict:
+    """E2 触发 ⇒ 宽基择时决策条目；未触发返回 `{}`（前端不渲染该块）。
+
+    ⚠️ 本函数只产出**建议条目**，不修改 regime/准入/评分 —— 见上方硬边界。
+    """
+    try:
+        if not (ev or {}).get("e2_policy_surge"):
+            return {}
+        from app.events.signal import EXEC_STATS
+        targets = []
+        for t in (EXEC_STATS.get("targets") or []):
+            etf = str(t.get("etf") or "")
+            idx = _ETF_INDEX.get(etf)
+            if not idx:
+                continue
+            targets.append({
+                "name": t.get("name"), "etf": etf,
+                "index_code": idx[0], "index_name": idx[1],
+                "net_edge_pp": t.get("net_edge"), "p": t.get("p"), "n": t.get("n"),
+            })
+        if not targets:
+            return {}
+        hold = int(EXEC_STATS.get("hold_days") or 20)
+        live_n = _e2_live_n()
+        _ur = ev.get("up_ratio")
+        _ur_s = ("%.0f%%" % (_ur * 100)) if isinstance(_ur, (int, float)) else "—"
+        return {
+            "active": True,
+            "signal": "E2 政策脉冲",
+            "trigger": ("涨家数占比 %s · 涨停 %s 家（比例阈值 ≥2.0%%）"
+                        % (_ur_s, ev.get("limit_up"))),
+            "primary": targets[0],
+            "targets": targets,
+            "hold_days": hold,
+            "cost_pct": EXEC_STATS.get("cost_pct"),
+            "action": ("事件日「次日开盘」买入，持有 %d 个交易日，T+%d 收盘卖出"
+                       % (hold, hold)),
+            "stop_rule": "不设止损（实测 −7% 止损为负贡献 −0.22pp）",
+            "scope": "只解禁宽基指数；个股战法准入不变（防御市仍禁新开个股仓）",
+            "live_n": live_n,
+            "review": (("实盘触发 %d 次（< %d）⇒ 尚未复核，以下为历史统计"
+                        % (live_n, _WIDE_BASE_REVIEW_N))
+                       if live_n < _WIDE_BASE_REVIEW_N else
+                       ("实盘触发 %d 次 ⇒ 已达复核门槛，须按 PLAN §4.3 复核后保留/撤下"
+                        % live_n)),
+            "disclaimer": ("历史统计参考，非投资建议；ETF 有跟踪误差与申赎价差，"
+                           "净超额按指数口径计算、未扣跟踪误差"),
+            "plan": "docs/plans/PLAN_E2_DECISION_CHAIN.md",
+        }
+    except Exception as e:
+        print(f"[trader_brief] wide_base failed: {str(e)[:70]}")         # ASCII（铁律⑥）
+        return {}
+
+
 def _merged_buy_list(whitelist_cn: list) -> list:
     """★ 2026-09-27：**合并买入清单** —— 只收「闸门三条件全就绪（ready==3）」的个股。
 
@@ -1113,6 +1203,20 @@ def build_decision_card(refresh: bool = False) -> dict:
     data = collect_brief_data("premarket")
     reg = (data.get("regime") or {}).get("state") or "unknown"
     stance = _REGIME_STANCE.get(reg) or ("数据不足", "—", "—", "市况未判定，观望")
+
+    # ★ 2026-12-13：E2 宽基择时（**决策链条目**，`PLAN_E2_DECISION_CHAIN` v1.0）
+    #   只新增建议条目 + 改防御档**文案**；`how_much` 的百分比一个字不动
+    #   （E2 的效应量在宽基口径上才够，个股仓位口径同日已被否决）。
+    _ev = {}
+    try:
+        from app.events.signal import get_event_signal
+        _ev = get_event_signal() or {}
+    except Exception as e:
+        print(f"[trader_brief] event signal failed: {str(e)[:70]}")      # ASCII（铁律⑥）
+    wide_base = _wide_base_advice(_ev)
+    if wide_base.get("active") and reg in ("defensive", "neutral_bearish"):
+        stance = (stance[0], stance[1], stance[2],
+                  stance[3] + "；⚠️ E2 政策脉冲已触发 ⇒ 仅宽基可择时建仓（个股仍禁）")
 
     # 市场环境温度（/market/temperature 同源：全市场实时缓存计算；独立于两融情绪温度计）
     temp = None
@@ -1575,8 +1679,10 @@ def build_decision_card(refresh: bool = False) -> dict:
                           if _crowded else None),
         # ★ 2026-09-27：`merged` = 合并买入清单（战法命中个股 × 闸门就绪度）。
         #   与 `whitelist`（仅战法名）/`candidates`（仅评分 Top3）并存，前端可择优渲染。
+        # ★ 2026-12-13：`wide_base` = E2 宽基择时（未触发为 None ⇒ 前端不渲染）。
+        #   它是**决策链条目**（进"买什么"），不是展示项；口径与回滚见 PLAN_E2_DECISION_CHAIN。
         "do": {"whitelist": wl, "candidates": candidates, "avoid": avoid,
-               "merged": merged},
+               "merged": merged, "wide_base": (wide_base or None)},
         "how_much": {"total_cap": stance[1], "single_cap": stance[2]},
         "if_wrong": {"stop_rule": stop_rule, "retreating": retreating},
         # ★ 负面清单（今天要避开的）；空数组 ⇒ 前端不渲染该块
