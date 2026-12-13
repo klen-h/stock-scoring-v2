@@ -400,6 +400,13 @@ def compute(days: int = 7, day: str = None) -> Dict:
 
     返回 `{ok, scanned, saved, dates, per_day, error}`。
     """
+    # ★★ 2026-12-13 修既有 bug：本函数内 L480 会给 `_last_error` **赋值**，
+    #   但缺 `global` 声明 ⇒ Python 把该名字当成**局部变量** ⇒ L428/L483 一读就
+    #   `UnboundLocalError: cannot access local variable '_last_error'`。
+    #   触发条件极隐蔽：**抓取范围内只要有一天返回 None（周末/节假日）就崩**，
+    #   数据其实已入库，但 `compute()` 返回值全丢 ⇒ 调用方看到的是"失败"。
+    #   实测（2026-12-13 回补 2026-10）：10-31/11-01 是周末 ⇒ 每次必抛。
+    global _last_error
     ensure_tables()
     explicit_day = bool(day)
     end = (str(day)[:10] if day else

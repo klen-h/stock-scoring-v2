@@ -105,9 +105,18 @@ def _window(days: int) -> tuple:
         newest = _day(r.get("d")) if r else None
     except Exception as e:
         print(f"[hotspot] newest date query failed: {str(e)[:60]}")
+    # ★★ 2026-12-13：取**两类快讯里最早的**，不能只看 flash_news ——
+    #   `jin10_tidy_news` 已回补到 2026-07-01（上游 `date=` 接口支持历史），
+    #   只锚 flash_news 的 10-17 会让页面窗口说明低估、并浪费已回补的数据。
     try:
-        r = db.fetch_one("SELECT MIN(time) d FROM flash_news")
-        news_start = _day(r.get("d")) if r else None
+        cand = []
+        for sql in ("SELECT MIN(time) d FROM flash_news",
+                    "SELECT MIN(date) d FROM jin10_tidy_news"):
+            r = db.fetch_one(sql)
+            if r and r.get("d"):
+                cand.append(_day(r.get("d")))
+        cand = [x for x in cand if x]
+        news_start = min(cand) if cand else None
     except Exception as e:
         print(f"[hotspot] news start query failed: {str(e)[:60]}")
     if not newest:

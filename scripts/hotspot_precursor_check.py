@@ -110,11 +110,19 @@ def build_dataset():
         return [], {"error": "缺少 n_days=1 数据，无法还原题材单日收益"}
 
     # ③ 快讯（与线上同一口径：只匹配标题、排除汇总类）
+    # ★★ 2026-12-13：起点取**两类快讯里最早的那个**，不能只看 flash_news。
+    #   `jin10_tidy_news` 已回补到 2026-07-01（上游 `date=` 接口支持历史），
+    #   若仍锚在 flash_news 的 10-17，回补的三个月等于没用上。
     news_start = "2026-10-17"
     try:
-        r = db.fetch_one("SELECT MIN(time) d FROM flash_news")
-        if r and r.get("d"):
-            news_start = str(r.get("d"))[:10]
+        cand = []
+        for sql in ("SELECT MIN(time) d FROM flash_news",
+                    "SELECT MIN(date) d FROM jin10_tidy_news"):
+            r = db.fetch_one(sql)
+            if r and r.get("d"):
+                cand.append(str(r.get("d"))[:10])
+        if cand:
+            news_start = min(cand)
     except Exception as e:
         # GUARDRAILS #11：except 处理体不允许只有 pass（静默吞错无法排查）
         print(f"[precursor] news start query failed, fallback {news_start}: {str(e)[:60]}")
