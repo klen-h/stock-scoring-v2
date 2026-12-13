@@ -23,9 +23,15 @@
 
 【结构化约定（本模块与三个脚本的契约）】
   脚本加 `--json` ⇒ 在**人类可读输出的末尾追加一行 JSON**（不改变默认行为、不抑制正文）：
-    {"script": "<名>", "verdict": "PASS|FAIL|PARTIAL|INSUFFICIENT|ERROR",
+    {"script": "<名>", "verdict": "PASS|FAIL|PARTIAL|INSUFFICIENT|SKIPPED|ERROR",
      "n": <当前样本数>, "need": <门槛>, "unit": "<单位>", "detail": "<一句话>"}
   本模块取**最后一行 `{...}`** 解析（脚本正文/警告照常打印，人跑 `--json` 也看得懂）。
+
+  ★ 2026-12-13 新增 `SKIPPED` 语义（B5 收口）：脚本依赖**本地大库**（gitignore，线上没有）
+    时，由本模块在**启动前**判定并直接返回 SKIPPED，**不跑脚本**。为什么必须新增一个
+    verdict 而不是复用 INSUFFICIENT：INSUFFICIENT 的措辞是"样本不足"，会把
+    "环境缺失"伪装成"还没攒够数据"，让人以为再等等就有了（2026-10-14 已踩过一次）。
+    SKIPPED 与 INSUFFICIENT 一样**不推送**（同属"没有结论"），但月度报告里措辞不同、可区分。
 ================================================================================
 """
 import json
@@ -38,6 +44,26 @@ BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(BACKEND_DIR))
 REPORT_TAG = "verify_monthly"
 RUN_TIMEOUT = 900          # 单脚本上限 15 分钟（月度任务；实测三者合计 <1 分钟）
+
+# ══════════════════════════════════════════════════════════════════════════
+# ★★ 2026-12-13（PLAN_NEXT §B5 收口）：依赖**本地大库**的脚本，线上环境判 SKIPPED
+# ══════════════════════════════════════════════════════════════════════════
+# 背景（每月在产生误导数字）：这两个脚本的价格源优先用本地 `data/zzshare_daily.db`
+#   （4.2GB，gitignore）——Render 上**不存在** ⇒ 自动退回 `pack_source` 数据包。
+#   备源本身有覆盖率门保护（覆盖不足禁止 KILL），但**覆盖率够高时仍会 emit 一条
+#   PARTIAL**，而它的数字与本地 428 日定案口径（`PLAN_LHB_BACKFILL.md` §9）**不同**。
+#   ⇒ 月度企微/报告里出现"两套龙虎榜结论"，用户无法判断该信哪一条。
+#
+# 处置（方案①：注册表加显式 skip）：
+#   · 库存在 ⇒ 正常跑（本地全口径，复检有意义）；
+#   · 库缺失 ⇒ **不跑**，直接 SKIPPED + 明确 detail，绝不产出备源口径的数字。
+#   ⚠️ 为什么不是"直接删注册"：删了就等于这两个假设**重新变成没人跑的白等**，
+#      与 truthiness 纪律相反。保留注册 + 环境判定，才能在本地跑出定案复检。
+#   ⚠️ 根治（方案③）是 `PLAN_NEXT §B5` 的"裁剪版数据 → Pages → Render"立项，仍未做。
+_LOCAL_DB_REQUIRED = {
+    "lhb_edge_check": "data/zzshare_daily.db",
+    "lhb_executability_check": "data/zzshare_daily.db",
+}
 
 # (脚本名, 中文说明, 预登记门槛, 单位)
 SCRIPTS = (
@@ -138,13 +164,21 @@ SCRIPTS = (
     #   理由（环境错配，不是判据问题）：本模块的 `run_monthly` 由**日批在 Render 上**调用，
     #   而该脚本依赖本地回填库 `backend/data/mf_edge_daily.db`（~300MB，**gitignore**）
     #   ⇒ 线上拿不到 ⇒ 会报**假 INSUFFICIENT**（措辞"样本不足"，实为环境缺失）—— 月度报告
-    #   误导 > 收益。同因，两个 LHB 脚本（依赖本地 4.2GB `data/zzshare_daily.db`）也**不注册**。
     #   判据与结论已冻结/落档（`PLAN_MAINFORCE_EDGE.md` §4/§9/§11：T+5/T+10/T+20 三 PARTIAL），
     #   需要复跑时**在持有本地库的环境手动跑**（脚本 `--json` 契约已备）。
     #   若要恢复自动化：先做 `PLAN_NEXT §B5` 的"裁剪版数据 → Pages → Render"立项。
+    #
+    # ★★ 勘误（2026-12-13，B5 收口时查明）：**两个 LHB 脚本其实一直在 SCRIPTS 里**
+    #   （见上方 `lhb_edge_check` / `lhb_executability_check` 两行 + `_LOCAL_DB_REQUIRED`）。
+    #   原文那句"两个 LHB 脚本也**不注册**"是**错的**，且这个错误注释挂了两个月 ——
+    #   危害在于：谁都以为线上没跑，实际线上每月都在跑，跑的是 pack 备源口径（数字与定案不同）。
+    #   现在改为"注册保留 + 环境判定"：线上 SKIPPED（不产数字）、本地全口径正常复检。
+    #   ★ 教训：**注释里的"不注册"不能当运行事实读，必须看 SCRIPTS 元组本身。**
 )
-# 视为"有结论"的 verdict（除 INSUFFICIENT 外都值得让用户知道；ERROR 属运维信号也要推）
-_NO_VERDICT = {"", "INSUFFICIENT", None}
+# 视为"有结论"的 verdict（除 INSUFFICIENT / SKIPPED 外都值得让用户知道；ERROR 属运维信号也要推）
+#   ★ SKIPPED 与 INSUFFICIENT 同属"没有结论"⇒ 不推企微（月月推"跳过了"同样是噪音），
+#     但落库的月度报告里措辞不同，能区分"环境缺失"与"样本不足"。
+_NO_VERDICT = {"", "INSUFFICIENT", "SKIPPED", None}
 
 
 def _parse(stdout: str, name: str) -> Dict:
@@ -169,6 +203,17 @@ def run_script(name: str) -> Dict:
     meta = next((s for s in SCRIPTS if s[0] == name), None)
     if not os.path.exists(path):
         return {"script": name, "verdict": "ERROR", "detail": f"脚本不存在: {path}"}
+    # ★★ 2026-12-13（B5）：本地大库缺失 ⇒ **不跑**，直接 SKIPPED。
+    #   为什么不是"跑了再说"：脚本会自动退回 pack 备源，产出**与定案不同的数字**
+    #   （覆盖率够高时甚至 emit PARTIAL），月度报告里就是两套龙虎榜结论并存。
+    #   宁可明确说"跳过了"，也不给一个口径不同的结论 —— 这是本项目"缺失≠不满足"的延伸。
+    req = _LOCAL_DB_REQUIRED.get(name)
+    if req and not os.path.exists(os.path.join(ROOT, req)):
+        return {"script": name, "verdict": "SKIPPED", "n": 0,
+                "need": meta[2] if meta else None,
+                "unit": meta[3] if meta else "",
+                "detail": (f"本地数据缺失（{req}）⇒ 跳过未跑：备源口径与定案口径"
+                           f"数字不同，不作结论（复检请在持有该库的环境跑）")}
     try:
         # ★★ 编码必须显式钉死（2026-09-30 实测踩到）：`text=True` 会用**系统默认编码**
         #   解码子进程输出 —— Windows 上是 GBK，而脚本正文/JSON 都是 UTF-8 中文
@@ -196,7 +241,10 @@ def run_script(name: str) -> Dict:
 
 def _verdict_cn(v: str) -> str:
     return {"PASS": "✓ 通过", "FAIL": "✗ 未通过", "PARTIAL": "◐ 部分达标",
-            "INSUFFICIENT": "… 样本不足", "ERROR": "⚠️ 运行异常"}.get(
+            "INSUFFICIENT": "… 样本不足",
+            # ★ 2026-12-13：与 INSUFFICIENT 刻意用不同措辞 —— 环境缺失不是"再等等就有了"
+            "SKIPPED": "⤼ 已跳过（本地数据缺失，未跑）",
+            "ERROR": "⚠️ 运行异常"}.get(
                 (v or "").upper(), v or "—")
 
 
@@ -219,14 +267,26 @@ def format_markdown(results: List[Dict]) -> str:
         name = r.get("script") or "?"
         cn = next((s[1] for s in SCRIPTS if s[0] == name), "")
         lines.append(f"**{cn or name}**（`{name}`）")
-        lines.append(f"- 判定：**{_verdict_cn(r.get('verdict'))}** {_progress(r)}")
+        # ★ SKIPPED 不显示进度：`（0/300 上榜事件）` 会被读成"还差 300 个样本"，
+        #   但真实原因是环境缺失、跑都没跑 —— 进度条在这里是误导。
+        prog = "" if (r.get("verdict") or "").upper() == "SKIPPED" else _progress(r)
+        tail = f" {prog}" if prog else ""          # 顺手修掉"**  （3/20）"的双空格
+        lines.append(f"- 判定：**{_verdict_cn(r.get('verdict'))}**{tail}")
         if r.get("detail"):
             lines.append(f"- {r['detail']}")
         lines.append("")
     done = [r for r in results if (r.get("verdict") or "") not in _NO_VERDICT]
     if not done:
-        lines.append("> 全部仍在**等样本**（样本是时钟，开发加速不了）；"
-                     "到点会自动出结论并推送，**不必人工跑**。")
+        # ★ 全 SKIPPED 与"全等样本"是两回事，尾部文案必须分开，否则又回到
+        #   "把环境缺失伪装成样本不足"的老问题。
+        skipped = [r for r in results
+                   if (r.get("verdict") or "").upper() == "SKIPPED"]
+        if skipped and len(skipped) == len(results):
+            lines.append("> 本轮**全部跳过**（本地数据缺失）—— 不是等样本，"
+                         "复检请在持有本地库的环境跑。")
+        else:
+            lines.append("> 全部仍在**等样本**（样本是时钟，开发加速不了）；"
+                         "到点会自动出结论并推送，**不必人工跑**。")
     return "\n".join(lines)
 
 
