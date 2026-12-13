@@ -188,41 +188,50 @@
         </span>
       </div>
       <template v-else>
-        <!-- ★ 2026-12-13（用户："至少一行两个"）：与个股盯盘同一套瀑布流；窄屏自动单列。 -->
+        <!-- ★ 2026-12-13（方案 B）：与个股盯盘同一套瀑布流 + 同一套卡片外壳；
+             头部字段保留候选池语义（入选理由 / 移入手动 / 到期），其余视觉与交互对齐。 -->
         <div class="md:columns-2 gap-3">
-        <div v-for="r in rotTargets" :key="r.code"
-          class="bg-card border border-emerald-500/25 rounded-lg overflow-hidden mb-3 break-inside-avoid min-w-0">
-          <!-- ★ 半宽卡片下把原来 10 个内联字段拆成两行：第一行身份/理由/操作，
-               第二行口径与价格 —— 否则在半宽里会折成三四行，比单列还难扫。 -->
-          <div class="px-2.5 py-2 text-xs cursor-pointer" @click="toggleRot(r.code)">
+        <div v-for="(r, ri) in rotTargets" :key="r.code"
+          class="bg-card border rounded-lg p-3 min-w-0 mb-3 break-inside-avoid transition-all"
+          :class="rotOpen[r.code] === false ? 'border-border' : 'border-emerald-500/25'">
+          <!-- 头部：与个股卡同样的字号/徽章口径；「收起」语义也一致（收起不挂分时，省额度） -->
+          <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
             <div class="flex items-center gap-2 flex-wrap">
-              <span class="text-muted text-[10px] shrink-0">{{ rotOpen[r.code] ? '▼' : '▶' }}</span>
-              <span class="font-bold shrink-0"><StockName :code="r.code" :name="r.name" /></span>
-              <!-- 主徽章 = 入选理由（题材启动 / 主力吸筹 / 启动+吸筹）—— 一眼知道它为什么在池里 -->
+              <button @click="toggleRot(r.code)"
+                :title="rotOpen[r.code] === false ? '盯盘：展开分时并挂盘口' : '收起：不再拉分时（省额度）'"
+                class="text-[10px] px-1.5 py-0.5 rounded border border-border text-muted hover:text-accent hover:border-accent/40 transition-colors">
+                {{ rotOpen[r.code] === false ? '▸ 盯盘' : '▾ 收起' }}
+              </button>
+              <span class="text-sm font-bold"><StockName :code="r.code" :name="r.name" /></span>
+              <!-- 主徽章 = 入选理由，候选池特有（个股卡没有这个维度） -->
               <span class="px-1.5 py-0.5 rounded text-[10px] border shrink-0 font-semibold"
                     :class="reasonCls(r.reason)">{{ r.reason || '高置信' }}</span>
-              <button type="button" @click.stop="promoteRot(r)" :disabled="promoting === r.code"
-                class="ml-auto px-2 py-0.5 rounded text-[10px] border border-border text-muted
-                       hover:text-accent hover:border-accent/40 transition-colors disabled:opacity-50 shrink-0">
+              <template v-if="snapOf(r.code)">
+                <span class="text-sm font-mono text-gray-100">{{ fmtP(snapOf(r.code).price) }}</span>
+                <span class="text-xs font-mono" :class="pctCls(chgOf(r.code))">{{ fmtPct(chgOf(r.code)) }}</span>
+              </template>
+              <span v-else class="text-[11px] text-muted">（点「扫描」取实时）</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button type="button" @click="promoteRot(r)" :disabled="promoting === r.code"
+                class="text-[10px] px-2 py-0.5 rounded border border-border text-muted
+                       hover:text-accent hover:border-accent/40 transition-colors disabled:opacity-50">
                 {{ promoting === r.code ? '…' : '移入手动' }}
               </button>
             </div>
-            <div class="flex items-center gap-x-2.5 gap-y-1 flex-wrap mt-1.5 text-[10px] text-muted">
-              <span class="shrink-0">{{ r.stage || '—' }}<template v-if="r.phase"> · 主力{{ r.phase }}</template></span>
-              <span class="truncate max-w-[88px] shrink-0" :title="r.plate">{{ r.plate }}</span>
-              <template v-if="snapOf(r.code)">
-                <span class="font-mono text-gray-200 shrink-0">{{ fmtP(snapOf(r.code).price) }}</span>
-                <span class="font-mono shrink-0" :class="pctCls(chgOf(r.code))">{{ fmtPct(chgOf(r.code)) }}</span>
-              </template>
-              <span class="shrink-0">撑 {{ r.support != null ? fmtP(r.support) : '—' }} / 阻 {{ r.resistance != null ? fmtP(r.resistance) : '—' }}</span>
-              <span class="text-muted/70 shrink-0">到期 {{ r.expire_date }}</span>
-            </div>
           </div>
-          <div v-if="rotOpen[r.code]" class="border-t border-border/30 px-2 py-2">
-            <MinuteChart :code="r.code"
-              :resistance="toNum(r.resistance)" :support="toNum(r.support)"
-              :interval-ms="chartIntervalMs" :delay-ms="0" :regime="tbRegimeLabel" @qt="onQt" />
+          <!-- 候选池特有的第二行：阶段/板块/撑阻/到期 -->
+          <div class="flex items-center gap-x-2.5 gap-y-1 flex-wrap text-[10px] text-muted">
+            <span class="shrink-0">{{ r.stage || '—' }}<template v-if="r.phase"> · 主力{{ r.phase }}</template></span>
+            <span class="truncate max-w-[88px] shrink-0" :title="r.plate">{{ r.plate }}</span>
+            <span class="shrink-0">撑 {{ r.support != null ? fmtP(r.support) : '—' }} / 阻 {{ r.resistance != null ? fmtP(r.resistance) : '—' }}</span>
+            <span class="text-muted/70 shrink-0">到期 {{ r.expire_date }}</span>
           </div>
+          <!-- ★ 公共面板：分时 + 五档盘口，与个股卡逐像素同源；错峰按候选池条数摊开 -->
+          <WatchChartPane v-if="rotOpen[r.code] !== false"
+            :code="r.code" :resistance="toNum(r.resistance)" :support="toNum(r.support)"
+            :snap="snapOf(r.code)" :interval-ms="chartIntervalMs"
+            :delay-ms="chartDelayBy(rotTargets.length, ri)" :regime="tbRegimeLabel" @qt="onQt" />
         </div>
         </div>
         <!-- 免责声明放在 columns 外，否则它自己会被当成一列内容 -->
@@ -508,53 +517,13 @@
         </span>
       </div>
 
-      <!-- ★ 2026-11-29：分时图（含 MACD 副图）+ 五档盘口移到图右侧（交易终端式竖排：
-           卖5..卖1 / 买1..买5 一条竖列，卖1买1 相邻；lg 以下盘口掉到图下方堆叠） -->
-      <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_192px] gap-x-3 gap-y-2 items-start border-t border-border/30 mt-2">
-        <div class="min-w-0">
-          <MinuteChart :code="t.code"
-            :resistance="toNum(t.resistance)" :support="toNum(t.support)"
-            :t-plan="tPlanOf(t.code)" :interval-ms="chartIntervalMs"
-            :delay-ms="chartDelay(ti)" :regime="tbRegimeLabel" @qt="onQt" />
-        </div>
-        <div v-if="snapOf(t.code) && (snapOf(t.code).asks || []).length" class="min-w-0 space-y-0.5">
-          <div class="text-[10px] text-muted">卖盘 · 压单阈值 {{ fmtVol(snapOf(t.code).wall_thr) }} 手</div>
-          <div v-for="(a, i) in asksDesc(t.code)" :key="'a' + i" class="flex items-center gap-2 text-[10px]">
-            <span class="w-6 text-muted shrink-0">卖{{ 5 - i }}</span>
-            <span class="w-16 text-right font-mono text-fall shrink-0">
-              <span v-if="levelTag(t, a[0])" class="shrink-0 px-0.5 rounded text-[9px] border"
-              :class="levelTag(t, a[0]).cls">{{ levelTag(t, a[0]).tag }}</span>
-              {{ fmtP(a[0]) }}
-            </span>
-            <div class="flex-1 h-1.5 bg-bg/60 rounded overflow-hidden">
-              <div class="h-full bg-fall/40 rounded-r"
-                :style="{ width: barW(a[1], maxVol(t.code)) }"></div>
-            </div>
-            <span class="w-[4.5rem] text-right font-mono shrink-0"
-              :class="a[1] >= (snapOf(t.code).wall_thr || 1e18) ? 'text-fall font-bold' : 'text-muted'">
-              {{ fmtVol(a[1]) }}
-            </span>
-          </div>
-          <div class="text-[10px] text-muted pt-1">买盘</div>
-          <div v-for="(b, i) in (snapOf(t.code).bids || [])" :key="'b' + i" class="flex items-center gap-2 text-[10px]">
-            <span class="w-6 text-muted shrink-0">买{{ i + 1 }}</span>
-            
-            <span class="w-16 text-right font-mono text-rise shrink-0">
-              <span v-if="levelTag(t, b[0])" class="shrink-0 px-0.5 rounded text-[9px] border"
-              :class="levelTag(t, b[0]).cls">{{ levelTag(t, b[0]).tag }}</span>
-              {{ fmtP(b[0]) }}
-            </span>
-            <div class="flex-1 h-1.5 bg-bg/60 rounded overflow-hidden">
-              <div class="h-full bg-rise/40 rounded-r"
-                :style="{ width: barW(b[1], maxVol(t.code)) }"></div>
-            </div>
-            <span class="w-[4.5rem] text-right font-mono shrink-0"
-              :class="b[1] >= (snapOf(t.code).wall_thr || 1e18) ? 'text-rise font-bold' : 'text-muted'">
-              {{ fmtVol(b[1]) }}
-            </span>
-          </div>
-        </div>
-      </div>
+      <!-- ★ 2026-12-13（方案 B）：分时图 + 五档盘口抽成公共面板，与候选池卡共用同一套视觉/交互。
+           唯一差别是错峰延迟：个股按手动清单条数摊开，候选按候选池条数摊开。 -->
+      <WatchChartPane :code="t.code"
+        :resistance="toNum(t.resistance)" :support="toNum(t.support)"
+        :t-plan="tPlanOf(t.code)" :snap="snapOf(t.code)"
+        :interval-ms="chartIntervalMs" :delay-ms="chartDelay(ti)"
+        :regime="tbRegimeLabel" @qt="onQt" />
 
       <!-- 今日已触发信号 -->
       <div v-if="sigOf(t.code).length" class="mt-3 pt-2 border-t border-border/30 space-y-1">
@@ -593,7 +562,8 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import StockName from '../components/StockName.vue'
-import MinuteChart from '../components/MinuteChart.vue'
+// ★ 2026-12-13（方案 B）：分时图 + 五档盘口的公共面板，个股卡与候选卡共用
+import WatchChartPane from '../components/WatchChartPane.vue'
 import WorkbenchTopBar from '../components/workbench/WorkbenchTopBar.vue'
 // displayMeta 导出的是 pctClass（TopicRotation 里的 pctCls 是它自己的本地函数）
 import { pctClass as pctCls, signNum, LEVEL_SOURCE, levelSourceCls } from '../composables/displayMeta'
@@ -636,11 +606,14 @@ const scanMsg = ref('')
 //   候选池是**独立通道** —— 名额独立（不挤占手动/持仓）、T+3 到期自动移出。
 //   ⚠️ 观察通道：回测仅 9 笔样本，不是买入推荐。
 const viewTab = ref('main')                 // 'main' | 'rotation'
-const rotOpen = ref({})                     // 候选卡展开状态（展开才挂分时，省额度）
+const rotOpen = ref({})                     // 候选卡**收起**状态：key 不存在 = 默认展开（与个股卡一致）
 const rotTargets = computed(() => (status.value.rotation && status.value.rotation.targets) || [])
 const rotMax = computed(() => (status.value.rotation && status.value.rotation.max) || 15)
 const rotHold = computed(() => (status.value.rotation && status.value.rotation.hold_days) || 3)
-function toggleRot(code) { rotOpen.value = { ...rotOpen.value, [code]: !rotOpen.value[code] } }
+// 默认展开：未记录/已展开 → 收起；已收起 → 展开（与个股卡的 toggleCard 语义一致）
+function toggleRot(code) {
+  rotOpen.value = { ...rotOpen.value, [code]: rotOpen.value[code] === false }
+}
 // 入选理由配色（用户："方便区分"）：启动=绿 / 吸筹=蓝 / 两者都满足=紫（实测不会出现）
 function reasonCls(reason) {
   if (reason === '启动+吸筹') return 'bg-violet-500/15 text-violet-300 border-violet-500/30'
@@ -779,10 +752,13 @@ async function pollQuotes() {
     snaps.value = cur
   } catch { /* 静默：价格轮询失败不打扰用户，等下一轮 */ }
 }
-// 第 i 张卡的启动延迟：把 N 个请求均匀摊在一个周期内（0 / T / 2T …）
+// 第 i 张卡的启动延迟：把 N 个请求均匀摊在一个周期内（0 / T / 2T …）。
+// ★ 2026-12-13（方案 B）：抽成带 n 参数供两套清单共用 —— 个股按手动清单条数，候选按候选池条数。
+function chartDelayBy(n, i) {
+  return Math.round((Number(i) || 0) * (chartIntervalMs.value / Math.max(1, Number(n) || 1)))
+}
 function chartDelay(ti) {
-  const n = Math.max(1, (status.value.targets || []).length)
-  return Math.round((Number(ti) || 0) * (chartIntervalMs.value / n))
+  return chartDelayBy((status.value.targets || []).length, ti)
 }
 
 // ═════════ 卡片排序（★★ 2026-11-30，用户："个股卡片改为可随意互换位置"）═════════
@@ -1213,23 +1189,7 @@ function isLimitDown(code) {
   return ld > 0 && p > 0 && p <= ld * 1.005
 }
 
-// ★ 2026-11-29：盘口点位贴关键位标识（±0.2%，与做T触发贴价口径一致）—— 标签放价格前面。
-//   优先级 T阻力 > T支撑 > 阻力 > 支撑（T 口径是可执行的做T位）。
-function levelTag(t, price) {
-  const p = Number(price)
-  if (!Number.isFinite(p) || p <= 0) return null
-  const tol = 0.002
-  const cand = [
-    { tag: 'T阻', v: Number(tPlanOf(t.code)?.resistance), cls: 'bg-rise/10 text-rise border-rise/40' },
-    { tag: 'T撑', v: Number(tPlanOf(t.code)?.support), cls: 'bg-fall/10 text-fall border-fall/40' },
-    { tag: '阻力', v: Number(t.resistance), cls: 'bg-rise/10 text-rise border-rise/30' },
-    { tag: '支撑', v: Number(t.support), cls: 'bg-fall/10 text-fall border-fall/30' },
-  ]
-  for (const c of cand) {
-    if (Number.isFinite(c.v) && p <= c.v * (1 + tol) && p >= c.v * (1 - tol)) return c
-  }
-  return null
-}
+// ★ 2026-12-13：盘口点位贴标签/卖盘倒序/量能条宽已随面板抽到 WatchChartPane.vue，此处不再重复。
 
 // ★ 2026-11-29：距关键位空间（现价 → 阻力/支撑 的涨跌幅）
 function distPct(level, price) {
@@ -1270,24 +1230,6 @@ function chgOf(code) {
   const s = snapOf(code)
   if (!s || !s.prev_close) return null
   return (s.price / s.prev_close - 1) * 100
-}
-
-function asksDesc(code) {
-  const s = snapOf(code)
-  const a = (s && s.asks) || []
-  return a.slice().reverse()          // 卖5 在上、卖1 在下
-}
-
-function maxVol(code) {
-  const s = snapOf(code)
-  if (!s) return 1
-  const all = [...(s.asks || []), ...(s.bids || [])].map(x => Number(x[1]) || 0)
-  return Math.max(1, ...all)
-}
-
-function barW(v, max) {
-  const n = Number(v) || 0
-  return Math.max(2, Math.min(100, (n / (max || 1)) * 100)) + '%'
 }
 
 // 本次扫描得到的信号（push=false 不落库，只在本页展示）
