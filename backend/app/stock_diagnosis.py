@@ -38,7 +38,12 @@ from typing import Dict, List, Optional
 SIGNAL_STATUS = (
     ("评分/排名", "预登记检验 FAIL（2026-10-11）：禁买/防御市内 Top50 此后 5/10 日"
                   "跑输基准 −1.43/−2.21pt ⇒ 高分≠会涨，排序仅作展示。"
-                  "详见 PLAN_SCORE_EDGE.md §9", True),
+                  "★ 2026-12-13 追加（PLAN_SCORE_EDGE_V2，三变体全部 KILL）："
+                  "降技术面权重(32→16%) T+5 超额 −1.16pp、剔除技术面最高20% −1.40pp、"
+                  "基线 −1.64pp，95%CI 全部不含 0 ⇒ **调权重/剔除法均无法改善**；"
+                  "且资金面分数 vs T+5 的日内 IC 仅 −0.0012（≈0）⇒ 不必紧盯资金流。"
+                  "根因在选股池构造（2224→Top50），不在排序权重。"
+                  "详见 PLAN_SCORE_EDGE.md §9 与 PLAN_SCORE_EDGE_V2.md §7", True),
     ("板块联动筛选", "影子期（平行落库，榜单不变），尚未出结论且有反面证据"
                   "⇒ 不得据此调仓或当买入依据；切 on 须双 PASS + 用户拍板。"
                   "详见 PLAN_SECTOR_LINKAGE.md", False),
