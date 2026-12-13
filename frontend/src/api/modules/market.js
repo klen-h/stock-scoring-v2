@@ -368,4 +368,12 @@ export const getMarketPulse = (codes = []) =>
 export const getStyleSpread = (days = 5, lookback = 20) =>
   http.get('/market/style-spread', { params: { days, lookback }, timeout: 20000 })
 
+// ★ 2026-12-13：市场热点追踪（纯观察器）——热点时间线 + 前兆快讯。
+//   GET 只读零外呼可匿名；POST 烧 LLM 需登录，一次只精判一批，结果落缓存。
+export const getHotspotTracking = (params = {}) =>
+  http.get('/market/hotspot/tracking', { params, timeout: 20000 })
+
+export const analyzeHotspotLinks = (params = {}) =>
+  http.post('/market/hotspot/analyze', null, { params, timeout: 120000 })
+
 // ★ 2026-10-23：两个观察器（不进决策链）——拥挤赛道 / 指数关键位

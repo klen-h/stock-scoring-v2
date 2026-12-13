@@ -3636,3 +3636,38 @@ def topic_rotation_verify(
     from app import topic_rotation as tr
     return tr.verify(plate_type=plate_type, horizon=horizon,
                      min_days=min_days, regime_level=regime)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  市场热点追踪（2026-12-13；纯观察器，零决策链）
+#  口径/阈值/不做什么见 app/hotspot_tracking.py 模块头。
+# ══════════════════════════════════════════════════════════════════════════
+@router.get("/hotspot/tracking")
+def hotspot_tracking_view(
+        days: int = Query(30, ge=1, le=90, description="回溯天数；实际起点受快讯库最早日期约束"),
+        plate_type: int = Query(17, description="17=题材 / 15=概念"),
+        sort: str = Query("heat", description="heat / first_date / precursor")):
+    """热点回顾 + 前兆快讯（只读、无外呼、无 LLM）。
+
+    匿名理由（AUTH_POLICY §2 / Guardrails §12）：本接口**只读既有两张表**、
+    零外呼、不触发 LLM、不改任何生产表；同一份数据在 `/hotspot-tracking` 页只有一处展示。
+    前端轮询缓存 30min，不要高频调用（扫 3500 条快讯建倒排索引）。
+    """
+    from app import hotspot_tracking as ht
+    return ht.load(days=days, plate_type=plate_type, sort=sort)
+
+
+@router.post("/hotspot/analyze")
+def hotspot_analyze(
+        days: int = Query(30, ge=1, le=90),
+        plate_type: int = Query(17, description="17=题材 / 15=概念"),
+        limit: int = Query(10, ge=1, le=20, description="最多精判几个热点"),
+        _user: dict = Depends(get_current_user)):
+    """手动触发 LLM 语义精判（★ 烧 token，必须登录；默认不自动触发）。
+
+    ⚠️ 快讯文本外发 LLM —— 页面已明示；本接口一次只调一次 call_llm，
+    结果按 (hotspot_key,news_id,model) 幂等落 hotspot_news_links 缓存。
+    前端调用后需刷新 GET 才能看到新结论（不做隐式二次调用）。
+    """
+    from app import hotspot_tracking as ht
+    return ht.analyze_with_llm(days=days, plate_type=plate_type, limit=limit)

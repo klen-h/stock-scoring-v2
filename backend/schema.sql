@@ -437,3 +437,17 @@ CREATE TABLE IF NOT EXISTS stock_finance (
 );
 CREATE INDEX IF NOT EXISTS idx_stock_finance_code ON stock_finance(code, report_date DESC);
 CREATE INDEX IF NOT EXISTS idx_stock_finance_notice ON stock_finance(notice_date DESC);
+
+-- ── 市场热点追踪：LLM 精判缓存（2026-12-13；纯观察器，不进决策链）──
+-- ★ 关键词关联是确定性主路径（零网络）；本表只存**用户手动触发**的 LLM 精判结果。
+--   model 进主键 ⇒ 换模型不冲掉旧结论；重跑同 (hotspot,news,model) 幂等覆盖。
+CREATE TABLE IF NOT EXISTS hotspot_news_links (
+    hotspot_key TEXT NOT NULL,
+    news_id TEXT NOT NULL,
+    link_type TEXT,              -- policy / corporate / industry
+    lead_days INTEGER,           -- 热点首现日 - 快讯日（正=快讯在前=前兆）
+    evidence TEXT,
+    model TEXT NOT NULL,
+    created_at TEXT,
+    PRIMARY KEY (hotspot_key, news_id, model)
+);
