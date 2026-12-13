@@ -174,8 +174,10 @@
          收起/展开卡片时下方自动补位；多列下 grid 的行对齐失效，间距改用卡片自身 mb-3 -->
     <!-- ★★ 2026-11-30：自定义顺序时的「恢复默认」入口（放在 columns 外，
          否则它自己也会被多列布局当成一列内容） -->
-    <!-- ★★ 2026-12-13：候选池 tab —— 独立通道的简化列表（展开才挂分时，省额度） -->
-    <div v-if="viewTab === 'rotation'" class="space-y-2">
+    <!-- ★★ 2026-12-13：候选池 tab —— 独立通道的简化卡片（展开才挂分时，省额度）。
+         ★ 同日按用户要求改为与个股盯盘**同一套瀑布流**（md:columns-2 + break-inside-avoid）：
+         原先按"单列列表"写的 space-y-2，宽屏下一行只放一张卡，太浪费横向空间。 -->
+    <div v-if="viewTab === 'rotation'">
       <div v-if="!rotTargets.length"
         class="bg-card border border-border rounded-lg p-6 text-center text-xs text-muted">
         候选池为空<br />
@@ -186,34 +188,35 @@
         </span>
       </div>
       <template v-else>
+        <!-- ★ 2026-12-13（用户："至少一行两个"）：与个股盯盘同一套瀑布流；窄屏自动单列。 -->
+        <div class="md:columns-2 gap-3">
         <div v-for="r in rotTargets" :key="r.code"
-          class="bg-card border border-emerald-500/25 rounded-lg overflow-hidden">
-          <div class="flex items-center gap-2 px-2.5 py-2 text-xs flex-wrap cursor-pointer"
-               @click="toggleRot(r.code)">
-            <span class="text-muted text-[10px] shrink-0">{{ rotOpen[r.code] ? '▼' : '▶' }}</span>
-            <span class="font-bold shrink-0"><StockName :code="r.code" :name="r.name" /></span>
-            <!-- ★★ 2026-12-13（用户："进入条件是不是带徽章的？比如启动+吸筹"）：
-                 主徽章 = **入选理由**（题材启动 / 主力吸筹 / 启动+吸筹）—— 一眼知道它为什么在池里；
-                 副信息 = 题材阶段 + 主力阶段（完整两维，便于对照回测的分阶段结论）。 -->
-            <span class="px-1.5 py-0.5 rounded text-[10px] border shrink-0 font-semibold"
-                  :class="reasonCls(r.reason)">{{ r.reason || '高置信' }}</span>
-            <span class="text-[10px] text-muted/80 shrink-0">
-              {{ r.stage || '—' }}<template v-if="r.phase"> · 主力{{ r.phase }}</template>
-            </span>
-            <span class="text-[10px] text-muted truncate max-w-[80px] shrink-0">{{ r.plate }}</span>
-            <template v-if="snapOf(r.code)">
-              <span class="font-mono shrink-0">{{ fmtP(snapOf(r.code).price) }}</span>
-              <span class="font-mono shrink-0" :class="pctCls(chgOf(r.code))">{{ fmtPct(chgOf(r.code)) }}</span>
-            </template>
-            <span class="text-[10px] text-muted shrink-0">
-              撑 {{ r.support != null ? fmtP(r.support) : '—' }} / 阻 {{ r.resistance != null ? fmtP(r.resistance) : '—' }}
-            </span>
-            <span class="text-[10px] text-muted/70 shrink-0">到期 {{ r.expire_date }}</span>
-            <button type="button" @click.stop="promoteRot(r)" :disabled="promoting === r.code"
-              class="ml-auto px-2 py-0.5 rounded text-[10px] border border-border text-muted
-                     hover:text-accent hover:border-accent/40 transition-colors disabled:opacity-50 shrink-0">
-              {{ promoting === r.code ? '…' : '移入手动' }}
-            </button>
+          class="bg-card border border-emerald-500/25 rounded-lg overflow-hidden mb-3 break-inside-avoid min-w-0">
+          <!-- ★ 半宽卡片下把原来 10 个内联字段拆成两行：第一行身份/理由/操作，
+               第二行口径与价格 —— 否则在半宽里会折成三四行，比单列还难扫。 -->
+          <div class="px-2.5 py-2 text-xs cursor-pointer" @click="toggleRot(r.code)">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-muted text-[10px] shrink-0">{{ rotOpen[r.code] ? '▼' : '▶' }}</span>
+              <span class="font-bold shrink-0"><StockName :code="r.code" :name="r.name" /></span>
+              <!-- 主徽章 = 入选理由（题材启动 / 主力吸筹 / 启动+吸筹）—— 一眼知道它为什么在池里 -->
+              <span class="px-1.5 py-0.5 rounded text-[10px] border shrink-0 font-semibold"
+                    :class="reasonCls(r.reason)">{{ r.reason || '高置信' }}</span>
+              <button type="button" @click.stop="promoteRot(r)" :disabled="promoting === r.code"
+                class="ml-auto px-2 py-0.5 rounded text-[10px] border border-border text-muted
+                       hover:text-accent hover:border-accent/40 transition-colors disabled:opacity-50 shrink-0">
+                {{ promoting === r.code ? '…' : '移入手动' }}
+              </button>
+            </div>
+            <div class="flex items-center gap-x-2.5 gap-y-1 flex-wrap mt-1.5 text-[10px] text-muted">
+              <span class="shrink-0">{{ r.stage || '—' }}<template v-if="r.phase"> · 主力{{ r.phase }}</template></span>
+              <span class="truncate max-w-[88px] shrink-0" :title="r.plate">{{ r.plate }}</span>
+              <template v-if="snapOf(r.code)">
+                <span class="font-mono text-gray-200 shrink-0">{{ fmtP(snapOf(r.code).price) }}</span>
+                <span class="font-mono shrink-0" :class="pctCls(chgOf(r.code))">{{ fmtPct(chgOf(r.code)) }}</span>
+              </template>
+              <span class="shrink-0">撑 {{ r.support != null ? fmtP(r.support) : '—' }} / 阻 {{ r.resistance != null ? fmtP(r.resistance) : '—' }}</span>
+              <span class="text-muted/70 shrink-0">到期 {{ r.expire_date }}</span>
+            </div>
           </div>
           <div v-if="rotOpen[r.code]" class="border-t border-border/30 px-2 py-2">
             <MinuteChart :code="r.code"
@@ -221,6 +224,8 @@
               :interval-ms="chartIntervalMs" :delay-ms="0" :regime="tbRegimeLabel" @qt="onQt" />
           </div>
         </div>
+        </div>
+        <!-- 免责声明放在 columns 外，否则它自己会被当成一列内容 -->
         <p class="text-[10px] text-muted/70 leading-relaxed px-1">
           ⚠️ 观察通道：回测仅 <b class="text-gray-300">9 笔样本</b>（T+3 胜率 77.8%，不具统计显著性），
           <b class="text-gray-300">不是买入推荐</b>。到期自动移出；要长期跟踪请点「移入手动」
