@@ -127,6 +127,10 @@
 - ★★ zzshare `daily(trade_date=)` 一天一请求拿全市场，但**复权口径与腾讯不同**（750 根差 5~13%）⇒ **不能整包替换**。
   正确用法：历史留腾讯包，只追加新交易日原始 bar（`update_pack_incremental.py`：重叠校验 + factor 变化检测 + 除权股回退腾讯）。
   ⚠️ zzshare 无 ETF/指数日线 ⇒ 走 `scripts/etf_index_daily.py`；增量判据必须用**最后一根 bar 日期**，不能用 `pack_date`。
+- ★★ **zzshare 有历史个股分钟线**：`DataApi.stk_mins(ts_code, trade_time='YYYY-MM-DD', freq='1min'|'5min')`
+  ⇒ 1min **240 根/日**（OHLC+vol+amount），5min 48 根；实测 2026-10-16 / 10-20 / 10-22 / 11-27 / 12-14 都有，
+  `ZZSHARE_TOKEN` 已配置。⇒ 要做「09:35 确认价」这类**可执行入场价**检验时别再说"没有分钟数据"。
+  ⚠️ 本地 `intraday_path` 只有 5 个**指数**（无个股）—— **本地表缺 ≠ 数据源缺**，判断可行性前先查 SDK 能力。
 - ★★ 只加"缓存过旧⇒整批回源"会变黑洞 ⇒ **按日期增量补**（`_top_up_bars`）+ **写回本机**，仍不够才整批回源。
 - 探针 `scripts/egress_probe.py snapshot/diff/top`（带 `≤` 的是上限）；Windows 先 `$env:PYTHONIOENCODING="utf-8"`。
 - 包缺陷：`_merge_exdiv` 用一次 factor 缩放旧历史 ⇒ 复权断层（000807 差 32~36%）。读侧防线 `_impossible_jump`
