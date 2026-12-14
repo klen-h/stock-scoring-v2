@@ -60,12 +60,14 @@ CHUNK = 80
 
 
 def _load_cache():
+    c = {"signals": None, "minutes": {}, "bars": {}, "obs": []}
     if CACHE.exists():
         try:
-            return json.loads(CACHE.read_text(encoding="utf-8"))
+            old = json.loads(CACHE.read_text(encoding="utf-8"))
+            c.update(old)                  # 兼容崩溃前只含 signals/minutes 的旧缓存
         except (ValueError, OSError) as e:
             print("[cache] 读取失败，重建:", str(e)[:70])
-    return {"signals": None, "minutes": {}}
+    return c
 
 
 def _save_cache(c):
@@ -136,6 +138,10 @@ def _entry_from_minutes(code, day, cache, api):
             if len(d) == 0:
                 res = {"price": None, "shifted": 0, "err": "no_vol"}
             else:
+                # ★★ 2026-12-15 修：`stk_mins` 返回**倒序**（1500 在最前）。
+                #   原实现直接 iloc[0] ⇒ 取到 0942 而非冻结口径的 0935，
+                #   1006/1006 全被误记"顺延"。必须先按时间升序再取第一根。
+                d = d.sort_values("_t")
                 row = d.iloc[0]
                 res = {"price": float(row["close"]),
                        "shifted": 1 if str(row["_t"]) != "0935" else 0, "err": None}
@@ -143,6 +149,43 @@ def _entry_from_minutes(code, day, cache, api):
         res = {"price": None, "shifted": 0, "err": type(e).__name__}
     cache["minutes"][key] = res
     return res["price"], res["shifted"], res["err"]
+
+
+def _bars_for_signal(code, day, cache):
+    """取该信号需要的 3 根 bar（T close / T+1 open / T+10 close），带 DB 重试与缓存。
+
+    ★ 2026-12-15 修：原实现逐只 `pl.load_bars(code)` 无重试 ⇒ Supabase 一次超时
+      直接把整轮 700 条观测打挂。现在只缓存**需要的 3 根**（不是整段 600 根），
+      并重试用连接重置（MEMORY §数据：Supabase 长跑会 SSL 断连）。
+    """
+    key = "%s|%s" % (code, day)
+    hit = cache["bars"].get(key)
+    if hit is not None:
+        return hit
+    for attempt in range(4):
+        try:
+            bars = pl.load_bars(code)
+            idx = {b["date"]: i for i, b in enumerate(bars)}
+            i = idx.get(day)
+            if i is None or i + 1 + FWD >= len(bars):
+                res = None
+            else:
+                res = {"t_close": bars[i]["close"],
+                       "d1": bars[i + 1]["date"],
+                       "d1_open": bars[i + 1]["open"],
+                       "t10_close": bars[i + 1 + FWD]["close"]}
+            cache["bars"][key] = res
+            return res
+        except Exception as e:
+            print("  [bars] %s %s retry %d: %s" % (code, day, attempt + 1,
+                                                   str(e)[:60]), flush=True)
+            try:
+                pl.db._reset_pg_conn()
+            except Exception as e2:
+                print("  [bars] reset conn failed: %s" % str(e2)[:50], flush=True)
+            time.sleep(2 * (attempt + 1))
+    cache["bars"][key] = None
+    return None
 
 
 def _boot_diff(red, non, b=B_BOOT, seed=SEED):
@@ -199,32 +242,29 @@ def main(argv=None):
     for s in sigs:
         by_code.setdefault(s["code"], []).append(s["date"])
     t0 = time.time()
-    done = 0
+    done = seen = 0
     for code, days in by_code.items():
-        bars = pl.load_bars(code)       # 单只完整（含 T+10），缓存外
-        idx_of = {b["date"]: i for i, b in enumerate(bars)}
         for day in days:
-            i = idx_of.get(day)
-            if i is None or i + 1 + FWD >= len(bars):
+            seen += 1
+            b = _bars_for_signal(code, day, cache)
+            if not b:
                 rej["not_matured"] += 1
                 continue
-            d1 = bars[i + 1]["date"]
-            prev_close = bars[i]["close"]
-            gap = bars[i + 1]["open"] / prev_close - 1.0 if prev_close > 0 else 0.0
+            gap = b["d1_open"] / b["t_close"] - 1.0 if b["t_close"] > 0 else 0.0
             if gap >= LIMIT_GAP:
                 rej["limit_open"] += 1
                 continue
-            entry, shifted, err = _entry_from_minutes(code, d1, cache, api)
+            entry, shifted, err = _entry_from_minutes(code, b["d1"], cache, api)
             if not entry or entry <= 0:
                 rej["no_minute"] += 1
                 continue
             rej["entry_shifted"] += int(shifted or 0)
-            obs.append((day, code, gap,
-                        bars[i + 1 + FWD]["close"] / entry - 1.0 - COST))
+            obs.append((day, code, gap, b["t10_close"] / entry - 1.0 - COST))
             done += 1
-        if done and done % 100 < len(days):
+        if seen % 50 < len(days):
             _save_cache(cache)
-            print("  [minute] %d obs / %.0fs" % (done, time.time() - t0), flush=True)
+            print("  [resume] %d/%d signals · %d obs · %.0fs"
+                  % (seen, len(sigs), done, time.time() - t0), flush=True)
     _save_cache(cache)
 
     red = [o for o in obs if o[2] > 0]
