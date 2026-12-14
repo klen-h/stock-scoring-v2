@@ -154,6 +154,14 @@ def ensure_tables() -> None:
                 db.execute(f"ALTER TABLE {_T_ROTATION} ADD COLUMN {_col} TEXT")
             except Exception as e:
                 print(f"[watch-radar] add column {_col} failed: {str(e)[:70]}")   # ASCII
+    # ★ 2026-12-15：用户手动「移除」标记（软删除：同日重新 sync 不会把它复活）
+    try:
+        db.fetch_one(f"SELECT removed FROM {_T_ROTATION} LIMIT 1")
+    except Exception:
+        try:
+            db.execute(f"ALTER TABLE {_T_ROTATION} ADD COLUMN removed INTEGER DEFAULT 0")
+        except Exception as e:
+            print(f"[watch-radar] add column removed failed: {str(e)[:70]}")   # ASCII
     _READY = True
 
 
@@ -237,18 +245,33 @@ def _future_trading_days(day: str, n: int) -> List[str]:
 
 
 def _expire_date(day: str) -> str:
-    """到期日 = 信号日起第 ROTATION_HOLD_DAYS 个交易日（对齐回测 T+3 口径）。
+    """到期日 = 信号日**之后**第 ROTATION_HOLD_DAYS 个交易日（T+3 收盘口径）。
 
-    数据不足（当日日线还没落库）时用自然日兜底，宁可多留几天也不提前失效。
+    ★★ 2026-12-15 修（用户："002277 到期应该是 12-17 而不是 12-20"）：
+      旧实现用 `backtest_prices` 里**未来日期**去数；最新交易日之后还没落库 ⇒ 数不够
+      ⇒ 退回 `+ HOLD_DAYS*2 自然日`（12-14 + 6 = 12-20，**是周日**）。
+      而且 `ds[HOLD-1]` 含信号日本身 ⇒ 实际是 T+2，少一天。
+      ⇒ 改为用**交易日历**直接往后数（不依赖日线是否已落库）。
+      核验：12-14 → 12-17（12-15/16/17）；12-11 → 12-16（12-14/15/16）。
     """
-    ds = _future_trading_days(day, ROTATION_HOLD_DAYS + 1)
-    if len(ds) >= ROTATION_HOLD_DAYS:
-        return ds[ROTATION_HOLD_DAYS - 1]
     try:
-        base = datetime.strptime(day[:10], "%Y-%m-%d")
-        return (base + timedelta(days=ROTATION_HOLD_DAYS * 2)).strftime("%Y-%m-%d")
-    except ValueError:
-        return day
+        base = datetime.strptime(str(day)[:10], "%Y-%m-%d")
+    except (ValueError, TypeError):
+        return str(day)[:10]
+    from app.flash import rules as _fr
+    d, cnt = base, 0
+    for _ in range(60):                       # 防死循环（极端假日历失效）
+        d += timedelta(days=1)
+        try:
+            ok = bool(_fr.is_trading_day(d))
+        except Exception as e:
+            print(f"[watch-radar] calendar failed, weekend fallback: {str(e)[:60]}")
+            ok = d.weekday() < 5
+        if ok:
+            cnt += 1
+            if cnt >= ROTATION_HOLD_DAYS:
+                break
+    return d.strftime("%Y-%m-%d")
 
 
 def _resolve_rotation_day(day: str = None) -> str:
@@ -329,6 +352,10 @@ def sync_rotation(day: str = None) -> Dict:
                    "题材启动" if _em else
                    "主力吸筹" if _ac else "")
         try:
+            # ★ 2026-12-15：upsert 保留用户「移除」标记（否则同步会把已移除的复活）
+            _old = db.fetch_one(
+                f"SELECT removed FROM {_T_ROTATION} WHERE date=%s AND code=%s",
+                (d, code)) or {}
             db.upsert(_T_ROTATION, {
                 "date": d, "code": code, "name": x.get("name") or "",
                 "plate": x.get("plate") or "",
@@ -340,6 +367,7 @@ def sync_rotation(day: str = None) -> Dict:
                 "entry_price": None, "latest_price": None,
                 "t1_pct": None, "t3_pct": None,
                 "created_at": _now(),
+                "removed": int(_old.get("removed") or 0),
             }, ["date", "code"])
             stored += 1
             picks.append({
@@ -351,6 +379,19 @@ def sync_rotation(day: str = None) -> Dict:
             })
         except Exception as e:
             print(f"[watch-radar] rotation upsert {code} failed: {str(e)[:60]}")
+    # ★ 2026-12-15：同日重跑清理「已不在高置信名单」的旧行。（必须在 for 循环**外**，
+    #   否则每写一只就地把其余候选删掉 ⇒ 轮到时重建、removed 标记被冲掉）
+    _keep = [p["code"] for p in picks]
+    if _keep:
+        try:
+            _ph = ",".join(["%s"] * len(_keep))
+            db.execute(f"DELETE FROM {_T_ROTATION} WHERE date=%s AND code NOT IN ({_ph})",
+                       tuple([d] + _keep))
+        except Exception as e:
+            print(f"[watch-radar] prune rotation failed: {str(e)[:70]}")   # ASCII
+    # 清单变了 ⇒ 盯盘/价格轮询缓存立刻失效
+    _TARGET_CACHE.update({"ts": 0.0, "data": []})
+    _STATUS_CACHE.update({"ts": 0.0, "data": None})
     # ★ 2026-12-13：同步进**统一选股台账**（供各信源横向对比，只记账不决策）。
     #   fail-soft：台账写失败绝不影响盯盘清单本身。
     try:
@@ -363,14 +404,20 @@ def sync_rotation(day: str = None) -> Dict:
             "note": _shift_note}
 
 
-def rotation_targets(day: str = None) -> List[Dict]:
-    """当日**有效**的候选池标的（expire_date >= 今天）；同一只票取最新信号。"""
+def _rotation_rows(day: str = None) -> List[Dict]:
+    """有效候选池**全量**（去重 + 剔除用户已移除），按置信度 priority 降序。
+
+    ★ 2026-12-15 用户："期望是置信度高的排在前面，从左到右排序"。
+      原实现 `ORDER BY date DESC, priority DESC` ⇒ 日期优先，昨天的低置信反而排在
+      今日高置信前面；且先 `break` 在 15 只 ⇒ 排序在截断之后才发生，等于没排。
+      现在：先全量去重 → 按 priority 降序（同分按信号日新→旧）→ 截断由调用方做。
+    """
     ensure_tables()
     d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
     try:
         rows = db.fetch(
             f"SELECT * FROM {_T_ROTATION} WHERE expire_date >= %s "
-            f"ORDER BY date DESC, priority DESC", (d,)) or []
+            f"AND COALESCE(removed, 0) = 0 ORDER BY date DESC, priority DESC", (d,)) or []
     except Exception as e:
         print(f"[watch-radar] rotation read failed: {str(e)[:70]}")   # ASCII
         return []
@@ -393,9 +440,43 @@ def rotation_targets(day: str = None) -> List[Dict]:
             "t1_pct": r.get("t1_pct"), "t3_pct": r.get("t3_pct"),
             "source": "rotation",
         })
-        if len(out) >= ROTATION_MAX:
-            break
+    # 先按信号日新→旧（第二关键字），再稳定排序按 priority 降序 ⇒ 置信度优先
+    out.sort(key=lambda x: x["signal_date"], reverse=True)
+    out.sort(key=lambda x: x["priority"], reverse=True)
     return out
+
+
+def rotation_targets(day: str = None) -> List[Dict]:
+    """当日**有效**的候选池标的（expire_date >= 今天）；同一只票取最新信号。"""
+    return _rotation_rows(day)[:ROTATION_MAX]
+
+
+def rotation_capacity(day: str = None) -> Dict:
+    """候选池容量（供"超过 15 只"的文字提示 —— 2026-12-15 用户要求）。"""
+    n = len(_rotation_rows(day))
+    return {"active": n, "shown": min(n, ROTATION_MAX),
+            "hidden": max(0, n - ROTATION_MAX), "max": ROTATION_MAX}
+
+
+def remove_rotation(code: str) -> Dict:
+    """从候选池**移除**（软删除 `removed=1` —— 2026-12-15 用户要求）。
+
+    ★ 为什么不物理删除：同日重新「↻ 同步当日候选」/ 日批重跑会 upsert 同样的
+      (date,code) ⇒ 物理删会被复活。`sync_rotation` 的 upsert 会保留原 removed 值。
+      ⚠️ 新交易日的**新信号**仍会重新入池（那是新的观察机会，不该被旧移除永久拉黑）。
+    """
+    ensure_tables()
+    c = str(code or "").strip()[:6]
+    if not c:
+        return {"ok": False, "error": "code required"}
+    try:
+        n = int(db.execute(f"UPDATE {_T_ROTATION} SET removed=1 WHERE code=%s", (c,)) or 0)
+        _TARGET_CACHE.update({"ts": 0.0, "data": []})
+        _STATUS_CACHE.update({"ts": 0.0, "data": None})
+        return {"ok": True, "code": c, "n": n}
+    except Exception as e:
+        print(f"[watch-radar] remove rotation {c} failed: {str(e)[:70]}")   # ASCII
+        return {"ok": False, "error": str(e)[:70]}
 
 
 def update_rotation_shadow(day: str = None) -> Dict:
@@ -1334,7 +1415,11 @@ def status(day: str = None) -> Dict:
         return _STATUS_CACHE["data"]
     targets = list_targets()
     # ★ 2026-12-13：候选池独立清单（名额独立，不参与 list_targets 的 30 只上限）
-    rot = rotation_targets(d)
+    _rot_all = _rotation_rows(d)
+    rot = _rot_all[:ROTATION_MAX]
+    # ★ 2026-12-15：容量（供"超过 15 只"的文字提示）—— 按全量去重后的候选数算
+    _rot_cap = {"active": len(_rot_all), "shown": min(len(_rot_all), ROTATION_MAX),
+                "hidden": max(0, len(_rot_all) - ROTATION_MAX), "max": ROTATION_MAX}
     # 已在手动清单里的候选票不再重复列出（手动项优先）
     _seen_codes = {str(t.get("code")) for t in targets}
     rot = [r for r in rot if str(r.get("code")) not in _seen_codes]
@@ -1386,8 +1471,10 @@ def status(day: str = None) -> Dict:
            "n_manual": _n_manual,
            "n": len(out), "targets": out, "signals": logs,
            # ★ 2026-12-13：候选池独立通道（名额独立，T+3 到期自动移出）
+           # ★ 2026-12-15：capacity = {active, shown, hidden, max}（超过 15 只时前端提示）
            "rotation": {"max": ROTATION_MAX, "n": len(rot_out),
-                        "hold_days": ROTATION_HOLD_DAYS, "targets": rot_out},
+                        "hold_days": ROTATION_HOLD_DAYS, "targets": rot_out,
+                        "capacity": _rot_cap},
            # ★ 仓位管理指导（A 主力根据 / B 不追高 / C 市况 → 档位）
            "position": _pos,
            "rules": {

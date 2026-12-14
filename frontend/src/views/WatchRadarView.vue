@@ -180,6 +180,13 @@
          ★ 同日按用户要求改为与个股盯盘**同一套瀑布流**（md:columns-2 + break-inside-avoid）：
          原先按"单列列表"写的 space-y-2，宽屏下一行只放一张卡，太浪费横向空间。 -->
     <div v-if="viewTab === 'rotation'">
+      <!-- ★ 2026-12-15（用户："超过15个就将文字提示出来"）：容量超限显式说明 -->
+      <p v-if="rotCap && rotCap.hidden > 0"
+        class="text-[10px] text-amber-300 mb-2 leading-relaxed">
+        候选池有效 <b>{{ rotCap.active }}</b> 只，超过上限 {{ rotCap.max }} 只 ⇒
+        按置信度取前 {{ rotCap.shown }} 只展示，另有 <b>{{ rotCap.hidden }}</b> 只未展示
+        （可在上方按「↻ 同步当日候选」重算或等 T+3 到期自动移出）
+      </p>
       <div v-if="!rotTargets.length"
         class="bg-card border border-border rounded-lg p-6 text-center text-xs text-muted">
         候选池为空<br />
@@ -190,11 +197,13 @@
         </span>
       </div>
       <template v-else>
-        <!-- ★ 2026-12-13（方案 B）：与个股盯盘同一套瀑布流 + 同一套卡片外壳；
-             头部字段保留候选池语义（入选理由 / 移入手动 / 到期），其余视觉与交互对齐。 -->
-        <div class="md:columns-2 gap-3">
+        <!-- ★ 2026-12-13（方案 B）：与个股盯盘同一套卡片外壳；
+             头部字段保留候选池语义（入选理由 / 移入手动 / 移除 / 到期），其余视觉与交互对齐。
+             ★ 2026-12-15（用户："从左到右排序"）：`columns-2` 是**列优先**（左列填满再右列）；
+               改成 `grid-cols-2` 才是**行优先**（左→右，再下一行）。 -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
         <div v-for="(r, ri) in rotTargets" :key="r.code"
-          class="bg-card border rounded-lg p-3 min-w-0 mb-3 break-inside-avoid transition-all"
+          class="bg-card border rounded-lg p-3 min-w-0 transition-all"
           :class="rotOpen[r.code] === false ? 'border-border' : 'border-emerald-500/25'">
           <!-- 头部：与个股卡同样的字号/徽章口径；「收起」语义也一致（收起不挂分时，省额度） -->
           <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
@@ -215,6 +224,12 @@
               <span v-else class="text-[11px] text-muted">（点「扫描」取实时）</span>
             </div>
             <div class="flex items-center gap-1.5">
+              <button type="button" @click="removeRot(r)" :disabled="removing === r.code"
+                title="从候选池移除（同日重跑不会再出现；新交易日的新信号仍可入池）"
+                class="text-[10px] px-2 py-0.5 rounded border border-border text-muted
+                       hover:text-fall hover:border-fall/40 transition-colors disabled:opacity-50">
+                {{ removing === r.code ? '…' : '移除' }}
+              </button>
               <button type="button" @click="promoteRot(r)" :disabled="promoting === r.code"
                 class="text-[10px] px-2 py-0.5 rounded border border-border text-muted
                        hover:text-accent hover:border-accent/40 transition-colors disabled:opacity-50">
@@ -576,6 +591,7 @@ import {
   getMacroSnapshot, getMarketRegime,
   // ★ 2026-12-13：候选池盯盘（独立通道）
   syncWatchRotation,
+  removeWatchRotation,
   } from '../api/modules/market'
 import { searchStock } from '../api/modules/stock'
 // ★ 2026-12-06（M3）：空态"从自选股导入"需要读自选清单
@@ -612,6 +628,13 @@ const rotOpen = ref({})                     // 候选卡**收起**状态：key �
 const rotTargets = computed(() => (status.value.rotation && status.value.rotation.targets) || [])
 const rotMax = computed(() => (status.value.rotation && status.value.rotation.max) || 15)
 const rotHold = computed(() => (status.value.rotation && status.value.rotation.hold_days) || 3)
+// ★ 2026-12-15：容量（超过 15 只时文字提示）；后端没给就按长度兜底
+const rotCap = computed(() => {
+  const c = status.value.rotation && status.value.rotation.capacity
+  if (c) return c
+  const n = (status.value.rotation && status.value.rotation.targets || []).length
+  return { active: n, shown: n, hidden: 0, max: rotMax.value }
+})
 // 默认展开：未记录/已展开 → 收起；已收起 → 展开（与个股卡的 toggleCard 语义一致）
 function toggleRot(code) {
   rotOpen.value = { ...rotOpen.value, [code]: rotOpen.value[code] === false }
@@ -643,6 +666,22 @@ async function syncRot() {
   } finally {
     syncingRot.value = false
     setTimeout(() => { rotMsg.value = '' }, 6000)
+  }
+}
+// ★ 2026-12-15：从候选池移除（用户要求）。软删除 removed=1 —— 同日重跑不复活。
+const removing = ref('')
+async function removeRot(r) {
+  if (removing.value) return
+  removing.value = r.code
+  try {
+    await removeWatchRotation(r.code)
+    scanMsg.value = `${r.name || r.code} 已从候选池移除`
+    await reload()
+  } catch (e) {
+    scanMsg.value = '移除失败：' + (e?.response?.data?.detail || e?.message || '未知')
+  } finally {
+    removing.value = ''
+    setTimeout(() => { scanMsg.value = '' }, 5000)
   }
 }
 // 候选 → 手动清单（用户认可后才移；不自动迁移，保持"手动是显式意图"的语义）

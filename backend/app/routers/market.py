@@ -3375,7 +3375,18 @@ def watch_radar_rotation_list(day: str = Query(None, description="YYYY-MM-DD，�
     """候选池盯盘清单（只读）。⚠️ 观察通道，不是买入推荐（回测仅 9 笔样本）。"""
     from app import watch_radar as wr
     return {"ok": True, "max": wr.ROTATION_MAX, "hold_days": wr.ROTATION_HOLD_DAYS,
-            "targets": wr.rotation_targets(day)}
+            "targets": wr.rotation_targets(day),
+            "capacity": wr.rotation_capacity(day)}
+
+
+@router.delete("/watch-radar/rotation/{code}")
+def watch_radar_rotation_remove(code: str):
+    """把某只候选从候选池移除（软删除 removed=1，同日重跑不会复活）。"""
+    from app import watch_radar as wr
+    r = wr.remove_rotation(code)
+    if not r.get("ok"):
+        raise HTTPException(400, r.get("error") or "移除失败")
+    return r
 
 
 # ══════════════════════════════════════════════════════════════════════════

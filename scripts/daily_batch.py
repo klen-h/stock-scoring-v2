@@ -894,8 +894,9 @@ def task_watch_rotation():
 
     ★ 为什么不进模拟盘：高置信回测只有 **9 笔样本**（T+3 胜率 77.8%，
       95%CI 约 [45%, 94%]），不足以下自动交易结论。先攒前瞻样本。
-    ★ 必须排在 `topic_rotation` **之后** —— 候选依赖当日题材阶段数据；
-      排前面会拿到空榜或昨天的阶段。
+    ★ 必须排在 `topic_rotation` **和 `stock_facts_wide` 之后** —— 候选依赖当日题材
+      阶段（topic_rotation）+ 个股行情/phase（stock_facts_wide）；只排 topic_rotation
+      之后会拿到昨天的 chg_pct/phase（12-14 实测 6 只错误候选，见 DEFAULT_ORDER 注释）。
     """
     from app.flash.rules import latest_completed_trading_day
     from app import watch_radar as wr
@@ -2418,15 +2419,18 @@ DEFAULT_ORDER = ["backfill",
                  "lhb", "holdings_lhb_digest", "holdings_news_digest", "intraday_path",
                  # ★ 2026-11-28：题材轮动（3 次 zzshare 请求 / ~2 秒，紧随分时归档）
                  "topic_rotation",
-                 # ★ 2026-12-13：候选池盯盘同步 —— **必须紧跟 topic_rotation**，
-                 #   候选依赖当日题材阶段数据；零外呼（读库 + 写库），仅 upsert 几次。
-                 "watch_rotation",
                  "zz_finance", "zz_daily",
                  "uplimit_reason",
                  "weekly_report", "subfactor_ic",
                  "verify_monthly", "earnings_pressure", "data_gap", "data_hygiene",
                  # ★ 2026-10-26：选股事实宽表（选股工作台数据底座——读当日全部产物表合成，零外呼）
     "stock_facts_wide",
+                # ★★ 2026-12-15 修正：候选池盯盘同步**不能只排在 topic_rotation 之后** ——
+                #   `rotation_candidates.constituents(day)` 读 `stock_facts_wide` 当日的
+                #   chg_pct/phase。12-14 实测：watch_rotation 19:35 跑，stock_facts_wide
+                #   19:41 才写 ⇒ 用了前一天行情算出 6 只错误高置信候选（"今日的进不去"）。
+                #   ⇒ 必须排在 stock_facts_wide 之后（依赖：topic_rotation + facts）。
+                "watch_rotation",
                 # ★ 2026-10-26 合并：政策链（ETF份额→增持公告→市场底清单）一个排单位。
                 #   位置不变（intraday_path 之后、daily_report 之前），链内顺序由代码保证。
                 "policy_watch",
