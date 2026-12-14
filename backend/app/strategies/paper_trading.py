@@ -715,14 +715,44 @@ def _reject_position(pos_id: int, reason: str, note: str) -> None:
 #  Phase 3：持仓跟踪（止损/止盈/超期强平）
 # ================================================================
 
+def _count_trading_days(fill_dt: datetime, end_dt: datetime, is_trading) -> int:
+    """从买入日**次日**起数到到期日（含）的交易日数；买入日不算第 1 日。
+
+    与 `coach.monitor._nth_trading_day(start, n)` 同口径：第 N 日 = 买入日之后第 N 个交易日。
+    外部日历失败 ⇒ 退化为"只跳过周末"，**不再退回自然日**（自然日正是本次 bug 的根源）。
+    """
+    n, d = 0, fill_dt + timedelta(days=1)
+    while d <= end_dt:
+        try:
+            hit = bool(is_trading(d))
+        except Exception as e:
+            print(f"[hold] calendar failed, weekend-only fallback: {str(e)[:60]}")
+            hit = d.weekday() < 5
+        if hit:
+            n += 1
+        d += timedelta(days=1)
+    return n
+
+
 def _hold_days(fill_date: str, exit_date: str = None) -> int:
-    """持仓自然日（近似交易日）。"""
+    """持仓**交易日**数（不含买入日，含到期日）—— 跨周末/节假日不计数。
+
+    ★★ 2026-12-15 修（用户报障）：原实现 `(e - f).days` 是**自然日**，
+      周五 12-11 买入 → 周一 12-14 被算成"持有 3 日"并触发强制评估，
+      而实际只过了 **1 个交易日**（第 3 个交易日应是 12-16）。
+      `_max_hold()` 注释写的本来就是"持有 3 个**交易日**" ⇒ 强平也一并提前了。
+      本函数被 7 处调用（强平 / 强制评估 / 周报统计），改这一处统一口径。
+
+    ⚠️ 口径变更留痕：历史 `paper_positions` 的 hold_days 若被重算，含义从自然日变为交易日。
+    """
     try:
-        f = datetime.strptime(fill_date, "%Y-%m-%d")
-        e = datetime.strptime(exit_date or _bj_date(), "%Y-%m-%d")
-        return max(0, (e - f).days)
+        f = datetime.strptime(str(fill_date)[:10], "%Y-%m-%d")
+        e = datetime.strptime(str(exit_date or _bj_date())[:10], "%Y-%m-%d")
     except (ValueError, TypeError):
         return 0
+    if e <= f:
+        return 0
+    return _count_trading_days(f, e, rules.is_trading_day)
 
 
 def _latest_bar(code: str) -> tuple:
