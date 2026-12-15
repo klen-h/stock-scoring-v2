@@ -67,6 +67,23 @@ def _today() -> str:
     return flash_rules.beijing_now().strftime("%Y-%m-%d")
 
 
+def _date_bj(ts) -> str:
+    """把 `created_at`（可能带 UTC 时区）转成北京日期 YYYY-MM-DD；解析失败回退前 10 位。"""
+    s = str(ts or "").strip()
+    if not s:
+        return ""
+    try:
+        import datetime as _dt
+        raw = s.replace("T", " ").replace("Z", "+00:00")
+        dt = _dt.datetime.fromisoformat(raw)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(_dt.timezone(_dt.timedelta(hours=8)))
+        return dt.strftime("%Y-%m-%d")
+    except Exception as e:
+        print(f"[t-trade] _date_bj parse failed ({s[:24]}): {str(e)[:50]}")
+        return s[:10]
+
+
 def _latest_bar_day() -> str:
     """`backtest_prices` 里最新的交易日（= 数据包中最新的那天）。
 
@@ -1053,7 +1070,7 @@ def holdings() -> Dict[str, Dict]:
         from app.portfolio_scope import portfolio_where
         w, p = portfolio_where()
         rows = db.fetch(
-            f"SELECT code, name, shares, cost FROM user_portfolio {w}", p) or []
+            f"SELECT code, name, shares, cost, created_at FROM user_portfolio {w}", p) or []
         for r in rows:
             code = str(r.get("code") or "").strip()
             if not code:
@@ -1061,7 +1078,9 @@ def holdings() -> Dict[str, Dict]:
             out[code] = {"name": str(r.get("name") or ""),
                          "shares": float(r.get("shares") or 0),
                          "cost": float(r.get("cost") or 0),
-                         "sim": False}
+                         "sim": False,
+                         # ★ 2026-12-15：真实持仓的「建仓日」（用于 T+1 可卖判断）
+                         "open_date": _date_bj(r.get("created_at"))}
     except Exception as e:
         print(f"[t-trade] holdings(real) failed: {str(e)[:80]}")
     # 模拟底仓：只补**真实持仓里没有**的票
@@ -1283,6 +1302,31 @@ def today_bought(code: str, day: str = None) -> float:
         return float((row or {}).get("n") or 0)
     except (TypeError, ValueError):
         return 0.0
+
+
+def sellable_shares(code: str, day: str = None, holds: Dict = None) -> float:
+    """今日**可卖**底仓股数（A 股 T+1）。
+
+    ★★ 2026-12-15（用户："出现了当天建仓，当天t的情况"）：
+      `holdings()` 把**今天刚建的模拟底仓**也当成可卖底仓，而 `today_bought()` 只统计
+      `t_trades` 里今日正T 买入的股数 ⇒ 601096 宏盛华源 12-15 09:30:04 自动建底仓 300 股，
+      09:38:38 又做正T 买入 100 股、14:50 卖出 —— **当天买的 300 股当天卖不掉**（T+1），
+      那笔 +2 元盈亏不可能实现。同类漏洞此前只堵过「模拟仓当天平仓」（`close_sim_by_plan`），
+      没堵「底仓是今天建的还能拿来做T」。
+
+    口径：可卖 = 底仓 − 今日买入；其中「底仓是今日新建的」（模拟仓 open_date>=今日 /
+    真实仓 created_at 转北京日>=今日）整笔不可卖 ⇒ 返回 0。
+    """
+    d = str(day or _today())[:10]
+    src = holds if holds is not None else holdings()
+    h = (src or {}).get(str(code)) or {}
+    base = float(h.get("shares") or 0)
+    if base <= 0:
+        return 0.0
+    od = str(h.get("open_date") or "")[:10]
+    if od and od >= d:
+        return 0.0                                  # 今日建仓 ⇒ 不可卖
+    return max(0.0, base - today_bought(code, d))
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1616,13 +1660,16 @@ def timeline(day_from: str = None, day_to: str = None, code: str = None,
                 if ts:
                     px = r.get("close_price")
                     _net = r.get("pnl_net")
+                    _invalid = str(r.get("status") or "") == "t0_invalid"
                     evs.append({
                         "ts": ts, "kind": "t_close", "label": TL_LABEL["t_close"],
                         "code": _c, "name": _n, "price": px, "shares": _sh,
                         "amount": round(float(px or 0) * float(_sh or 0), 2),
-                        "pnl": _net if _net is not None else r.get("pnl"),
-                        "pnl_pct": r.get("pnl_pct"),
-                        "reason": f"做T平（{_side}仓）", "ref": _d,
+                        # ★ 2026-12-15：T+1 无效记录（底仓为当日新建）不计盈亏（不是真实实现的）
+                        "pnl": None if _invalid else (_net if _net is not None else r.get("pnl")),
+                        "pnl_pct": None if _invalid else r.get("pnl_pct"),
+                        "reason": (f"做T平（{_side}仓·T+1 无效）" if _invalid
+                                   else f"做T平（{_side}仓）"), "ref": _d,
                         "status": r.get("status"),
                     })
 

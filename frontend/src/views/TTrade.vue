@@ -570,9 +570,9 @@
                 </td>
                 <td class="px-2 py-1 text-right font-mono">{{ t.open_shares }}</td>
                 <td class="px-2 py-1 text-right font-mono cursor-help"
-                    :class="t.pnl == null ? 'text-muted' : (netOf(t) >= 0 ? 'text-rose-300' : 'text-emerald-300')"
-                    :title="t.pnl == null ? '' : feeTitle(t)">
-                  <template v-if="t.pnl == null">—</template>
+                    :class="t.pnl == null || t.status === 't0_invalid' ? 'text-muted' : (netOf(t) >= 0 ? 'text-rose-300' : 'text-emerald-300')"
+                    :title="t.pnl == null || t.status === 't0_invalid' ? '' : feeTitle(t)">
+                  <template v-if="t.pnl == null || t.status === 't0_invalid'">—</template>
                   <template v-else>
                     {{ netOf(t) > 0 ? '+' : '' }}{{ netOf(t).toFixed(2) }}
                     <span class="opacity-70">（{{ Number(t.pnl_pct || 0).toFixed(2) }}%）</span>
@@ -580,8 +580,8 @@
                 </td>
                 <td class="px-2 py-1">
                   <span class="px-1.5 rounded text-[10px]"
-                        :class="t.status === 'open' ? 'bg-accent/15 text-accent' : 'bg-white/10 text-muted'">
-                    {{ t.status === 'open' ? '未平' : (t.status === 'stopped' ? '止损' : '已平') }}
+                        :class="t.status === 'open' ? 'bg-accent/15 text-accent' : (t.status === 't0_invalid' ? 'bg-amber-500/15 text-amber-300' : 'bg-white/10 text-muted')">
+                    {{ t.status === 'open' ? '未平' : (t.status === 'stopped' ? '止损' : (t.status === 't0_invalid' ? 'T+1无效' : '已平')) }}
                   </span>
                 </td>
                 <td class="px-2 py-1 text-muted truncate max-w-[240px]" :title="t.note">{{ t.note }}</td>

@@ -2106,23 +2106,32 @@ def _t_trade_tick(TT, TX, stocks: dict, now, t_min: int) -> None:
         price = fresh
         direction = sig["direction"]
         base = float((holds.get(code) or {}).get("shares") or 0)
-        if direction not in TT.resolve_direction(base > 0, cash > 0):
-            continue                    # 无底仓却给反T 信号 ⇒ 跳过
+        # ★★ 2026-12-15（用户："出现了当天建仓，当天t的情况"）：
+        #   做T 的"卖出"必须来自**可卖底仓**（A 股 T+1）：今天刚建的底仓（模拟仓
+        #   open_date=今天 / 真实仓 created_at=今天）以及今日做T 买入的股数都不可卖。
+        #   实测 601096 宏盛华源 12-15：09:30:04 自动建底仓 300 股 → 09:38 正T 买 100 股
+        #   → 14:50 卖 100 股（+2 元）⇒ 当天买的 300 股根本卖不掉，这笔盈亏不可能实现。
+        avail = TX.sellable_shares(code, day, holds=holds)
+        if direction not in TT.resolve_direction(avail > 0, cash > 0):
+            if base > 0 and avail <= 0:
+                _t_skip_note(code, "底仓为今日新建/今日买入（T+1 不可卖）⇒ 今日不能做T", day)
+            continue                    # 无可卖底仓却给信号 ⇒ 跳过
         ratio = float(p.get("ratio") or TT.T_RATIO_DEFAULT)
         bought_today = TX.today_bought(code, day)
         # ★ 2026-11-15（用户："要看下资金现状给不给买入"）：
         #   正T 走 `buy_check` —— 算不出数量时**说清原因**（底仓不足 100 股 /
         #   资金上限不够），而不是静默跳过。反T 仍用 `calc_shares`
         #   （它的约束是"底仓 − 今日买入"，本来就是卖自己的持仓）。
+        # ★ 2026-12-15：口径统一用**可卖底仓 avail**（已扣今日买入/今日建仓）——
+        #   avail 本身已是可卖量，反T 传 today_bought=0（避免二次扣减）。
         if direction == "long_t":
-            chk = TT.buy_check(base, cash, price, ratio, today_bought=bought_today)
+            chk = TT.buy_check(avail, cash, price, ratio, today_bought=0)
             if not chk["ok"]:
                 _t_skip_note(code, chk["reason"], day)
                 continue
             shares = chk["shares"]
         else:
-            shares = TT.calc_shares(direction, price, base, cash, ratio,
-                                    today_bought=bought_today)
+            shares = TT.calc_shares(direction, price, avail, cash, ratio, today_bought=0)
             if shares <= 0:
                 _t_skip_note(code, "反T 可卖数量不足 100 股（底仓不足或今日已买入）", day)
                 continue
