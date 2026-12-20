@@ -76,7 +76,8 @@ _TABLE_READY = False
 def trading_days(n: int, end: Optional[str] = None) -> List[str]:
     """最近 n 个交易日（含 end，默认=最新已完成交易日），**升序**。
 
-    ⚠️ `HOLIDAYS` 目前只有 2026 年（`flash/rules.py`）⇒ 跨年补历史时会退化为"只跳周末"，
+    ⚠️ 手工 `HOLIDAYS` 只维护到已录入的年份（见 `flash/rules.py`，2026-12-20 起到 2027 年；
+       缺年份时 `flash/calendar_guard.py` 会推企微）⇒ 再往后的日期会退化为"只跳周末"，
        与项目既有口径一致（不为此单独造日历）。
     """
     from app.flash.rules import is_trading_day, latest_completed_trading_day

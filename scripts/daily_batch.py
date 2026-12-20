@@ -495,6 +495,28 @@ def task_data_gap():
     return run_gap_check()
 
 
+def task_calendar_coverage():
+    """节假日表跨年自检（2026-12-20）—— 调度器 `calendar_coverage_loop` 的日批兜底。
+
+    ★ 为什么日批也要挂：检查本身得挂在确定会跑的地方（同 `task_data_gap` 的理由）——
+      Render 循环会跟着实例休眠 / 重启一起静默，日批是唯一有实际保障的执行通道。
+    ★ 判定与推送都在 `app.flash.calendar_guard`（与调度器共用 `schedule_state` 去重键
+      ⇒ 两条通道不会重复推）；表覆盖正常时**零 IO、零请求**。
+    ★ 返回串带 WARN 表示"缺年份待处理"（日批摘要里显眼）；fail-open，异常不让日批失败。
+    """
+    try:
+        from app.flash import calendar_guard
+        r = calendar_guard.check()
+        if r.get("ok"):
+            return f"节假日表自检: ok（HOLIDAYS 到 {r.get('through')} 年）"
+        return (f"节假日表自检: WARN 缺 {r.get('missing')} 年"
+                f"（HOLIDAYS 只到 {r.get('through')} 年）pushed={r.get('pushed')} "
+                f"skipped={r.get('skipped')} failed={r.get('failed')} "
+                f"blocked={r.get('blocked')}")[:260]
+    except Exception as e:
+        return f"节假日表自检: WARN {str(e)[:70]}"
+
+
 def _trading_day_lag(latest: str, want: str) -> int:
     """`latest` 落后 `want` 几个**交易日**（含边界差；空值视为严重落后）。
 
@@ -2485,6 +2507,9 @@ TASKS = {
     #   之后、LLM 类日报之前 —— 看得到本轮全部写入的最终状态，又不被慢任务拖累。
     #   ⚠️ 这是"防止数据静默缺日"的兜底闸（本次 plate_daily_zz 断档 5 天没人发现）。
     "data_gap": (task_data_gap, "数据底座断档自检 + 板块快照自愈"),
+    # ★ 2026-12-20：节假日表跨年自检（调度器 `calendar_coverage_loop` 的日批兜底；共用去重键）。
+    #   纯本地计算，表覆盖正常时零 IO；缺年份时每个 (年份, 阶段) 至多推一条企微。
+    "calendar_coverage": (task_calendar_coverage, "节假日表覆盖自检（跨年告警，每年份至多两条）"),
     # ★★ 2026-10-26 合并：市场观察器三合一（拥挤赛道 / 指数关键位 / AI 硬件篮子）。
     #   三者同为纯只读观察器、失败不抛；合并省 2 个排单位与 2 处失败分支。
     #   ⚠️ 关键位结果被 scenario_watch 二次消费 ⇒ 必须排在它之前（见 DEFAULT_ORDER）。
@@ -2583,7 +2608,10 @@ DEFAULT_ORDER = ["backfill",
                  "zz_finance", "zz_daily",
                  "uplimit_reason",
                  "weekly_report", "subfactor_ic",
-                 "verify_monthly", "earnings_pressure", "data_gap", "data_hygiene",
+                 "verify_monthly", "earnings_pressure", "data_gap",
+                 # ★ 2026-12-20：节假日表跨年自检（零依赖、零 IO；缺年份才推企微）
+                 "calendar_coverage",
+                 "data_hygiene",
                  # ★ 2026-10-26：选股事实宽表（选股工作台数据底座——读当日全部产物表合成，零外呼）
     "stock_facts_wide",
                 # ★★ 2026-12-15 修正：候选池盯盘同步**不能只排在 topic_rotation 之后** ——

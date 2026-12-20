@@ -7208,6 +7208,13 @@ async function loadStatus() {
     } else {
       html += '<div>—</div>'
     }
+    // ★ 2026-12-20：手工节假日表覆盖（跨年后缺年份 = 外部日历不可用时兜底判定会把法定假日
+    //   当交易日）。覆盖正常时不占行；缺年份时琥珀色提示（后端 /system/status 的 calendar 块）。
+    const cal = data?.calendar
+    if (cal && cal.ok === false) {
+      const miss = Array.isArray(cal.missing) ? cal.missing.join('/') : ''
+      html += `<div class="mt-1 text-amber-400">节假日表: 只到 ${cal.through ?? '?'} 年${miss ? `，缺 ${miss} 年` : ''}</div>`
+    }
   } catch {
     freshnessOk.value = false
     html += '<div>状态加载失败</div>'

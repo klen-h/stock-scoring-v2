@@ -3616,6 +3616,29 @@ async def am_snapshot_loop():
         await asyncio.sleep(180)
 
 
+# ── 节假日表跨年告警（2026-12-20）──
+#   距年末 ≤45 天仍没录入次年假期 ⇒ 企微推一次；真跨年了还缺 ⇒ 再推一次
+#   （判定 `rules.calendar_coverage`，去重落 schedule_state，见 `flash/calendar_guard.py`）。
+#   纯本地计算 + 一条小表读，零外部请求（除那一年一两条推送）⇒ 不挂 _heavy，只读模式也跑。
+#   日批另有同名兜底任务（两条通道共用去重键，不会重复推）。
+CALENDAR_COVERAGE_TICK = 6 * 3600          # 6 小时一轮
+
+
+async def calendar_coverage_loop():
+    await asyncio.sleep(90)                # 让开启动期（首屏请求 / regime 恢复都在抢 DB）
+    while True:
+        try:
+            from app.flash import calendar_guard
+            r = await asyncio.to_thread(calendar_guard.check)
+            if not r.get("ok"):
+                print(f"[scheduler] ★★ 节假日表覆盖告警 missing={r.get('missing')}"
+                      f"（HOLIDAYS 只到 {r.get('through')} 年，距年末 "
+                      f"{r.get('days_to_year_end')} 天）：{r.get('msg')}")
+        except Exception as e:
+            print(f"[scheduler] 节假日表自检异常: {e}")          # ASCII（铁律⑥）
+        await asyncio.sleep(CALENDAR_COVERAGE_TICK)
+
+
 async def start():
     """启动全部调度循环（由 main.py 的 lifespan 调用，返回任务句柄便于关闭时取消）。"""
     status["running"] = True
@@ -3734,6 +3757,10 @@ async def start():
              # ★ 2026-11-01：11:30 早盘定稿（「早盘复盘」标签页的数据基础）。
              #   非 `_heavy`：这是**只读落库**、一天一次，线上必须跑，否则该页永远空。
              asyncio.create_task(am_snapshot_loop()),
+             # ★ 2026-12-20：节假日表跨年自检（距年末 45 天仍缺次年 ⇒ 推一次；跨年仍缺 ⇒ 再推一次）。
+             #   非 `_heavy`：纯本地计算，线上必须跑 —— 否则跨年后手工兜底表把假日当交易日，
+             #   只会在 Render 日志里留一行没人看的 WARNING（BK-54b 的遗留）。
+             asyncio.create_task(calendar_coverage_loop()),
             # ★ 2026-09-27：E2 政策脉冲盘后推送（稀有信号触达；簇内只推一次）
             asyncio.create_task(event_alert_loop()),
             # ★★ 2026-11-10（用户选 C：全量推送）：**日终观察器告警** ——

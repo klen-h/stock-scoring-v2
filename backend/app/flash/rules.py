@@ -351,8 +351,12 @@ def get_market_clock() -> dict:
     }
 
 
-# 中国 A 股节假日日历（按年追加即可，格式：{(月, 日): 假期名区间}）
-# 来源：上交所/深交所公告；原项目为 2026 年版
+# 中国 A 股节假日日历（按年追加即可，格式：{年: [((起月, 起日), (止月, 止日), "假期名"), ...]}）
+# 来源：上交所/深交所公告；原项目为 2026 年版。
+# 区间 = 放假安排的起止日（含两端相连的周末）。**调休上班的周末交易所不开市** ⇒ 不用（也不许）
+#   另行登记：非假期日期只看 `weekday() < 5`，周末一律不是交易日。
+# ★ 每年录入后跑 `tests/generated/test_calendar_coverage.py`；距年末 45 天仍未录入次年 ⇒
+#   `calendar_guard.check()` 推企微提醒（BK-54b 的"能看见"版本，2026-12-20）。
 HOLIDAYS = {
     2026: [
         ((1, 1), (1, 3), "元旦"),
@@ -363,7 +367,70 @@ HOLIDAYS = {
         ((9, 25), (9, 27), "中秋"),
         ((10, 1), (10, 7), "国庆"),
     ],
+    # ★ 2026-12-20 录入：《国务院办公厅关于2027年部分节假日安排的通知》
+    #   （国办发明电〔2026〕10 号，2026-11-05 成文）
+    #   原文 https://www.gov.cn/zhengce/content/202611/content_7085101.htm
+    #   （新华网转载逐条一致；期货交易所 2027 休市通知的元旦 / 春节区间亦一致）。
+    #   ⚠️ 沪深交易所自己的 2027 年休市通知当时尚未发布 —— 历年与国务院放假安排一致
+    #     （2026 年先例），发布后请对照复核一次。
+    #   调休上班日：1-31（日）/ 2-14（日）/ 5-8（六）/ 9-26（日）/ 10-9（六）⇒ 交易所不开市，不登记。
+    2027: [
+        ((1, 1), (1, 3), "元旦"),        # 1-01（五）~ 1-03（日）共 3 天
+        ((2, 5), (2, 13), "春节"),       # 2-05 除夕（五）~ 2-13 正月初八（六）共 9 天
+        ((4, 3), (4, 5), "清明"),        # 4-03（六）~ 4-05（一）共 3 天
+        ((5, 1), (5, 5), "劳动节"),      # 5-01（六）~ 5-05（三）共 5 天
+        ((6, 9), (6, 9), "端午"),        # 6-09（三）共 1 天
+        ((9, 15), (9, 15), "中秋"),      # 9-15（三）共 1 天
+        ((10, 1), (10, 7), "国庆"),      # 10-01（五）~ 10-07（四）共 7 天
+    ],
 }
+
+
+# 距年末不足这么多天（约 11-16 起）仍未录入次年假期 ⇒ 预警（国务院通知往年 10~11 月发布，此时已可录入）
+CALENDAR_ALERT_AHEAD_DAYS = 45
+
+
+def holidays_covered_through() -> int:
+    """手工 HOLIDAYS 已维护到的最大年份（空表返回 0）。"""
+    return max(HOLIDAYS) if HOLIDAYS else 0
+
+
+def calendar_coverage(now=None, ahead_days: int = None) -> dict:
+    """手工节假日表的覆盖自检（跨年防静默；纯函数，推送在 `flash/calendar_guard.py`）。
+
+    为什么需要：fuyao 日历是主源，但它是**进程内缓存 + 外部接口**（Key 没配 / 接口挂 /
+    条数异常都回退手工表）。手工表缺年份时，回退分支会把法定假日当交易日 ——
+    日批空跑、信号打错日期、复盘白烧 LLM。原 `_warn_holidays_coverage` 只往 stdout
+    打一行，线上没人看 Render 日志 ⇒ 等于没有告警。
+
+    判定（`now` 可传入以便测试；naive / aware 均可）：
+      · 当年不在表里                           ⇒ ok=False（**已经跨年**，最紧急）
+      · 次年不在表里 且 距年末 < ahead_days    ⇒ ok=False（预警期：还来得及补）
+      · 其余                                    ⇒ ok=True
+    返回 {ok, through, missing: [年份...], days_to_year_end, msg}。
+    """
+    now = now or beijing_now()
+    ahead = CALENDAR_ALERT_AHEAD_DAYS if ahead_days is None else int(ahead_days)
+    year = now.year
+    try:
+        days_left = (now.replace(month=12, day=31, hour=0, minute=0, second=0, microsecond=0)
+                     - now.replace(hour=0, minute=0, second=0, microsecond=0)).days
+    except (ValueError, TypeError):          # 2-29 之类的异常输入 ⇒ 按年末处理（宁可早报）
+        days_left = 0
+    through = holidays_covered_through()
+    missing = []
+    if year not in HOLIDAYS:
+        missing.append(year)
+    if (year + 1) not in HOLIDAYS and days_left < ahead:
+        missing.append(year + 1)
+    msg = ""
+    if year in missing:
+        msg = (f"{year} 年假期不在手工节假日表（HOLIDAYS 只到 {through} 年）—— 外部日历一旦"
+               f"不可用就会把法定假日当交易日：日批空跑、信号打错日期")
+    elif missing:
+        msg = (f"距年末仅 {days_left} 天，{year + 1} 年假期尚未录入（HOLIDAYS 只到 {through} 年）")
+    return {"ok": not missing, "through": through, "missing": missing,
+            "days_to_year_end": days_left, "msg": msg}
 
 
 def get_china_market_status() -> dict:
@@ -404,10 +471,14 @@ def get_china_market_status() -> dict:
     return {"is_open": False, "reason": "已收盘 (15:00后)"}
 
 
-def _warn_holidays_coverage(day_str: str) -> None:
-    """★ 2026-11-09（BK-54b 防静默）：HOLIDAYS 只维护到 2026 ⇒ 跨年后节假日识别
-    失效（把假期当交易日）。国务院公告后应把 2027 年份加入 HOLIDAYS；
-    在那之前，凡查询超出已覆盖年份的日期，打一条告警（限频：每进程一次）。"""
+def _warn_holidays_coverage(day_str) -> bool:
+    """★ 2026-11-09（BK-54b 防静默）：查询的年份超出 HOLIDAYS 已维护范围 ⇒ 跨年后节假日
+    识别失效（把假期当交易日）。凡查询超出已覆盖年份的日期，打一条告警
+    （限频：每进程、每个缺年份一次）。返回 True = 本次打印了告警。
+
+    ★ 2026-12-20：文案里的年份改为取自 `holidays_covered_through()`（原先写死 "2026 /
+      2027 list"，录入 2027 后就成了错话）；"送到人眼前"的版本在
+      `flash/calendar_guard.py`（企微推送，每个年份至多两条）。"""
     # ★★ 2026-11-09 修复（实测）：原写法 `getattr(fn, "_done", set())` 在属性不存在时
     #   返回的是**一个临时空 set**，`_done.add(yr)` 只改这个临时对象，
     #   **从未写回 `fn._done`** ⇒ 每次调用都是新的空 set ⇒ "每进程一次"限频完全失效。
@@ -418,12 +489,13 @@ def _warn_holidays_coverage(day_str: str) -> None:
     _done = _warn_holidays_coverage._done
     yr = int(str(day_str)[:4]) if str(day_str)[:4].isdigit() else 0
     if not yr or yr in _done or yr in HOLIDAYS:
-        return
+        return False
     _done.add(yr)          # 只记录"已告警过"的缺年份，不把正常年份塞进去
     print("[rules] WARNING: year %d not in HOLIDAYS (manual fallback list "
-          "maintained only through 2026); fuyao calendar is primary, but the "
-          "manual fallback will treat holidays as trading days until the "
-          "2027 list is added" % yr)
+          "maintained only through %d); fuyao calendar is primary, but the "
+          "manual fallback will treat holidays as trading days until that "
+          "year is added" % (yr, holidays_covered_through()))
+    return True
 
 
 def is_trading_day(dt=None) -> bool:
@@ -482,7 +554,7 @@ def latest_completed_trading_day(now=None) -> str:
       · **15:00 分界是必须的**：盘前/盘中（如周一 09:00）跑到时当日 K 线还不存在，
         手里的数据其实是上一交易日的 ⇒ 用"今天"会让日期与价格**脱钩**。
         与 `scheduler._latest_trading_day()` / `paper_trading` 口径一致。
-      · 跳过周末 + `HOLIDAYS`（含 2026 全年：中秋 9-25~9-27、国庆 10-01~10-07）。
+      · 跳过周末 + `HOLIDAYS`（手工表现维护到 2027 年；缺年份见 `calendar_coverage()`）。
 
     与 `pack_source._latest_available_pack_day()` 的区别：后者针对**数据包发布**
     （22:00 分界，包 19:00 触发、约 20:43 发布），语义更窄，两者不要互相替换。

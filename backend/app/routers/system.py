@@ -376,6 +376,15 @@ def system_status(user: dict = Depends(get_current_user)) -> Dict:
     except Exception as e:
         print(f"[system_status] is_trading_day 失败（回退 None）: {e}")
         _td = None
+    # ★ 2026-12-20：手工节假日表的覆盖情况（跨年后缺年份 = 外部日历不可用时兜底判定会把
+    #   法定假日当交易日）。纯计算、零 IO；缺年份时调度器 / 日批已另推企微，这里让状态页也看得到。
+    try:
+        from app.flash.rules import calendar_coverage as _calendar_coverage
+        calendar_cov = _calendar_coverage()
+    except Exception as e:
+        print(f"[system_status] calendar_coverage 失败: {e}")
+        calendar_cov = {"ok": None, "through": None, "missing": [], "days_to_year_end": None,
+                        "msg": ""}
     return {
         "latest_trading_day": latest,
         "trading_day": _td,
@@ -386,6 +395,7 @@ def system_status(user: dict = Depends(get_current_user)) -> Dict:
         "source_suspect": suspect_count,
         "sources": sources,
         "scheduler": sched,
+        "calendar": calendar_cov,
     }
 
 
