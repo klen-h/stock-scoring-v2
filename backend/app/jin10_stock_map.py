@@ -1,0 +1,436 @@
+# -*- coding: utf-8 -*-
+from __future__ import annotations
+"""
+================================================================================
+【文件作用】金十消息面 AI 解读 → 个股映射（观察器素材，不进决策链）
+================================================================================
+背景（2026-12-20，用户）：
+  "观察器的金十消息面的 ai 解读的结论你有做保存吗？需求：每天将当天的 ai 解读
+   内容做一个对应的个股映射……"
+
+--------------------------------------------------------------------------------
+一、AI 解读存在哪（先回答"有没有保存"）
+--------------------------------------------------------------------------------
+  `jin10_tidy.summarize()` 的产物存在 `jin10_tidy_meta` 表，key = `summary:<date>`，
+  纯文本（3~5 条主线）；工作台「观察器 · 金十消息面」直接展示。
+  ⚠️ 此前**只有用户点「AI 解读」按钮才会生成**，日批只跑 `compute()` 抓原文
+     ⇒ 实测 11 月中到 12 月中约有 6 个交易日没有 summary。
+
+--------------------------------------------------------------------------------
+二、本模块做什么
+--------------------------------------------------------------------------------
+  把当天 `summary:<date>` 交给 LLM，映射成「主线 → 细分方向 → 个股
+  （代码 + 名称 + 要点）」，按日存进 `jin10_stock_map` 表。
+  日批 `task_jin10_stock_map` 每天自动兜底：没有归纳先归纳，再做映射（都按日缓存）。
+
+--------------------------------------------------------------------------------
+三、红线（改动前先读）
+--------------------------------------------------------------------------------
+  · **纯观察器素材**：不改分、不进闸门、不碰模拟盘 / regime / 决策链；
+    删掉本模块系统其余部分照常运行。
+  · **不给买卖指令**：只做"这条政策/事件 ↔ 哪些上市公司"的信息关联；
+    `tip` 只写节奏/风险提示，展示层必须带 `disclaimer` 免责声明。
+  · **代码必须校验**：LLM 会编股票代码 ⇒ 每个 (code, name) 都要对照本地
+    `stock_industry`（约 5900 只 A 股名录）核验；核验不过直接丢弃并计数（宁缺勿错）。
+    名称命中而代码错的（LLM 常见）以名称为准修正代码。
+================================================================================
+"""
+import json
+import re
+from datetime import datetime, timezone
+from typing import Dict, List, Optional, Tuple
+
+from app.database import db
+
+_TABLE = "jin10_stock_map"
+_READY = False
+
+_MAX_THEMES = 6          # 最多保留几条主线（与 AI 归纳 3~5 条对齐，留 1 条余量）
+_MAX_PER_THEME = 12      # 每条主线最多保留几只个股
+
+_DISCLAIMER = ("AI 生成的「主线→个股」信息关联，非投资建议；代码与名称已按本地证券"
+               "名录校验（行业取自本地 stock_industry，可能滞后），"
+               "业务相关性由 AI 判断、未经核实。")
+
+# LLM 提示词（system 部分独立成常量，便于单测/审阅）
+_SYSTEM_PROMPT = """你是 A 股主题研究员。输入是一段当日的金十消息面「AI 主线归纳」，
+请把它翻译成可检索的个股映射。
+
+只输出一个 JSON 对象，不要输出任何解释文字或 markdown 代码块。格式：
+{"themes":[{"title":"主线名","direction":"利好/利空/中性/分化","logic":"一句话逻辑（≤60字）",
+"groups":[{"name":"细分方向","stocks":[{"code":"6位代码","name":"证券简称","note":"要点（≤30字）"}]}],
+"tip":"节奏或风险提示（≤50字，可空）"}]}
+
+硬约束：
+1. 股票代码必须是 6 位数字的 A 股代码，名称必须与该代码对应的真实证券简称一致。
+2. 只输出你确信真实存在的 A 股上市公司；不确定的公司不要输出（宁缺勿错）。
+3. ★ 股票必须与其所在细分方向的主营业务**直接相关**：例如"核医疗"只选主营核药、
+   核医学影像或放疗设备的公司，禁止用食品、调味品、银行等与方向无关的公司凑数；
+   自查一遍：对每只股票问"它的主营业务真的属于这个细分方向吗"，不确定就删掉。
+4. 每条主线 3~8 只股票，按细分方向分组（groups，每组 1~4 只，优先各方向公认的龙头/主业公司）；最多 5 条主线。
+5. 只描述产业逻辑与关联原因；note 写"该公司与这个方向的具体关联"（如"离岛免税龙头"）。
+   不给买卖指令、不做涨跌预测、不编造股价/涨幅/财务数字；tip 只写节奏或风险提示，
+   不要写"买入/卖出/追高/抄底"。
+6. 只依据输入的主线归纳做映射，不要引入输入之外的新主题。"""
+
+
+def _now() -> str:
+    """当前 UTC 时间字符串（显式带时区，避免卫生门 naive_now）。"""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _ensure() -> None:
+    global _READY
+    if _READY:
+        return
+    db.execute(f"""
+        CREATE TABLE IF NOT EXISTS {_TABLE} (
+            date TEXT PRIMARY KEY,
+            summary TEXT,
+            themes_json TEXT,
+            n_themes INTEGER,
+            n_stocks INTEGER,
+            dropped INTEGER,
+            raw TEXT,
+            created_at TEXT
+        )
+    """)
+    _READY = True
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  证券名录（校验 LLM 输出的代码/名称）
+# ══════════════════════════════════════════════════════════════════════════
+
+def _universe() -> Tuple[Dict[str, Dict], Dict[str, str]]:
+    """本地 A 股名录：`{code: {name, industry}}` + `{name: code}`（名称去空白）。"""
+    uni: Dict[str, Dict] = {}
+    name_map: Dict[str, str] = {}
+    try:
+        rows = db.fetch("SELECT code, name, main_industry FROM stock_industry") or []
+    except Exception as e:
+        print(f"[jin10_map] universe query failed: {str(e)[:70]}")
+        return uni, name_map
+    for r in rows:
+        c = str(r.get("code") or "").strip()
+        nm = str(r.get("name") or "").strip()
+        if not c:
+            continue
+        uni[c] = {"name": nm, "industry": str(r.get("main_industry") or "")}
+        if nm:
+            name_map[re.sub(r"\s+", "", nm)] = c
+    return uni, name_map
+
+
+def _norm_code(raw) -> str:
+    """规范化股票代码：接受 `601919` / `sh601919` / `601919.SH` ⇒ 6 位数字；否则空串。"""
+    s = str(raw or "").strip().upper()
+    if not s:
+        return ""
+    for pre in ("SH", "SZ", "BJ"):
+        if s.startswith(pre):
+            s = s[len(pre):]
+    for suf in (".SH", ".SZ", ".BJ", ".SS"):
+        if s.endswith(suf):
+            s = s[:-len(suf)]
+    s = s.strip()
+    if s.isdigit() and len(s) == 6:
+        return s
+    return ""
+
+
+def _match_stock(code: str, name: str, uni: Dict[str, Dict],
+                 name_map: Dict[str, str]) -> Tuple[str, str]:
+    """核验一个 (code, name) 候选 ⇒ `(6位代码或空, 说明)`。
+
+    ★ 名称优先：LLM 的代码经常写错（把 A 公司代码配给 B 公司），名称通常更准。
+      1. 名称精确命中名录 ⇒ 用名录代码（与给的代码不一致 ⇒ `code_fixed`）
+      2. 代码命中名录且名称相容（空 / 相等 / 互相包含）⇒ 接受（名称用名录的）
+      3. 其余 ⇒ 丢弃（`name_conflict` / `not_found`）
+    """
+    nm = re.sub(r"\s+", "", str(name or ""))
+    if nm and nm in name_map:
+        dbc = name_map[nm]
+        if not code or code == dbc:
+            return dbc, ""
+        return dbc, "code_fixed"
+    if code and code in uni:
+        dbn = re.sub(r"\s+", "", str(uni[code].get("name") or ""))
+        if not nm or nm == dbn or nm in dbn or dbn in nm:
+            return code, ""
+        return "", "name_conflict"
+    return "", "not_found"
+
+
+def validate_themes(raw_themes, uni: Optional[Dict[str, Dict]] = None,
+                    name_map: Optional[Dict[str, str]] = None) -> Tuple[List[Dict], List[Dict]]:
+    """规整 LLM 输出的 themes 并核验股票代码。返回 `(themes, dropped)`。"""
+    if uni is None or name_map is None:
+        _u, _n = _universe()
+        uni = uni if uni is not None else _u
+        name_map = name_map if name_map is not None else _n
+    themes: List[Dict] = []
+    dropped: List[Dict] = []
+    for th in (raw_themes or []):
+        if not isinstance(th, dict):
+            continue
+        title = str(th.get("title") or th.get("theme") or th.get("name") or "").strip()[:60]
+        if not title:
+            continue
+        raw_groups = th.get("groups")
+        if not isinstance(raw_groups, list) or not raw_groups:
+            # LLM 偶尔直接给 theme.stocks 而不是 groups
+            raw_groups = [{"name": "", "stocks": th.get("stocks") or []}]
+        groups: List[Dict] = []
+        used = set()
+        n_theme = 0
+        for g in raw_groups:
+            if not isinstance(g, dict):
+                continue
+            gname = str(g.get("name") or "").strip()[:24]
+            stocks: List[Dict] = []
+            for s in (g.get("stocks") or []):
+                if n_theme >= _MAX_PER_THEME:
+                    break
+                if isinstance(s, str):
+                    # 形如 "中远海控(601919)" / "601919"
+                    m = re.match(r"^(.*?)[（(]?(\d{6})[）)]?$", s.strip())
+                    s = {"name": (m.group(1).strip() if m else s.strip()),
+                         "code": (m.group(2) if m else "")}
+                if not isinstance(s, dict):
+                    continue
+                code = _norm_code(s.get("code"))
+                nm_raw = str(s.get("name") or "").strip()
+                got, why = _match_stock(code, nm_raw, uni, name_map)
+                if not got:
+                    dropped.append({"title": title, "code": s.get("code"),
+                                    "name": nm_raw, "reason": why})
+                    continue
+                if got in used:
+                    continue
+                used.add(got)
+                info = uni.get(got) or {}
+                stocks.append({
+                    "code": got,
+                    "name": info.get("name") or nm_raw,
+                    "industry": info.get("industry") or "",
+                    "note": str(s.get("note") or s.get("reason") or "").strip()[:40],
+                })
+                n_theme += 1
+            if stocks:
+                groups.append({"name": gname, "stocks": stocks})
+            if n_theme >= _MAX_PER_THEME:
+                break
+        if not groups:
+            continue
+        themes.append({
+            "title": title,
+            "direction": str(th.get("direction") or "").strip()[:8],
+            "logic": str(th.get("logic") or "").strip()[:120],
+            "groups": groups,
+            "tip": str(th.get("tip") or "").strip()[:80],
+        })
+        if len(themes) >= _MAX_THEMES:
+            break
+    return themes, dropped
+
+
+def _count_stocks(themes: List[Dict]) -> int:
+    n = 0
+    for th in themes:
+        for g in (th.get("groups") or []):
+            n += len(g.get("stocks") or [])
+    return n
+
+
+def _parse_json(text: str):
+    """解析 LLM 文本为 JSON（容忍 ```json 围栏 / 前后杂字）；失败返回 None。"""
+    t = str(text or "").strip()
+    if not t:
+        return None
+    m = re.search(r"```(?:json)?\s*(.+?)\s*```", t, re.S)
+    if m:
+        t = m.group(1).strip()
+    try:
+        return json.loads(t)
+    except Exception as e:
+        print(f"[jin10_map] json parse failed (direct): {str(e)[:50]}")
+    i, j = t.find("{"), t.rfind("}")
+    if i >= 0 and j > i:
+        try:
+            return json.loads(t[i:j + 1])
+        except Exception as e:
+            print(f"[jin10_map] json parse failed (brace): {str(e)[:50]}")
+    return None
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  建 / 读
+# ══════════════════════════════════════════════════════════════════════════
+
+def _load_themes(row) -> List[Dict]:
+    try:
+        v = json.loads(str((row or {}).get("themes_json") or "[]"))
+        return v if isinstance(v, list) else []
+    except Exception as e:
+        print(f"[jin10_map] themes_json parse failed: {str(e)[:60]}")
+        return []
+
+
+def build(day: str = None, force: bool = False) -> Dict:
+    """把某日的金十 AI 主线归纳映射成个股清单并落库（按日缓存，force=True 重算）。"""
+    from app import jin10_tidy as jt
+
+    data = jt.load(day) or {}
+    d = str(data.get("date") or "")[:10]
+    if not d:
+        return {"ok": False, "themes": [], "error": "无金十汇总数据"}
+    summary = str(data.get("summary") or "").strip()
+    if not summary:
+        return {"ok": False, "date": d, "themes": [],
+                "error": f"{d} 尚无 AI 主线归纳（请先运行 jin10_tidy.summarize）"}
+    _ensure()
+    if not force:
+        try:
+            row = db.fetch_one(f"SELECT * FROM {_TABLE} WHERE date=%s", (d,))
+        except Exception as e:
+            row = None
+            print(f"[jin10_map] cache read failed: {str(e)[:70]}")
+        if row:
+            themes = _load_themes(row)
+            return {"ok": True, "date": d, "themes": themes, "n_themes": len(themes),
+                    "n_stocks": int(row.get("n_stocks") or _count_stocks(themes)),
+                    "dropped": int(row.get("dropped") or 0),
+                    "cached": True, "disclaimer": _DISCLAIMER}
+
+    # ★ 先读证券名录：读不到（DB 抖动）就直接返回，别烧完 LLM 再把结果全判成"校验失败"。
+    uni, name_map = _universe()
+    if not uni:
+        return {"ok": False, "date": d, "themes": [],
+                "error": "本地证券名录读取失败（stock_industry），稍后重试"}
+
+    user = f"日期：{d}\n当日主线归纳：\n{summary}"
+    # ★ 2026-12-20：免费站 lite 模型偶发输出不合法 JSON（实测回填 5 天挂 2 天：
+    #   "Expecting ',' delimiter"）⇒ 解析失败时重试 1 次（带纠错提示），仍失败才放弃。
+    text = ""
+    payload = None
+    raw_themes = None
+    for attempt in (1, 2):
+        try:
+            from app.flash import llm
+            _u = user if attempt == 1 else (
+                user + "\n\n上一次输出不是合法 JSON。请务必只输出一个合法 JSON 对象，"
+                       "不要任何其他文字，字符串内不要使用未转义的引号或换行。")
+            text = llm.call_llm(_SYSTEM_PROMPT, _u, temperature=0.2,
+                                json_mode=True, tier="slow")
+        except Exception as e:
+            return {"ok": False, "date": d, "themes": [],
+                    "error": f"LLM 调用失败: {str(e)[:80]}"}
+        if not text:
+            return {"ok": False, "date": d, "themes": [], "error": "LLM 返回空（可能限流）"}
+        payload = _parse_json(text)
+        if isinstance(payload, dict):
+            raw_themes = payload.get("themes")
+        elif isinstance(payload, list):
+            raw_themes = payload
+        if isinstance(raw_themes, list):
+            break
+        print(f"[jin10_map] {d} llm output not json (attempt {attempt}), retrying")
+    if not isinstance(raw_themes, list):
+        return {"ok": False, "date": d, "themes": [],
+                "error": "LLM 返回无法解析为 themes 数组", "raw": str(text)[:300]}
+    themes, dropped = validate_themes(raw_themes, uni, name_map)
+    if not themes:
+        return {"ok": False, "date": d, "themes": [], "dropped": len(dropped),
+                "error": "映射为空（股票代码全部校验失败或输出格式不符）"}
+    n_stocks = _count_stocks(themes)
+    try:
+        db.execute(
+            f"INSERT INTO {_TABLE} (date, summary, themes_json, n_themes, n_stocks, "
+            f"dropped, raw, created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) "
+            f"ON CONFLICT (date) DO UPDATE SET summary=EXCLUDED.summary, "
+            f"themes_json=EXCLUDED.themes_json, n_themes=EXCLUDED.n_themes, "
+            f"n_stocks=EXCLUDED.n_stocks, dropped=EXCLUDED.dropped, "
+            f"raw=EXCLUDED.raw, created_at=EXCLUDED.created_at",
+            (d, summary[:4000], json.dumps(themes, ensure_ascii=False),
+             len(themes), n_stocks, len(dropped), str(text)[:12000], _now()))
+    except Exception as e:
+        print(f"[jin10_map] save failed: {str(e)[:80]}")
+        return {"ok": False, "date": d, "themes": themes,
+                "error": f"保存失败: {str(e)[:70]}"}
+    return {"ok": True, "date": d, "themes": themes, "n_themes": len(themes),
+            "n_stocks": n_stocks, "dropped": len(dropped), "cached": False,
+            "disclaimer": _DISCLAIMER}
+
+
+def missing_days(limit: int = 2) -> List[str]:
+    """最近「已有 AI 主线归纳（`summary:<date>`）但还没有个股映射」的日期（降序）。
+
+    用途：日批自愈补跑 —— LLM 失败（JSON 不合法）或 DB 抖动漏掉的那天，
+    下次日批自动补上（最多 `limit` 个，避免一次烧太多 LLM）。
+    ⚠️ 只统计 summary 已存在的日期：没有解读的日子不该在这里补映射。
+    """
+    _ensure()
+    try:
+        rows = db.fetch(
+            "SELECT key FROM jin10_tidy_meta WHERE key LIKE %s ORDER BY key DESC",
+            ("summary:%",)) or []
+    except Exception as e:
+        print(f"[jin10_map] missing_days read failed: {str(e)[:70]}")
+        return []
+    try:
+        have = {str(r.get("date") or "")[:10]
+                for r in (db.fetch(f"SELECT date FROM {_TABLE}") or [])}
+    except Exception as e:
+        print(f"[jin10_map] missing_days maps failed: {str(e)[:70]}")
+        return []
+    out: List[str] = []
+    for r in rows:
+        d = str(r.get("key") or "").split(":", 1)[-1][:10]
+        if not d or d in have or d in out:
+            continue
+        out.append(d)
+        if len(out) >= max(1, int(limit or 2)):
+            break
+    return out
+
+
+def load(day: str = None) -> Dict:
+    """读取某日的个股映射；指定日无数据时回退到 `date <= 请求日` 的最近一天并标 fallback。"""
+    _ensure()
+    requested = str(day)[:10] if day else ""
+    d = requested
+    fallback = False
+    row = None
+    try:
+        if d:
+            row = db.fetch_one(f"SELECT * FROM {_TABLE} WHERE date=%s", (d,))
+            if not row:
+                r = db.fetch_one(
+                    f"SELECT date FROM {_TABLE} WHERE date <= %s "
+                    f"ORDER BY date DESC LIMIT 1", (d,))
+                latest = str((r or {}).get("date") or "")[:10]
+                if latest and latest != d:
+                    row = db.fetch_one(f"SELECT * FROM {_TABLE} WHERE date=%s", (latest,))
+                    if row:
+                        fallback, d = True, latest
+        else:
+            row = db.fetch_one(f"SELECT * FROM {_TABLE} ORDER BY date DESC LIMIT 1")
+            d = str((row or {}).get("date") or "")
+    except Exception as e:
+        return {"date": d, "requested_date": requested, "themes": [], "n_themes": 0,
+                "n_stocks": 0, "note": f"读取失败: {str(e)[:80]}"}
+    if not row:
+        return {"date": requested, "requested_date": requested, "fallback": False,
+                "themes": [], "n_themes": 0, "n_stocks": 0,
+                "note": "尚无个股映射（日批每日自动生成，或点「生成个股映射」）"}
+    themes = _load_themes(row)
+    n = _count_stocks(themes)
+    note = "AI 主题→个股映射（观察器素材，非投资建议）。"
+    if fallback:
+        note = f"请求日 {requested} 没有映射，此处显示 {d} 的结果。" + note
+    return {"date": d, "requested_date": requested, "fallback": fallback,
+            "themes": themes, "n_themes": len(themes),
+            "n_stocks": int(row.get("n_stocks") or n),
+            "dropped": int(row.get("dropped") or 0),
+            "disclaimer": _DISCLAIMER, "note": note}

@@ -695,6 +695,60 @@
                        `**` 裸露、空行把卡片撑得很长。改用 cleanAiText() 清洗。 -->
                   <div class="text-xs text-gray-200 leading-relaxed whitespace-pre-wrap">{{ cleanAiText(jin10.summary) }}</div>
                 </div>
+                <!-- ★★ 2026-12-20（用户："每天把当天 AI 解读做一个对应的个股映射"）：
+                     AI 主线归纳 → 主线/细分方向/个股（代码+名称+要点）。
+                     按日存 jin10_stock_map；代码已按本地证券名录校验（错的会被丢弃）。
+                     ⚠️ 观察器素材，非投资建议（disclaimer 必须展示）。 -->
+                <div v-if="jin10.summary"
+                     class="mb-1.5 rounded border border-emerald-500/20 bg-emerald-500/5 p-1.5">
+                  <div class="flex items-center gap-1.5 text-[11px] text-emerald-300/80 mb-0.5">
+                    <span>个股映射（{{ (jin10Map && jin10Map.date) || jin10.date }}）</span>
+                    <span v-if="jin10Map && (jin10Map.themes || []).length" class="text-muted">
+                      {{ jin10Map.n_themes }} 条主线 / {{ jin10Map.n_stocks }} 只
+                    </span>
+                    <span v-if="jin10Map && jin10Map.fallback" class="text-amber-400/80"
+                          :title="jin10Map.note || ''">· 非当日（显示最近一期）</span>
+                    <span class="flex-1"></span>
+                    <button type="button" :disabled="jin10MapBusy"
+                            class="px-1.5 py-0.5 rounded border border-border/60 hover:bg-white/10 disabled:opacity-40"
+                            :title="(jin10Map && (jin10Map.themes || []).length) ? '重新生成（LLM，按日缓存）' : '生成个股映射（LLM）'"
+                            @click="buildJin10Map(true)">{{ jin10MapBusy ? '…' : ((jin10Map && (jin10Map.themes || []).length) ? '重新生成' : '生成个股映射') }}</button>
+                  </div>
+                  <div v-if="!(jin10Map && (jin10Map.themes || []).length)"
+                       class="text-[11px] text-muted">
+                    暂无个股映射（日批每日自动生成，也可点右上角手动生成）
+                  </div>
+                  <div v-else class="space-y-1.5 max-h-80 overflow-y-auto pr-1">
+                    <div v-for="(th, ti) in jin10Map.themes" :key="ti"
+                         class="rounded border border-border/40 p-1">
+                      <div class="flex items-center gap-1.5 flex-wrap">
+                        <span class="text-xs font-semibold text-gray-100">{{ th.title }}</span>
+                        <span v-if="th.direction" class="px-1 rounded text-[10px] border"
+                              :class="String(th.direction).includes('利空') ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                                : (String(th.direction).includes('利好') ? 'bg-rose-500/10 text-rose-300 border-rose-500/30'
+                                  : 'bg-border/40 text-muted border-border/60')">
+                          {{ th.direction }}
+                        </span>
+                      </div>
+                      <div v-if="th.logic" class="text-[11px] text-muted leading-snug mt-0.5">{{ th.logic }}</div>
+                      <div v-for="(g, gi) in (th.groups || [])" :key="gi" class="mt-1">
+                        <div v-if="g.name" class="text-[10px] text-sky-300/80">{{ g.name }}</div>
+                        <div class="flex flex-wrap gap-x-2 gap-y-0.5 mt-0.5">
+                          <span v-for="s in (g.stocks || [])" :key="s.code"
+                                class="text-[11px] text-gray-200"
+                                :title="`${s.code} · ${s.industry || ''}${s.note ? ' · ' + s.note : ''}`">
+                            {{ s.name }}<span class="text-muted font-mono">({{ s.code }})</span>
+                            <span v-if="s.note" class="text-muted"> · {{ s.note }}</span>
+                          </span>
+                        </div>
+                      </div>
+                      <div v-if="th.tip" class="text-[10px] text-amber-400/70 mt-1">提示：{{ th.tip }}</div>
+                    </div>
+                  </div>
+                  <div v-if="jin10Map && jin10Map.disclaimer" class="text-[10px] text-muted/80 mt-1">
+                    {{ jin10Map.disclaimer }}
+                  </div>
+                </div>
                 <div class="space-y-2 max-h-96 overflow-y-auto pr-1">
                   <div v-for="sec in jin10.sections" :key="sec.category_id" class="space-y-0.5">
                     <div class="text-sm font-semibold text-gray-200 flex items-center gap-1.5">
@@ -3995,6 +4049,8 @@ import {
   getPeopleTimeline, getPeopleList,
   // ★ 2026-11-01：金十手动刷新（抓最新 + LLM 归纳）
   refreshJin10Tidy,
+  // ★ 2026-12-20：金十消息面 AI 解读 → 个股映射（观察器素材，按日保存）
+  getJin10StockMap, refreshJin10StockMap,
   getStagflation,
   // ★ 2026-10-24：观察器 AI 解读（LLM）
   getObserverReview,
@@ -5384,6 +5440,9 @@ const openJin10 = ref('')          // 当前展开的那一条（`category_id-se
 const jin10Busy = ref(false)       // ★ 2026-11-01：手动刷新/AI 解读进行中
 const jin10Err = ref('')           // ★ 2026-11-01：刷新失败原因（内联展示，不弹窗）
 const jin10Hint = ref('')          // ★ 2026-11-01：非故障类提示（如"数据源暂无新内容"）
+// ★ 2026-12-20：金十 AI 主线归纳 → 个股映射（按日保存；{date, themes, n_themes, n_stocks, ...}）
+const jin10Map = ref(null)
+const jin10MapBusy = ref(false)
 const keyLv = ref(null)
 const aiBasket = ref(null)
 // ★ 2026-11-05：跨市场异动（外围极端涨跌 + 中国 vs 日韩背离）。
@@ -5788,12 +5847,30 @@ async function loadRiskWatch(silent = false, keys = null) {
   //   它的失败原因通常是 `JIN10_X_TOKEN` 过期（401）—— 属常态性运维问题，
   //   若塞进 Promise.all 会把整个"拥挤/关键位"块拖成加载失败。
   // ★ 2026-11-22：金十汇总也是**日批数据**（当天 28 个外呼抓一次即定稿）⇒ 同样走日缓存。
-  if (want('jin10') && fetchDaily) {
+  // ★★ 2026-12-20 修：原条件 `want('jin10') && fetchDaily`，而 `fetchDaily` 要求
+  //   `want('crowd')` ⇒ 单独展开「金十消息面」（toggleJin10 → keys=['jin10']）时
+  //   fetchDaily 恒 false，金十块永远拉不到数据（11-29 按块加载改造引入的回归）。
+  //   改为它自己的日缓存键（不依赖 crowd 是否展开/是否已缓存）。
+  if (want('jin10') && !_dayCached('jin10_daily', selectedDate.value)) {
     try {
       const t = await getJin10Tidy(selectedDate.value)
       jin10.value = t.data || null
+      if (jin10.value) _dayMark('jin10_daily', selectedDate.value)
     } catch {
       jin10.value = null
+    }
+  }
+  // ★ 2026-12-20：金十 AI 主线归纳 → 个股映射（按日保存，独立缓存键；空则不缓存，
+  //   便于日批/手动生成后能再拉到）
+  if (want('jin10') && !_dayCached('jin10_map_daily', selectedDate.value)) {
+    try {
+      const m = await getJin10StockMap(selectedDate.value)
+      jin10Map.value = m.data || null
+      if (jin10Map.value && (jin10Map.value.themes || []).length) {
+        _dayMark('jin10_map_daily', selectedDate.value)
+      }
+    } catch {
+      jin10Map.value = null
     }
   }
   // 成功拉到日频块才落标记（失败不标记 ⇒ 下次调用会重试）
@@ -5966,6 +6043,11 @@ async function refreshJin10(withSummary, opts = {}) {
     const r = await refreshJin10Tidy(selectedDate.value, withSummary, withSummary)
     const out = r.data || {}
     if (out.data) jin10.value = out.data
+    // ★ 2026-12-20：点「AI 解读」时后端顺带生成当日个股映射（按日缓存）
+    if (out.stock_map && Array.isArray(out.stock_map.themes)) {
+      jin10Map.value = out.stock_map
+      if (out.stock_map.themes.length) _dayMark('jin10_map_daily', selectedDate.value)
+    }
     const c = out.compute || {}
     const s = out.summary || {}
     if (c.ok === false && c.error) {
@@ -5987,6 +6069,29 @@ async function refreshJin10(withSummary, opts = {}) {
     if (!auto) jin10Err.value = `刷新失败：${e?.message || e}`
   } finally {
     jin10Busy.value = false
+  }
+}
+// ★ 2026-12-20：手动生成/重算「金十 AI 解读 → 个股映射」（LLM 1 次，按日缓存）。
+//   失败内联提示（同 refreshJin10），不弹窗；成功后清掉空映射的日缓存标记。
+async function buildJin10Map(force = false) {
+  if (jin10MapBusy.value) return
+  jin10MapBusy.value = true
+  jin10Err.value = ''
+  jin10Hint.value = ''
+  try {
+    const r = await refreshJin10StockMap(selectedDate.value, force)
+    const out = r.data || {}
+    const mp = out.map || {}
+    if (mp.ok === false) {
+      jin10Err.value = `个股映射失败：${mp.error || '未知原因'}`
+    } else if (out.data) {
+      jin10Map.value = out.data
+      if ((out.data.themes || []).length) _dayMark('jin10_map_daily', selectedDate.value)
+    }
+  } catch (e) {
+    jin10Err.value = `个股映射失败：${e?.message || e}`
+  } finally {
+    jin10MapBusy.value = false
   }
 }
 // ★ 2026-11-14（渐进拆分③）：观察器 AI 解读抽到 composables/useObsAIReview.js——
@@ -6035,7 +6140,8 @@ function toggleBd() {
 function toggleJin10() {
   jin10Open.value = !jin10Open.value
   saveObs()
-  if (jin10Open.value && !jin10.value) loadRiskWatch(false, ['jin10'])
+  // ★ 2026-12-20：映射与汇总同块加载；任一缺失都补拉（两者各有日缓存键，不会重复请求）
+  if (jin10Open.value && (!jin10.value || !jin10Map.value)) loadRiskWatch(false, ['jin10'])
 }
 function toggleScen() {
   scenOpen.value = !scenOpen.value

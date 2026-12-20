@@ -1403,10 +1403,61 @@ def jin10_tidy_refresh(date: Optional[str] = Query(None, description="YYYY-MM-DD
             out["summary"] = jt.summarize(date, force=force)
         except Exception as e:
             out["summary"] = {"ok": False, "error": str(e)[:120]}
+        # ★ 2026-12-20（用户："每天把当天 AI 解读做对应的个股映射"）：
+        #   归纳生成后顺带做「主线→个股映射」（LLM + 代码核验，按日缓存）。
+        #   失败不影响主返回（观察器素材）。
+        try:
+            from app import jin10_stock_map as jsm
+            _md = str((out.get("summary") or {}).get("date") or "")[:10]
+            if _md:
+                out["stock_map"] = jsm.build(_md, force=force)
+        except Exception as e:
+            out["stock_map"] = {"ok": False, "error": str(e)[:120]}
     try:
         out["data"] = jt.load(date)
     except Exception as e:
         out["data"] = {"sections": [], "note": f"读取失败: {str(e)[:80]}"}
+    return out
+
+
+@router.get("/jin10-stock-map")
+def jin10_stock_map(date: Optional[str] = Query(None, description="YYYY-MM-DD，默认最新"),
+                    user: dict = Depends(get_current_user)) -> Dict:
+    """金十消息面 AI 主线归纳 → 个股映射（观察器素材，不进决策链）。
+
+    ★ 2026-12-20（用户需求）：把每天 `jin10_tidy.summarize()` 的结论（`summary:<date>`）
+      映射成「主线 → 细分方向 → 个股（代码+名称+要点）」，按日存 `jin10_stock_map`。
+      · 代码已对照本地 `stock_industry` 名录核验过（LLM 编的代码会被丢弃并计数）
+      · 指定日无数据时回退到 `date <= 请求日` 的最近一天并标 `fallback`（同 jin10_tidy）
+    """
+    from app import jin10_stock_map as jsm
+    return jsm.load(date)
+
+
+@router.post("/jin10-stock-map/refresh")
+def jin10_stock_map_refresh(date: Optional[str] = Query(None, description="YYYY-MM-DD，默认最新"),
+                            force: bool = Query(False, description="强制重算（忽略缓存）"),
+                            user: dict = Depends(get_current_user)) -> Dict:
+    """手动生成/重算金十个股映射（LLM 1 次，按日缓存）。
+
+    若当日还没有 AI 主线归纳（`summary:<date>`）会先调 `jin10_tidy.summarize()` 补上；
+    失败不影响回读（返回 `map` + 最新 `data`）。
+    """
+    from app import jin10_tidy as jt
+    from app import jin10_stock_map as jsm
+    out: Dict = {"ok": True}
+    try:
+        base = jt.load(date) or {}
+        d = str(base.get("date") or "")[:10]
+        if d and not base.get("summary"):
+            out["summary"] = jt.summarize(d)
+        out["map"] = jsm.build(d, force=force) if d else {"ok": False, "error": "无金十汇总数据"}
+    except Exception as e:
+        out["map"] = {"ok": False, "error": str(e)[:120]}
+    try:
+        out["data"] = jsm.load(date)
+    except Exception as e:
+        out["data"] = {"themes": [], "note": f"读取失败: {str(e)[:80]}"}
     return out
 
 

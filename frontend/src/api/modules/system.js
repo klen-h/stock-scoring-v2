@@ -284,6 +284,13 @@ export const getJin10Tidy = (date) => http.get('/system/jin10-tidy', { params: {
 export const refreshJin10Tidy = (date, summarize = true, force = false) =>
   http.post('/system/jin10-tidy/refresh', null,
     { params: { date, summarize, force }, timeout: 180000 })
+// ★ 2026-12-20：金十消息面 AI 解读 → 个股映射（观察器素材，按日保存）。
+//   GET 只读（无映射时返回空 themes）；POST 生成/重算（LLM 1 次，按日缓存）。
+export const getJin10StockMap = (date) =>
+  http.get('/system/jin10-stock-map', { params: { date }, timeout: 30000 })
+export const refreshJin10StockMap = (date, force = true) =>
+  http.post('/system/jin10-stock-map/refresh', null,
+    { params: { date, force }, timeout: 180000 })
 // ★ 2026-10-30：组合风险档（滞胀交易状态位）—— 只标注，不覆盖宏观分
 
 export const getStagflation = (date) => http.get('/system/stagflation', { params: { date }, timeout: 30000 })
