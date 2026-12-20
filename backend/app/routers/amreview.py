@@ -31,8 +31,9 @@ Supabase 在 `ap-southeast-1`，**单次往返约 570ms**（实测 12 次极稳�
 
 from typing import Dict, List, Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from app.auth import get_current_user
 from app.database import db
 from app.flash import rules
 
@@ -829,8 +830,11 @@ def am_review_digest_get(date: str = None):
 
 
 @router.post("/amreview/digest")
-def am_review_digest_run(date: str = None, force: bool = False):
+def am_review_digest_run(date: str = None, force: bool = False,
+                        _user: dict = Depends(get_current_user)):
     """生成（或强制重生成）数据附录的 AI 解读 —— **同步 LLM 调用，十几秒**。
+
+    ★ 2026-12-20 补挂鉴权（AUTH_POLICY §1「烧 LLM」类禁止匿名；此前任何人不登录即可触发）。
 
     ★ 为什么单独开端点而不是塞进 `/amreview`：
       主端点是"打开标签页就要出内容"的关键路径，塞一次 LLM 会把首屏拖成十几秒

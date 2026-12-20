@@ -3343,8 +3343,10 @@ def watch_radar_status(day: str = Query(None, description="YYYY-MM-DD，缺省=�
 
 @router.post("/watch-radar/targets")
 def watch_radar_add(code: str = Query(..., description="6 位代码，如 000725"),
-                    name: str = Query("", description="名称（可选，仅展示）")):
-    """加入盯盘清单。**上限 WATCH_MAX_CODES（默认 30）**，超出返回 400。"""
+                    name: str = Query("", description="名称（可选，仅展示）"),
+                    _user: dict = Depends(get_current_user)):
+    """加入盯盘清单。**上限 WATCH_MAX_CODES（默认 30）**，超出返回 400。
+    ★ 2026-12-20 补挂鉴权（AUTH_POLICY §1「写库」类禁止匿名；此前遗漏，与同组写接口不一致）。"""
     from app import watch_radar as wr
     r = wr.add_target(code, name)
     if not r.get("ok"):
@@ -3353,7 +3355,9 @@ def watch_radar_add(code: str = Query(..., description="6 位代码，如 000725
 
 
 @router.delete("/watch-radar/targets/{code}")
-def watch_radar_remove(code: str):
+def watch_radar_remove(code: str, _user: dict = Depends(get_current_user)):
+    """从盯盘清单移除。
+    ★ 2026-12-20 补挂鉴权（AUTH_POLICY §1「写库」类禁止匿名；此前遗漏，与同组写接口不一致）。"""
     from app import watch_radar as wr
     return {"ok": wr.remove_target(code)}
 
@@ -3380,8 +3384,9 @@ def watch_radar_rotation_list(day: str = Query(None, description="YYYY-MM-DD，�
 
 
 @router.delete("/watch-radar/rotation/{code}")
-def watch_radar_rotation_remove(code: str):
-    """把某只候选从候选池移除（软删除 removed=1，同日重跑不会复活）。"""
+def watch_radar_rotation_remove(code: str, _user: dict = Depends(get_current_user)):
+    """把某只候选从候选池移除（软删除 removed=1，同日重跑不会复活）。
+    ★ 2026-12-20 补挂鉴权（AUTH_POLICY §1「写库」类禁止匿名；此前遗漏，与同组写接口不一致）。"""
     from app import watch_radar as wr
     r = wr.remove_rotation(code)
     if not r.get("ok"):
@@ -3434,19 +3439,24 @@ def pick_signals_compare(days: int = Query(60, ge=1, le=365,
 
 
 @router.post("/watch-radar/scan")
-def watch_radar_scan(push: bool = Query(False, description="是否真推企微（手动调试默认不推）")):
-    """手动扫一次（盘后调试用）。**默认不推送**，避免调试时吵到自己。"""
+def watch_radar_scan(push: bool = Query(False, description="是否真推企微（手动调试默认不推）"),
+                     _user: dict = Depends(get_current_user)):
+    """手动扫一次（盘后调试用）。**默认不推送**，避免调试时吵到自己。
+    ★ 2026-12-20 补挂鉴权（AUTH_POLICY §1「外部请求」类禁止匿名；此前遗漏，与同组写接口不一致）。
+    ⚠️ `push=true` 还会写信号日志并推企微。"""
     from app import watch_radar as wr
     return wr.scan_once(push=push)
 
 
 @router.post("/watch-radar/llm-review")
 def watch_radar_llm_review(code: str = Query(..., description="6 位代码"),
-                           day: str = Query(None, description="YYYY-MM-DD，缺省=今天")):
+                           day: str = Query(None, description="YYYY-MM-DD，缺省=今天"),
+                           _user: dict = Depends(get_current_user)):
     """LLM 解析该标的今日盘面（★ 2026-11-29，**按需触发**：点一次调一次、一次一只）。
 
     数据底座全现成：盘口（1 请求）+ 分时（1 请求）+ 盯盘关键位 + 做T预案 + 当日信号。
     输出为观察器文本，非投资建议；LLM 未配置/调用失败时返回 400 + 原因。
+    ★ 2026-12-20 补挂鉴权（AUTH_POLICY §1「烧 LLM」类禁止匿名；此前遗漏）。
     """
     from app import watch_radar as wr
     r = wr.llm_review(code, day)

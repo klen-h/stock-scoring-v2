@@ -27,6 +27,11 @@
   **POST /market/lidaxiao/push**（★ 2026-10-25：xiaopage GitHub Actions 在 LLM 输出解读的
   时刻回调；`X-Lidx-Token` = `LIDX_PUSH_TOKEN` 共享密钥，未配置 env 一律 403；落库幂等
   （entry_id 主键 upsert）⇒ 重放无害）。
+  **POST /market/lidaxiao/comments/push**（★ 2026-12-20 补登记：xiaopage 评论抓取脚本的回调，
+  复用同一个 `LIDX_PUSH_TOKEN`，不新增 secret；同样未配置即 403）、
+  **POST /callback**（`routers/wecom_callback.py`，企业微信事件回调：验签解密后回 success，
+  未配 `WECHAT_WECOM_TOKEN` 即 500；不写库）、**POST /system/batch-done**（日批回调，
+  `X-Batch-Token` 共享密钥）。
 - **行情/宏观读**（market、macro、capital、sector 全部 GET）：overview/temperature/emotion/
   realtime/uplimit-realtime/amount-realtime/limit-review/refresh-status/policy-bottom 三读、
   **GET /market/lidaxiao**（★ 2026-10-25：读 lidaxiao_views 小表前 15 行，无外呼无写库；
@@ -62,3 +67,25 @@ macro earnings-pressure(refresh)/reserves、user.py 全部（原有）、
 indicator-cache/refresh, indicator-cache/incremental}、
 ★market/{trigger-refresh, policy-bottom/confirm, policy-bottom/announcements/refresh,
 policy-bottom/etf-shares/refresh}
+
+## 5. 2026-12-20 补挂鉴权记录（自主推进阶段 3a）
+
+静态扫描（AST：每个 POST/PUT/PATCH/DELETE 路由是否含 `Depends(get_current_user)`）发现 6 条遗漏——
+同组后加的接口都挂了鉴权，属遗漏不是设计：
+
+| 路由 | 类别 | 说明 |
+|---|---|---|
+| `POST /market/watch-radar/targets` | 写库 | 改用户盯盘清单 |
+| `DELETE /market/watch-radar/targets/{code}` | 写库 | 改用户盯盘清单 |
+| `DELETE /market/watch-radar/rotation/{code}` | 写库 | 候选池软删除 |
+| `POST /market/watch-radar/scan` | 外部请求 | 行情外呼；`push=true` 还写信号日志并推企微 |
+| `POST /market/watch-radar/llm-review` | 烧 LLM | 一次一只、点一次调一次 |
+| `POST /market/amreview/digest` | 烧 LLM | 同步 LLM 十几秒，此前任何人不登录即可触发 |
+
+前端全部走带全局 Bearer 的 axios 实例 + 登录守卫 ⇒ 正常用户不受影响。
+
+**护栏测试** `backend/tests/generated/test_router_auth_guard.py`：
+① 静态护栏 —— 所有 routers 的写接口必须挂鉴权，例外只许是测试里逐条登记的 `ANONYMOUS_WRITES`
+（= 本文 §2 的非 GET 条目）；新增匿名写接口 ⇒ 测试失败，先改本文再改测试。
+② API 冒烟 —— 上述 6 条无 token ⇒ 401 且处理函数未被调用；有登录态 ⇒ 进入处理函数。
+③ 回调类匿名接口没带共享密钥 ⇒ 403。
