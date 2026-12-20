@@ -51,6 +51,7 @@
   正当出路只剩两条（都不是新检验）：regime 只作叙事（已写进 `开发文档.md §4`）；E2 作**独立**择时信号、不依附 regime（属产品决策）。
 - ~~非阻塞遗留~~ `market_emotion_daily.date` 写入日问题已于 2026-12-20 收口（见 §2）；`eq_anchor_history.updated_at` 全 NULL（无害）。
 - **A2/A3 复核（2026-12-20 生产只读）**：A3（影子榜权重解冻）= **PARTIAL**，到期快照日 56 个，zero 超额差 +0.13pt（P=0.0198）低于 GO 门槛 +0.30pt、grad +0.02pt（P=0.3034）⇒ 继续攒样本、**不支持解冻**（本地旧快照 PASS +0.32pt/n=26 不采信）。A2（回避侧）样本闸**未到**：`ranking_live` 仅剩 10 个快照日（12-04~12-18，缺 12-16）、T+5 到期 5 日（需 ≥20），根因是 `db_retention` 对 `ranking_live` 默认保留 14 天（当前 12MB，库 431MB）⇒ 不改保留/归档永远到不了 20 日；达标前不实现 `--source=live`、不看数字。
+- **A2 归档已落地（2026-12-20，用户确认）**：`ranking_live_history` 紧凑表（字段 rank_date/rank_pos/code/name/total_score/archived_at，无 payload）；`db_retention.cleanup` 清理 ranking_live 前自动归档、失败则跳过删除；生产已回填 10,000 行 / 10 日 = 1.6MB（库 376MB）；A2 仍 5/20 到期日，预计 2027-01 中旬达标；达标前不实现 `--source=live`、不看收益数字。
 - **第一档数据精简（2026-12-20）**：生产库 **431→374 MB**；`mainflow_history` 留 90 天（113,570 行，58→17.3MB）、`egress_*` 14 天、`memory_probe` 7 天、`t_plans` 去重+删旧+清空 `candidates_json`（4.84→0.94MB）；`lhb_history` 留 400 天；主状态/ranking_live 真空回收 bloat；`backtest_prices` >900d 未动。备份在 `backend/data/archive/tier1_20261220/`（gitignore）。规则已写入 `db_retention` / `memory_watch` / `t_trade_exec`，**未 push/deploy**（生效前旧服务器仍会写 candidates_json）。
 
 ## 1. 架构与部署

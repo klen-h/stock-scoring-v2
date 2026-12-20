@@ -40,7 +40,7 @@
 
 > **A2/A3 复核台账（2026-12-20 只读）**
 > - **A3**：生产权威结果 = **PARTIAL**（到期快照日 56 个，09-16~12-18；持有 5 日 zero 超额差 **+0.13pt**，95%CI [+0.00,+0.28]，P(≤0)=0.0198，未达 GO 门槛 +0.30pt；grad +0.02pt，P=0.3034；持有 10 日 zero +0.18pt、P=0.0047，n=51）⇒ 两个方案均“未达门槛、继续攒样本”，**不支持解冻**，未动决策链。本地旧快照的 PASS（+0.32pt, n=26）属过期小样本，不采信。
-> - **A2**：样本闸**未到**。生产只读 `ranking_live` 仅 2026-12-04~12-18 共 **10** 个快照日（缺 12-16；每天 1000 行），T+5 到期仅 **5** 日（需 ≥20；T+10 到期 0）；T+5 到期每档 500 观测（单档 ≥400 已过，但日数闸不过）⇒ INSUFFICIENT；达标前未实现 `--source=live`、未看任何收益数字。**根因**：`db_retention` 对 `ranking_live` 默认保留 14 天（当前表 12MB / 库 431MB），旧快照在攒满 20 个到期日前被清理；直接延长到 45 天会逼近 500MB 上限。**待拍板**：先做只存 `rank_date/rank_pos/code/name/total_score` 的紧凑归档表再清理（或延长保留期并评估体积）；不改判据/决策链。
+> - **A2**：样本闸**未到**。生产只读 `ranking_live` 仅 2026-12-04~12-18 共 **10** 个快照日（缺 12-16；每天 1000 行），T+5 到期仅 **5** 日（需 ≥20；T+10 到期 0）；T+5 到期每档 500 观测（单档 ≥400 已过，但日数闸不过）⇒ INSUFFICIENT；达标前未实现 `--source=live`、未看任何收益数字。**根因**：`db_retention` 对 `ranking_live` 默认保留 14 天（当前表 12MB / 库 431MB），旧快照在攒满 20 个到期日前被清理；直接延长到 45 天会逼近 500MB 上限。**已拍板并执行（2026-12-20）**：用户「按你建议来」⇒ 新增紧凑归档表 `ranking_live_history`（`rank_date, rank_pos, code, name, total_score, archived_at`，不含 payload），`db_retention.cleanup` 在删 `ranking_live` 前先归档（归档失败则跳过删除）；生产已回填 **10,000 行 / 10 日 = 1.6MB**（库 376MB），日批 `retention` 起自动保全。当前仍 5/20 到期日；按现有 10 日将在 12 月底全到期、再攒 10 个新快照日约 **2027-01 中旬**达标；**达标前仍不实现 `--source=live`、不看任何收益数字**。
 > - 同日修复：`regime_edge_check` 空数据输出 INSUFFICIENT（不再 `min(reg)` 抛 ValueError）；`score_edge_check` / `regime_edge_check` 的 `LEFT()` → `SUBSTR()`（SQLite 可跑、PG 实测正常）；`shadow_rank_edge_check` 去掉样本未达标时才应出现的固定脚注（56 日时误写“必然是 INSUFFICIENT”）。新增 5 条边界单测 → **512 passed**；生产只读回归：A1 `FAIL`（75 到期日）、regime `FAIL`（28 窗口）、A3 `PARTIAL`（56 日）。
 
 ---

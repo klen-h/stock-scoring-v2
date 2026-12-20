@@ -115,15 +115,79 @@ def _cleanup_one(table: str, col: str, days: int) -> Dict:
     return out
 
 
+# ── A2 数据保全：ranking_live 历史快照紧凑归档（2026-12-20 用户确认）──────────
+# 背景：ranking_live 只留 14 天（省体积），而 A2「回避侧反向检验」要 ≥20 个到期日
+#   （T+5 还需再等 5 个交易日）⇒ 不归档就永远凑不够样本。归档**只存 A2 需要的
+#   5 个字段**（去掉体积最大的 payload/created_at 等），量级从 ~12MB/10 日降到 <1MB。
+# 纪律：这是数据保全，不改 A2 判据；达标前仍不实现 `--source=live`、不看任何收益数字。
+_ARCHIVE_TABLE = "ranking_live_history"
+
+
+def archive_ranking_live() -> Dict:
+    """把 ranking_live 中尚未归档的 (rank_date, code) 复制到 ranking_live_history。
+
+    幂等；不含 payload；返回 {ok, archived, total, error}。
+    清理 ranking_live 前必须先成功调用本函数（失败则跳过清理，绝不丢样本种子）。
+    """
+    out: Dict = {"ok": True, "archived": 0, "total": 0, "error": None}
+    try:
+        from app.flash.rules import beijing_now
+        db.execute(f"""
+            CREATE TABLE IF NOT EXISTS {_ARCHIVE_TABLE} (
+                rank_date TEXT NOT NULL,
+                rank_pos INTEGER NOT NULL,
+                code TEXT NOT NULL,
+                name TEXT,
+                total_score REAL,
+                archived_at TEXT,
+                PRIMARY KEY (rank_date, code)
+            )
+        """)
+        now = beijing_now().isoformat(timespec="seconds")
+        n = db.execute(f"""
+            INSERT INTO {_ARCHIVE_TABLE}
+                (rank_date, rank_pos, code, name, total_score, archived_at)
+            SELECT l.rank_date, l.rank_pos, l.code, l.name, l.total_score, %s
+            FROM ranking_live l
+            WHERE NOT EXISTS (
+                SELECT 1 FROM {_ARCHIVE_TABLE} h
+                WHERE h.rank_date = l.rank_date AND h.code = l.code
+            )
+            ON CONFLICT (rank_date, code) DO NOTHING
+        """, (now,))
+        out["archived"] = int(n or 0)
+        row = db.fetch_one(f"SELECT COUNT(*) AS n FROM {_ARCHIVE_TABLE}") or {}
+        out["total"] = int(row.get("n") or 0)
+    except Exception as e:
+        out["ok"] = False
+        out["error"] = str(e)[:120]
+    return out
+
+
 def cleanup(days: Optional[int] = None, tables: Optional[list] = None) -> List[Dict]:
     """按保留期清理全部受管表，返回逐表结果。
 
     参数：days 覆盖默认保留天数；tables 覆盖受管表清单（便于测试/一次性清理）。
+    ★ ranking_live 清理前先归档到 ranking_live_history；归档失败则跳过删除。
     """
     d = max(1, int(days or RETENTION_DAYS))
     out: List[Dict] = []
     for name, col, d0, note in (tables if tables is not None else _TABLES):
-        r = _cleanup_one(name, col, d if days is not None else d0)
+        keep_days = d if days is not None else d0
+        if name == "ranking_live":
+            ar = archive_ranking_live()
+            if not ar.get("ok"):
+                out.append({"table": name, "retain_days": keep_days, "deleted": 0,
+                            "cutoff": None, "kept_from": None,
+                            "error": "归档失败，跳过清理: " + str(ar.get("error") or "")[:80],
+                            "note": note})
+                continue
+            r = _cleanup_one(name, col, keep_days)
+            r["archived"] = ar.get("archived", 0)
+            r["note"] = note
+            out.append(r)
+            continue
+        r = _cleanup_one(name, col, keep_days)
         r["note"] = note
         out.append(r)
     return out
@@ -136,5 +200,6 @@ def summarize(rows: List[Dict]) -> str:
         if r.get("error"):
             parts.append(f"{r['table']} 跳过({r['error']})")
         else:
-            parts.append(f"{r['table']} 删 {r['deleted']} 行（留 {r['retain_days']} 天）")
+            arch = f"（归档 {r['archived']} 行）" if r.get("archived") else ""
+            parts.append(f"{r['table']} 删 {r['deleted']} 行（留 {r['retain_days']} 天）{arch}")
     return "；".join(parts) if parts else "无受管表"

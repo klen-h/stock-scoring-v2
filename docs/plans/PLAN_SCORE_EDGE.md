@@ -317,3 +317,13 @@ P(μ<0)=0.0000 ⇒ KILL②（显著为负）也成立。不重叠子样本 T+5 �
     达样本门槛后接进 `edge_verify` 月度复检 —— **在数据达标之前不实现、不看任何数字**。
   · **后果**：回避侧成立 ⇒ `SIGNAL_STATUS` 补"评分可作回避参考（低分≠安全名单外≠安全）"；
     不成立 ⇒ 维持 FAIL 披露原样。**两者都不改生产参数。**
+
+【数据保全（2026-12-20，用户确认；不改判据）】
+- 生产 `ranking_live` 有 14 天保留期（`db_retention`），旧快照会在攒满 ≥20 个到期日前被删
+  ⇒ 永远到不了样本闸。解决：清理前把 `ranking_live` 中未归档的 `(rank_date, code)`
+  复制到紧凑表 **`ranking_live_history`**（字段 `rank_date, rank_pos, code, name, total_score,
+  archived_at`，PK `(rank_date, code)`；**不含 payload**）。归档失败则跳过 `ranking_live` 清理。
+- 生产已回填（2026-12-20）：**10,000 行 / 10 个快照日**（2026-12-04~12-18，缺 12-16）≈1.6MB；
+  日批 `retention` 每日自动补齐缺失行，之后清理老数据不再丢 A2 样本种子。
+- 达标前纪律不变：**不实现 `--source=live`、不看任何收益数字**；后续实现以
+  `ranking_live_history` 为数据源（字段与 `ranking_live` 同义，不改 §11 判据）。
