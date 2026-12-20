@@ -233,3 +233,84 @@ def test_edge_verify_auction_sample_counts_only_real_data():
     _put("2099-02-12", auction_as_of="2099-02-12 09:26", auction_count="25", auction_up_open="1200",
          auction_down_open="3000")
     assert ev.auction_sample_days() == base + 1          # 只有 02-12 是真样本
+
+
+# ── 09:26 专用快照（`snapshot_auction`，调度器 auction_snapshot_loop 调用）──────────
+
+_AUC = {"count": 25, "avg_gap": 1.2, "up_open": 1200, "down_open": 3000,
+        "avg_gap_all": 0.4, "total_amount_wan": 880000}
+
+
+def _live(hm, up, down, verdict="分歧/常态", auction=None, **kw):
+    v = _val(D, hm, up, down, verdict=verdict, auction=_AUC if auction is None else auction, **kw)
+    v["amount_yi"] = None
+    return v
+
+
+def test_snapshot_auction_refuses_outside_window_and_replay(monkeypatch):
+    monkeypatch.setattr(mk, "market_emotion",
+                        lambda: _live("09:20", 1400, 2800, auction={"count": 0, "up_open": 0,
+                                                                    "down_open": 0}))
+    # 9:15~9:24 定稿前：开盘价未出 ⇒ 竞价不写、预判也不写（预判从 9:25 起算）
+    _t(monkeypatch, D, "09:20")
+    r = mk.snapshot_auction()
+    assert r["ok"] is False and "9:25 定稿前不写" in r["error"] and "竞价" in r["error"]
+    assert _row() == {}
+    # 回放日（`_price_date()` = 上一交易日）⇒ 不落
+    _t(monkeypatch, D, "09:26", price_day=PD)
+    monkeypatch.setattr(mk, "market_emotion", lambda: _live("09:26", 1400, 2800))
+    r = mk.snapshot_auction()
+    assert r["ok"] is False and "行情非当日" in r["error"] and _row() == {} and _row(PD) == {}
+    # 9:30 出窗：成交额已混入连续竞价，不再补
+    _t(monkeypatch, D, "09:30")
+    r = mk.snapshot_auction()
+    assert r["ok"] is False and "不在竞价窗口" in r["error"] and _row() == {}
+    _t(monkeypatch, D, "09:26")
+    assert mk.snapshot_auction()["ok"] is True                     # 窗口内正常落库
+    assert _row()["auction_up_open"] == "1200"
+
+
+def test_snapshot_auction_rejects_frozen_cache_then_records_once(monkeypatch):
+    monkeypatch.setattr(mk, "market_emotion", lambda: _live("09:26", 3989, 851, qasof=f"{PD} 15:00"))
+    _t(monkeypatch, D, "09:26")
+    r = mk.snapshot_auction()                                      # 缓存冻结在昨日（11-11 的情形）
+    assert r["ok"] is False and "行情非当日实时" in r["error"] and _row() == {}
+    monkeypatch.setattr(mk, "market_emotion", lambda: _live("09:26", 1400, 2800))
+    r = mk.snapshot_auction()
+    assert r["ok"] is True and r["skipped"] is False and r["date"] == D
+    assert r["auction_as_of"] == f"{D} 09:26" and r["as_of"] == f"{D} 09:26"
+    assert (r["up"], r["down"], r["verdict"]) == ("1400", "2800", "分歧/常态")
+    assert r["auction_up_open"] == "1200" and r["auction_down_open"] == "3000"
+    # 当日两项都有 ⇒ 幂等跳过（调度器 mark_done 之前的手工重跑 / 重启也不会再写）
+    monkeypatch.setattr(mk, "market_emotion",
+                        lambda: pytest.fail("已记录就不该再算行情"))
+    r2 = mk.snapshot_auction()
+    assert r2["ok"] is True and r2["skipped"] is True and _row()["up"] == "1400"
+
+
+def test_snapshot_auction_light_cache_paths(monkeypatch):
+    """`market_emotion()` 命中 120s 轻缓存时不会自己落库 ⇒ 必须显式再落；定稿前的缓存要作废重算。"""
+    monkeypatch.setattr(mk, "_emotion_light", {"ts": 0.0, "val": None})
+    calls = []
+    pre = _live("09:24", 900, 3100, verdict="冰点",
+                auction={"count": 0, "up_open": 0, "down_open": 0})   # 定稿前：开盘价未出
+    fresh = _live("09:26", 1400, 2800)
+
+    def emotion():
+        calls.append(mk._emotion_light["ts"])
+        # 模拟轻缓存：ts 新鲜 ⇒ 返回缓存里的读数；ts 被作废（0.0）⇒ 重算返回 fresh
+        return dict(fresh if mk._emotion_light["ts"] == 0.0 else (mk._emotion_light["val"] or pre))
+
+    monkeypatch.setattr(mk, "market_emotion", emotion)
+    _t(monkeypatch, D, "09:26")
+    mk._emotion_light.update(ts=123.0, val=pre)                     # 决策卡 09:24 刚算过（save=False）
+    r = mk.snapshot_auction()
+    assert calls == [123.0, 0.0] and len(calls) == 2                # 第二次是作废缓存后的重算
+    assert r["ok"] is True and r["as_of"] == f"{D} 09:26" and r["verdict"] == "分歧/常态"
+    assert _row()["up"] == "1400" and _row()["auction_up_open"] == "1200"
+    # 缓存里已是定稿后的读数（页面 / 决策卡刚算过）⇒ 直接拿它显式落库，不重算
+    _cleanup()
+    calls.clear()
+    mk._emotion_light.update(ts=456.0, val=fresh)
+    r = mk.snapshot_auction()
+    assert calls == [456.0] and r["ok"] is True and _row()["verdict"] == "分歧/常态"

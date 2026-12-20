@@ -1569,6 +1569,68 @@ def snapshot_am(force: bool = False) -> Dict:
         return {"ok": False, "error": str(e)[:120]}
 
 
+def snapshot_auction() -> Dict:
+    """写「竞价定稿 + 盘前预判」（09:26~09:29），供调度器 `auction_snapshot_loop` 调用。
+
+    ★★ 为什么需要（2026-12-20，生产库 55 行只读核查）：
+      `market_emotion_daily` 的竞价 / 预判此前**只靠有人打开页面**（前端轮询
+      `/market/emotion` 顺带落库）：调度器 09:10 的 `_snapshot_emotion("premarket")`
+      被 `_price_date()` 守卫拦下（9:15 前行情还是昨日的回放 ⇒ 不写）⇒ 等于空转；
+      用户没在看盘的日子就没有预判，对账缺一格（12-16 首次访问是 09:38，
+      "预判"就成了开盘后 8 分钟的读数；12-11 竞价为空）。
+      ⇒ 09:25 定稿后固定落一次，不再依赖用户在线。
+
+    ★ 时刻诚实：只写交易日、行情所属日 == 今天，且读数本身不早于 09:25（定稿后）。
+      `market_emotion()` 有 120s 轻缓存，**命中缓存那条路径不会自己落库**
+      （决策卡等内部调用方 `save=False` 也会填充缓存）⇒ 这里显式再落一次；
+      缓存里若是 9:25 定稿前的读数 ⇒ 作废重算，不拿定稿前的宽度当预判。
+    ★ 幂等：当日竞价与预判都已记录 ⇒ `skipped`；窗口外 / 无开盘数据 / 行情未就绪
+      ⇒ `ok=False` 且不标记，由调度器在窗口内每分钟重试（9:30 后不再有机会，属诚实的缺失）。
+    """
+    try:
+        _ensure_emotion_table()
+        now = _bj_now()
+        day = _price_date()
+        if day != now.strftime("%Y-%m-%d"):
+            return {"ok": False, "date": day, "error": "行情非当日（休市/回放），不落竞价快照"}
+        hhmm = now.hour * 100 + now.minute
+        if not (915 <= hhmm < 930):
+            return {"ok": False, "date": day,
+                    "error": f"不在竞价窗口 [9:15, 9:30)（{now:%H:%M}）"}
+        old = _load_emotion_daily(day)
+        if old.get("auction_as_of") and old.get("verdict"):
+            return {"ok": True, "skipped": True, "date": day,
+                    "auction_as_of": old.get("auction_as_of"), "as_of": old.get("as_of")}
+
+        val = dict(market_emotion())
+        if _asof_hm(val.get("as_of")) < "09:25" or str(val.get("as_of") or "")[:10] != day:
+            _emotion_light["ts"] = 0.0            # 轻缓存里是定稿前 / 非当日的读数 ⇒ 作废
+            val = dict(market_emotion())
+        _save_emotion_daily(val)                  # 四道数据校验与窗口规则都在它里面
+
+        row = _load_emotion_daily(day)
+        out = {"ok": False, "skipped": False, "date": day,
+               "auction_as_of": row.get("auction_as_of"), "as_of": row.get("as_of"),
+               "up": row.get("up"), "down": row.get("down"), "verdict": row.get("verdict"),
+               "auction_up_open": row.get("auction_up_open"),
+               "auction_down_open": row.get("auction_down_open")}
+        if row.get("auction_as_of") and row.get("verdict"):
+            out["ok"] = True
+            print(f"[market] auction snapshot ok {day} auction_as_of={row.get('auction_as_of')} "
+                  f"as_of={row.get('as_of')} verdict={row.get('verdict')}")
+        else:
+            why = []
+            if not row.get("auction_as_of"):
+                why.append("竞价：无开盘数据或行情非当日实时")
+            if not row.get("verdict"):
+                why.append("预判：" + ("9:25 定稿前不写" if hhmm < 925 else "行情非当日实时"))
+            out["error"] = "；".join(why)
+        return out
+    except Exception as e:
+        print(f"[market] auction snapshot failed (non-fatal): {e}")
+        return {"ok": False, "error": str(e)[:120]}
+
+
 # ══════════════════════════════════════════════════════════════════════════
 #  情绪对账（GET /api/market/emotion-review?days=）—— 2026-09-25（用户需求 P3）
 # ══════════════════════════════════════════════════════════════════════════

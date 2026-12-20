@@ -3532,6 +3532,14 @@ AMOUNT_SAVE_WINDOW = (955, 1080)        # 北京时间 15:55~18:00（收盘定�
 #   ★ 窗口必须落在 11:30-13:00 内：13:00 后行情已是下午的，再截就不是"早盘"。
 AM_SNAPSHOT_WINDOW = (690, 700)
 
+# ★★ 2026-12-20：09:25 竞价定稿后落「竞价 + 盘前预判」快照（`market.snapshot_auction`）。
+#   9*60+26=566，9*60+30=570：竞价写入窗口是 [9:15, 9:30) 的尾段 —— 09:26 起给行情缓存
+#   （09:15 起 2 分钟一轮）留一分钟把定稿后的开盘价刷进来；09:30 起成交额混入连续竞价，不再是竞价。
+#   【为什么不能靠现有机制】09:10 的 `_snapshot_emotion("premarket")` 被 `_price_date()` 守卫
+#   拦下（9:15 前是昨日回放）⇒ 等于空转；此前只有"有人开着页面"才落库（生产 55 行里 12-11 竞价为空、
+#   12-16 首次访问 09:38）。窗口 / 时刻诚实 / 数据校验都在 `snapshot_auction` 里。
+AUCTION_SNAPSHOT_WINDOW = (566, 570)
+
 
 def _validate_windows() -> list:
     """自检所有 `*_WINDOW` 常量：必须满足 `0 <= start < end <= 1440`。
@@ -3614,6 +3622,41 @@ async def am_snapshot_loop():
         except Exception as e:
             print(f"[scheduler] 早盘定稿异常: {e}")           # ASCII（铁律⑥）
         await asyncio.sleep(180)
+
+
+async def auction_snapshot_loop():
+    """09:26~09:29 落「竞价定稿 + 盘前预判」（`market.snapshot_auction`，2026-12-20）。
+
+    ★ 为什么单独一个循环：这两个字段是 P3「盘前预判 vs 实际走势」对账和 B1 竞价样本的数据来源，
+      此前只靠页面轮询顺带落库 —— 用户没在看盘的日子就缺（见 `AUCTION_SNAPSHOT_WINDOW` 注释）。
+    ★ 幂等：`snapshot_auction` 内部按当日 `auction_as_of + verdict` 判重；
+      成功后 `mark_schedule_done` 防重跑。
+    ★ 失败不标记（窗口内每分钟重试，最多 4 次）；9:30 后不再补 —— 错过就是诚实的缺失，
+      不拿开盘后的读数冒充"竞价 / 预判"。
+    ★ 非 `_heavy`：只读落库、一天一次，线上必须跑（与 `am_snapshot_loop` 同款；生产
+      `schedule_state.am_snapshot` 每交易日都有标记，证明这类循环在只读模式下是活的）。
+    """
+    while True:
+        try:
+            now = rules.beijing_now()
+            t = now.hour * 60 + now.minute
+            if (AUCTION_SNAPSHOT_WINDOW[0] <= t < AUCTION_SNAPSHOT_WINDOW[1]
+                    and rules.is_trading_day(now)
+                    and not store.is_schedule_done("auction_snapshot")):
+                from app.routers import market as _mk
+                r = await asyncio.to_thread(_mk.snapshot_auction)
+                if r.get("ok"):
+                    status["last_auction_snapshot"] = rules.beijing_now().isoformat()
+                    if not r.get("skipped"):
+                        print(f"[scheduler] 竞价快照已落库: {r.get('date')} "
+                              f"竞价={r.get('auction_as_of')} 预判={r.get('as_of')} "
+                              f"{r.get('up')}涨/{r.get('down')}跌 {r.get('verdict')}")
+                    store.mark_schedule_done("auction_snapshot")
+                else:
+                    print(f"[scheduler] 竞价快照未落（窗口内每分钟重试）: {r.get('error')}")
+        except Exception as e:
+            print(f"[scheduler] 竞价快照异常: {e}")               # ASCII（铁律⑥）
+        await asyncio.sleep(60)
 
 
 # ── 节假日表跨年告警（2026-12-20）──
@@ -3757,6 +3800,9 @@ async def start():
              # ★ 2026-11-01：11:30 早盘定稿（「早盘复盘」标签页的数据基础）。
              #   非 `_heavy`：这是**只读落库**、一天一次，线上必须跑，否则该页永远空。
              asyncio.create_task(am_snapshot_loop()),
+             # ★ 2026-12-20：09:26~09:29 竞价定稿 + 盘前预判落库（对账 / B1 竞价样本的数据基础）。
+             #   非 `_heavy`：只读落库、一天一次；原先只靠"有人开着页面"才落，没看盘的日子就缺。
+             asyncio.create_task(auction_snapshot_loop()),
              # ★ 2026-12-20：节假日表跨年自检（距年末 45 天仍缺次年 ⇒ 推一次；跨年仍缺 ⇒ 再推一次）。
              #   非 `_heavy`：纯本地计算，线上必须跑 —— 否则跨年后手工兜底表把假日当交易日，
              #   只会在 Render 日志里留一行没人看的 WARNING（BK-54b 的遗留）。
