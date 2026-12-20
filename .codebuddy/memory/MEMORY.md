@@ -370,6 +370,12 @@
   独立页 `/jin10-map`（App.vue「市场 → 消息映射」；历史查询 + 走势统计）。
   统计口径：基准 = **映射日开盘价**（09:10 可知），T+0/1/3/5/10 收盘收益，描述性、未扣成本、无显著性检验。
   ⚠️ 业务相关性是 AI 判断（弱模型会错，如 12-18 把泰格医药列进核医疗）⇒ disclaimer 必须展示。
+- **`candidate_lab.py`**（2026-12-20 P0）= 候选策略对比实验室（纯研究，不进决策链）：
+  统一候选集 = `strategy_results` 当日并集（jsonb 拆取，**别 SELECT results_json**——含 klines 会拉爆连接）；
+  统一口径 = T+1 开盘 / 持有 5 日收盘 / 成本 0.3% / 每日等权组合；8 策略（全买、随机5、
+  置信度Top5、评分Top5、主力净流入Top5、行业分散Top5、高开>3%放弃、T+2开盘）；
+  CLI `scripts/candidate_strategy_compare.py --days 60 --json`；默认区间受 `stock_facts_wide`
+  起点（10-23）约束。⚠️ 累计收益与单笔均值加权口径不同；37 日样本只作方向线索。
 - **`pick_signals.py`** = 选股台账（PK `(date,code,source)`；source `rotation_high_conf`/`build_plan`/`manual`；
   影子 entry=次日开盘 + t1/t3/t5；`adopted` 重跑不被冲掉；`compare()` 样本<5 标 `thin`）。
   ⚠️ 两条链是"同一台账横向对比"，**不是"候选池喂给建仓计划"**。
