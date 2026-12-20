@@ -737,7 +737,7 @@
                           <span v-for="s in (g.stocks || [])" :key="s.code"
                                 class="text-[11px] text-gray-200"
                                 :title="`${s.code} · ${s.industry || ''}${s.note ? ' · ' + s.note : ''}`">
-                            {{ s.name }}<span class="text-muted font-mono">({{ s.code }})</span>
+                            <StockName :code="s.code" :name="s.name" />
                             <span v-if="s.note" class="text-muted"> · {{ s.note }}</span>
                           </span>
                         </div>

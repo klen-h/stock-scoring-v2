@@ -113,10 +113,9 @@
         <div v-for="s in newsStocks" :key="s.code + s.theme"
           class="bg-card border border-sky-500/25 rounded-lg p-2.5 mb-3 break-inside-avoid min-w-0">
           <div class="flex items-center gap-2 flex-wrap text-xs">
-            <router-link :to="'/stock/' + s.code" class="font-bold hover:text-accent hover:underline">
-              <StockName :code="s.code" :name="s.name" />
-            </router-link>
-            <span class="text-[10px] text-muted font-mono">{{ s.code }}</span>
+            <!-- ★ 2026-12-20：个股展示唯一组件 —— 名称→本地详情、代码→雪球。
+                 原先用 router-link 包住 StockName，形成 <a> 嵌套 <a> ⇒ 代码点击被外层吃掉，跳到本地页而非雪球。 -->
+            <span class="font-bold"><StockName :code="s.code" :name="s.name" /></span>
             <span class="px-1.5 py-0.5 rounded text-[10px] border border-sky-500/30 text-sky-300/90">
               {{ s.theme }}
             </span>

@@ -109,10 +109,9 @@
               <div v-if="th.logic" class="text-[11px] text-muted mt-0.5">{{ th.logic }}</div>
               <div v-for="s in trackedOf(th)" :key="s.code" class="mt-1.5 pl-2 border-l border-border/40">
                 <div class="flex items-center gap-2 flex-wrap text-xs">
-                  <router-link :to="'/stock/' + s.code" class="font-semibold text-gray-200 hover:text-accent hover:underline">
-                    <StockName :code="s.code" :name="s.name" />
-                  </router-link>
-                  <span class="text-[10px] text-muted font-mono">{{ s.code }}</span>
+                  <!-- ★ 个股展示唯一组件：名称→本地详情、代码→雪球（不要在外层再包 router-link，
+                       否则 <a> 嵌套会让代码点击跳到本地页） -->
+                  <span class="font-semibold text-gray-200"><StockName :code="s.code" :name="s.name" /></span>
                   <span class="text-[10px] text-muted">{{ s.group }}<template v-if="s.note"> · {{ s.note }}</template></span>
                   <span class="ml-auto flex items-center gap-2">
                     <span v-for="n in [1,3,5]" :key="n" class="text-[10px] text-muted">
@@ -165,7 +164,7 @@
             <div v-for="s in (stats?.top || []).slice(0, 8)" :key="'t'+s.code+s.date"
               class="px-3 py-1.5 flex items-center gap-2 text-[11px]">
               <span class="font-mono text-muted">{{ s.date }}</span>
-              <span class="text-gray-200 truncate">{{ s.name }}</span>
+              <span class="text-gray-200 truncate"><StockName :code="s.code" :name="s.name" /></span>
               <span class="ml-auto font-mono" :class="cls(s.returns?.['1'])">{{ fmt(s.returns?.['1']) }}</span>
             </div>
           </div>
@@ -173,7 +172,7 @@
             <div v-for="s in (stats?.bottom || []).slice(0, 8)" :key="'b'+s.code+s.date"
               class="px-3 py-1.5 flex items-center gap-2 text-[11px]">
               <span class="font-mono text-muted">{{ s.date }}</span>
-              <span class="text-gray-200 truncate">{{ s.name }}</span>
+              <span class="text-gray-200 truncate"><StockName :code="s.code" :name="s.name" /></span>
               <span class="ml-auto font-mono" :class="cls(s.returns?.['1'])">{{ fmt(s.returns?.['1']) }}</span>
             </div>
           </div>

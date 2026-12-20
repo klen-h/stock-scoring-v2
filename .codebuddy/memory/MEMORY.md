@@ -154,6 +154,9 @@
 - ★★ **前端消费字段必须与后端逐一对照**（静默 bug 已 3 次）⇒ **别靠肉眼**，用正则抓 `.vue` 里读的 `xxx.field` 逐个断言。
 - ★ `composables/displayMeta.js` = helper 唯一共享源（`stockHref/xqIndexUrl/pctClass/scoreClass/hhmm/dirColor/levelColor…`）；
   **指数跳转必须 `xqIndexUrl(prefix,code)`**（`000001` 撞平安银行）。
+- ★★ **个股展示唯一组件 `StockName.vue`**：名称→`stockHref` 本地详情、代码→`xqUrl` 雪球（含 SH/SZ/BJ 前缀）。
+  **不要在外面再包 `<a>`/`<router-link>`**（2026-12-20 实测 `<a>` 嵌套会让代码点击跳本地页而非雪球），
+  也不要自己拼 `{{ code }}` 纯文本 —— 直接用 `<StockName :code :name>`。
 - ★★ 同一数据两处渲染=必然漂移 ⇒ 共用 computed 或只留一处；`alert_time` 是完整 ISO ⇒ 用 `hhmm()`。
 - ★ **接口实时 ≠ 页面实时**：新刷新项必须进 `startPolling()` 120s 组；站内 tab 跳转统一 `?tab=<key>`，默认 tab 显式排除。
 - ★ 模板属性里跨行反引号 ⇒ `Unterminated template`（多行文案放 computed）；图表用纯 CSS 条，Workbench 不引 echarts。
