@@ -283,8 +283,9 @@ def save_plan(plan: Dict, day: str = None) -> bool:
             "ratio": plan.get("ratio"),
             "feasible": 1 if plan.get("feasible") else 0,
             "reason": plan.get("reason") or "",
-            "candidates_json": json.dumps(plan.get("candidates") or {},
-                                          ensure_ascii=False),
+            # ★ 2026-12-20 第一档精简：candidates_json 全项目无消费方（只写不读），
+            #   历史占 ~1.94MB/7077 行；不再写入调试快照，列保留兼容，历史值一次性置 NULL。
+            "candidates_json": None,
             "created_at": _now(), "updated_at": _now(),
         }, conflict_columns=["id"])
         return True

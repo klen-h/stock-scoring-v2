@@ -45,7 +45,7 @@ SAMPLE_INTERVAL_MIN = int(os.environ.get("MEM_SAMPLE_MIN") or 10)
 ALERT_PCT = 80                 # RSS 占上限百分比 ≥ 此值 ⇒ 企微告警
 WARN_PCT = 70                  # ≥ 此值 ⇒ 只在采样里标 note（不惊动用户）
 RECORD_DEBOUNCE_SEC = 300      # 两次落库的最小间隔（秒）—— 前端/多标签页去抖
-KEEP_DAYS = 14                 # 采样保留天数
+KEEP_DAYS = 7                  # 采样保留天数（2026-12-20 第一档精简：14 → 7 天）
 _ALERT_TASK = "memory_probe_alert"   # 「今日已告警」日程标记 key（跨部署去重）
 
 
