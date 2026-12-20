@@ -186,6 +186,8 @@ const navGroups = [
     { path: '/strategies', label: '战法选股', hint: '形态信号命中' },
     // ★ 2026-12-06（L2）：三页同属"验证中心"，hint 写清**粒度差异**（单项→单类→整体）
     { path: '/score/stats', label: '评分验证', hint: '单项：评分越高收益越好吗', newTab: false },
+    // ★ 2026-12-20：候选策略实验台（P1 影子台账 + P2 纸面组合只读报告）
+    { path: '/candidate-lab', label: '候选策略实验', hint: '多策略前瞻验证：影子台账·纸面组合' },
   ]},
   { label: '交易', items: [
     // ★ 2026-12-05（P2）：总览置顶 —— 交易组的唯一入口，其余页是它的下钻

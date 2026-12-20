@@ -47,6 +47,8 @@ from app.routers import daily_report as report_router
 from app.routers import tasks as tasks_router
 from app.routers import system as system_router
 from app.routers import performance as performance_router
+# ★ 2026-12-20：候选策略实验台只读 API（P1 影子台账 / P2 纸面组合报告）
+from app.routers import candidate_lab as candidate_lab_router
 from app.strategies.router import router as strategies_router
 from app.routers.paper import router as paper_router
 from app.routers.coach import router as coach_router
@@ -326,6 +328,8 @@ app.include_router(strategies_router, prefix="/api/strategies", tags=["战法选
 app.include_router(paper_router, prefix="/api/paper", tags=["模拟盘"])
 app.include_router(system_router.router, prefix="/api/system", tags=["系统状态"])  # 数据新鲜度仪表盘
 app.include_router(performance_router.router, prefix="/api/system", tags=["系统绩效"])  # 三轨绩效对照
+# ★ 2026-12-20：候选策略实验台（P1/P2 只读报告；只观察，不进决策链）
+app.include_router(candidate_lab_router.router, prefix="/api/candidate-lab", tags=["候选策略研究"])
 app.include_router(auth_router.router, prefix="/api/auth", tags=["用户认证"])  # 注册/登录
 # 企微自建应用「接收消息服务器」回调（解锁可信IP配置；2026-09-13）
 app.include_router(wecom_callback_router.router, prefix="/api/wecom", tags=["企微回调"])

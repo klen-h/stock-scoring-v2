@@ -312,6 +312,13 @@ export const getPremarketBrief = (refresh = false, day = null) =>
 export const getTimeline = (day = null) =>
   http.get('/system/timeline', { params: day ? { day } : {} })
 
+// ★ 2026-12-20：候选策略实验台（P1 影子台账 / P2 纸面组合）—— 只读，不进决策链。
+//   P1 报告含前瞻样本统计 + 冻结判据；P2 报告含 GO 策略的虚拟账户/持仓/已平。
+export const getCandidateLabShadow = () =>
+  http.get('/candidate-lab/shadow', { timeout: 60000 })
+export const getCandidateLabPaper = () =>
+  http.get('/candidate-lab/paper', { timeout: 60000 })
+
 
 // ⚠️ 推送记录**不在这里**：项目已有 `/flash/push-log`（`api/modules/flash.js`），
 //   它埋在 `flash.wechat.push_markdown_batched`（全部业务推送的单点入口）⇒ 覆盖所有来源、

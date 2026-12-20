@@ -389,6 +389,9 @@
   股数=min(净值/5槽,现金)按100股取整）、风控 G1 同行业≤2 / G2 回撤≥5%冻结（人工 unfreeze）/
   G3 连亏3笔下一交易日停开 / G4 日亏≥2%次日停开。当前 GO=0 ⇒ 未启动；
   CLI `scripts/candidate_lab_paper.py --action run|report|unfreeze --strategy`。
+- **候选策略实验台（只读页）**：`GET /api/candidate-lab/shadow|paper`（`routers/candidate_lab.py`，
+  挂鉴权、只读无外呼）；前端 `/candidate-lab`（`CandidateLabView.vue`，选股组「候选策略实验」）：
+  P1 影子台账表（冻结判据/结论/说明）+ P2 纸面账户与持仓，空状态说明 GO 门槛。
 - **`pick_signals.py`** = 选股台账（PK `(date,code,source)`；source `rotation_high_conf`/`build_plan`/`manual`；
   影子 entry=次日开盘 + t1/t3/t5；`adopted` 重跑不被冲掉；`compare()` 样本<5 标 `thin`）。
   ⚠️ 两条链是"同一台账横向对比"，**不是"候选池喂给建仓计划"**。

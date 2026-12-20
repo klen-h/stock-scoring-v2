@@ -23,6 +23,8 @@ const routes = [
   { path: '/score', name: 'ScoreRank', component: () => import('../views/ScoreRank.vue') },
   { path: '/screener', name: 'Screener', component: () => import('../views/Screener.vue') },
   { path: '/score/stats', name: 'BucketStats', component: () => import('../views/BucketStats.vue') },
+  // ★ 2026-12-20：候选策略实验台（P1 影子台账 / P2 纸面组合；只读，不进决策链）
+  { path: '/candidate-lab', name: 'CandidateLab', component: () => import('../views/CandidateLabView.vue') },
   { path: '/strategies', name: 'Strategies', component: () => import('../views/Strategies.vue') },
   { path: '/monitor', name: 'Monitor', component: () => import('../views/MonitorView.vue') },
   { path: '/calendar', name: 'Calendar', component: () => import('../views/CalendarView.vue') },
