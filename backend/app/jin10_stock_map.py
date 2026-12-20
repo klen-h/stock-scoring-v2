@@ -73,6 +73,56 @@ _SYSTEM_PROMPT = """你是 A 股主题研究员。输入是一段当日的金十
    不要写"买入/卖出/追高/抄底"。
 6. 只依据输入的主线归纳做映射，不要引入输入之外的新主题。"""
 
+# ★ 2026-12-20 方案 B（本地候选池）：候选池使用规则。两轮实测证明**必须带这三条**：
+#   只给候选池会让模型丢掉新闻点名的当事方、并把"重庆港"这类地域不符的候选选进海南主题。
+_POOL_RULES = """【本地候选池使用规则】
+1. 优先从候选池选股票；候选池之外只有在新闻明确点名当事方时才可提名（必须真实 6 位代码与名称）。
+2. 标了【新闻点名·必须纳入】的公司必须写进对应主线的合适分组。
+3. 候选池只是范围建议：与主线地域明显不符的候选不要选（例如海南主题不要选重庆港）。
+   标了【地域硬约束】的主线，只能选名称含该地域关键词的候选，或新闻点名公司。
+4. 每只票必须与所在细分方向的主营业务直接相关；不确定就删。"""
+
+# `hotspot_industry.INDUSTRY_KW` 用申万细分行业名；`stock_industry.main_industry_code`
+# 有别名差异（实测 12-18：港口航运↔航运港口等）。别名只放**已实测对不上**的，宁窄勿宽。
+_INDUSTRY_ALIAS: Dict[str, List[str]] = {
+    "贸易": ["贸易Ⅱ", "贸易"],
+    "零售": ["旅游零售Ⅱ", "一般零售", "商业百货"],
+    "港口航运": ["航运港口"],
+    "机场航运": ["航空机场"],
+    "建筑装饰": ["房屋建设Ⅱ", "基础建设"],
+    "建筑材料": ["水泥", "建筑材料"],
+    "房地产": ["房地产开发"],
+    "银行": ["银行Ⅱ"],
+    "电力": ["电力"],
+    "化学制药": ["化学制药", "生物制药"],
+    "半导体": ["半导体"],
+    "电子化学品": ["电子化学品Ⅱ"],
+    "计算机应用": ["IT服务Ⅱ", "软件开发", "计算机设备"],
+    "IT服务": ["IT服务Ⅱ"],
+    "旅游及酒店": ["酒店餐饮", "旅游景区"],
+}
+
+# 常见主题补充（INDUSTRY_KW 没有的：海南/核技术/中美经贸等）。人工维护，宁窄勿宽。
+_THEME_EXTRA: Dict[str, Dict] = {
+    "海南": {"name_kw": ["海南"],
+             "industries": ["旅游及酒店", "零售", "机场航运", "建筑装饰"]},
+    "核技术": {"name_kw": ["核", "辐照"],
+               "industries": ["电力", "化学制药", "医疗器械", "专用设备"]},
+    "中美经贸": {"industries": ["贸易", "港口航运", "互联网电商", "纺织制造",
+                                "白色家电", "消费电子"]},
+    "房地产": {"industries": ["房地产", "建筑材料", "家居用品", "银行"]},
+    "算力": {"industries": ["半导体", "电子化学品", "IT服务", "计算机设备"]},
+    "半导体材料": {"industries": ["半导体", "电子化学品"]},
+}
+
+# 明确地域主题：本地候选池直接按名称收口（实测 prompt 只说"地域不符别选"模型仍会选上港集团）
+_REGION_KW: Dict[str, List[str]] = {
+    "海南": ["海南", "海航", "海峡"],
+}
+
+_POOL_PER_GROUP = 8
+_POOL_MAX_GROUPS = 6
+
 
 def _now() -> str:
     """当前 UTC 时间字符串（显式带时区，避免卫生门 naive_now）。"""
@@ -103,11 +153,17 @@ def _ensure() -> None:
 # ══════════════════════════════════════════════════════════════════════════
 
 def _universe() -> Tuple[Dict[str, Dict], Dict[str, str]]:
-    """本地 A 股名录：`{code: {name, industry}}` + `{name: code}`（名称去空白）。"""
+    """本地 A 股名录：`{code: {name, industry, industry_code}}` + `{name: code}`（名称去空白）。
+
+    ★ `industry_code` = `main_industry_code`（申万细分名）是 2026-12-20 候选池的取数口径；
+      `industry` = `main_industry`（49 粗类）只用于展示，二者不可混用
+      （`event_targets` 第一版就因粗行业把黄金映成铝股）。
+    """
     uni: Dict[str, Dict] = {}
     name_map: Dict[str, str] = {}
     try:
-        rows = db.fetch("SELECT code, name, main_industry FROM stock_industry") or []
+        rows = db.fetch(
+            "SELECT code, name, main_industry, main_industry_code FROM stock_industry") or []
     except Exception as e:
         print(f"[jin10_map] universe query failed: {str(e)[:70]}")
         return uni, name_map
@@ -116,7 +172,8 @@ def _universe() -> Tuple[Dict[str, Dict], Dict[str, str]]:
         nm = str(r.get("name") or "").strip()
         if not c:
             continue
-        uni[c] = {"name": nm, "industry": str(r.get("main_industry") or "")}
+        uni[c] = {"name": nm, "industry": str(r.get("main_industry") or ""),
+                  "industry_code": str(r.get("main_industry_code") or "")}
         if nm:
             name_map[re.sub(r"\s+", "", nm)] = c
     return uni, name_map
@@ -265,6 +322,113 @@ def _parse_json(text: str):
 
 
 # ══════════════════════════════════════════════════════════════════════════
+#  方案 B：本地候选池（主题→行业/关键词 + 新闻点名公司，零 LLM）
+# ══════════════════════════════════════════════════════════════════════════
+
+def _parse_summary_blocks(summary: str) -> List[Dict]:
+    """把 `1. xxx：...` 形式的归纳拆成主题块；解析失败就整段当一个主题。"""
+    blocks: List[Dict] = []
+    cur: Optional[Dict] = None
+    for ln in str(summary or "").splitlines():
+        m = re.match(r"^\s*\d+[.、．]\s*(.+)$", ln)
+        if m:
+            if cur:
+                blocks.append(cur)
+            title = re.split(r"[：:]", m.group(1).strip())[0].strip().strip("* ").strip()[:40]
+            cur = {"title": title or "当日主线", "text": ln.strip()}
+        elif cur:
+            cur["text"] += " " + ln.strip()
+    if cur:
+        blocks.append(cur)
+    if not blocks and str(summary or "").strip():
+        blocks = [{"title": "当日主线", "text": str(summary).strip()}]
+    return blocks[:6]
+
+
+def _pick_industries(text: str) -> List[str]:
+    """主题文本 → 命中的行业名（`hotspot_industry.INDUSTRY_KW` + 常见主题补充表）。"""
+    from app.hotspot_industry import INDUSTRY_KW
+    out: List[str] = []
+    for ind, kws in INDUSTRY_KW.items():
+        if any(k and k in text for k in kws):
+            out.append(ind)
+    for key, spec in _THEME_EXTRA.items():
+        if key in text:
+            out.extend(spec.get("industries") or [])
+    return list(dict.fromkeys(out))
+
+
+def _candidate_pool(summary: str, uni: Dict[str, Dict]) -> List[Dict]:
+    """生成本地候选池：每条主题给若干「行业候选」+「名称关键词候选」+「新闻点名公司」。
+
+    ★ 新闻点名公司靠**本地证券名录反查**（简称出现在解读原文里即命中），不靠人工名单。
+      实测 12-18 自动命中 瑞联新材 / 云天励飞-U / 海光信息。
+    """
+    blocks = _parse_summary_blocks(summary)
+    if not blocks:
+        return []
+    out: List[Dict] = []
+    for b in blocks:
+        groups: List[Dict] = []
+        region = next((k for k in _REGION_KW if k in b["text"]), "")
+        rkw = _REGION_KW.get(region, [])
+        for ind in _pick_industries(b["text"]):
+            codes = set(_INDUSTRY_ALIAS.get(ind, [ind]))
+            picked = [{"code": c, "name": str(info.get("name") or ""),
+                       "ind": str(info.get("industry_code") or "")}
+                      for c, info in sorted(uni.items())
+                      if str(info.get("industry_code") or "") in codes][:_POOL_PER_GROUP]
+            # 地域主题：整组都不含地域关键词 ⇒ 直接丢掉（上港集团@海南这类噪声）
+            if picked and rkw and not any(any(k in s["name"] for k in rkw) for s in picked):
+                continue
+            if picked:
+                groups.append({"name": ind, "stocks": picked})
+        nks: List[str] = []
+        for key, spec in _THEME_EXTRA.items():
+            if key in b["text"]:
+                nks.extend(spec.get("name_kw") or [])
+        nks = list(dict.fromkeys(nks))
+        if nks:
+            picked = [{"code": c, "name": str(info.get("name") or ""),
+                       "ind": str(info.get("industry_code") or "")}
+                      for c, info in sorted(uni.items())
+                      if any(k in str(info.get("name") or "") for k in nks)][:_POOL_PER_GROUP]
+            if picked:
+                groups.append({"name": "名称关键词", "stocks": picked})
+        named: List[Dict] = []
+        for c, info in sorted(uni.items()):
+            nm = str(info.get("name") or "")
+            short = nm.replace("-U", "").replace(" ", "")
+            if len(short) >= 3 and short in summary and (short in b["text"] or nm in b["text"]):
+                named.append({"code": c, "name": nm,
+                              "ind": str(info.get("industry_code") or "")})
+        out.append({"title": b["title"], "groups": groups[:_POOL_MAX_GROUPS],
+                    "named": named[:_POOL_PER_GROUP], "region": region, "region_kw": rkw})
+    return out
+
+
+def _pool_user_text(pool: List[Dict]) -> str:
+    """把候选池拼进 user prompt（只放代码/名称/细分行业，不塞评分，避免误导）。"""
+    if not pool:
+        return ""
+    lines = ["", "【本地候选池】（代码 名称 细分行业）"]
+    for p in pool:
+        lines.append("- 主线：%s" % p["title"])
+        if p.get("region"):
+            lines.append("  【地域硬约束】%s：只选名称含「%s」的候选或新闻点名公司。"
+                         % (p["region"], "/".join(p.get("region_kw") or [])))
+        for g in (p.get("groups") or []):
+            lines.append("  [%s] %s" % (g["name"], "、".join(
+                "%s %s(%s)" % (s["code"], s["name"], s["ind"])
+                for s in (g.get("stocks") or []))))
+        if p.get("named"):
+            lines.append("  【新闻点名·必须纳入】" + "、".join(
+                "%s %s(%s)" % (s["code"], s["name"], s["ind"])
+                for s in p["named"]))
+    return "\n".join(lines)
+
+
+# ══════════════════════════════════════════════════════════════════════════
 #  建 / 读
 # ══════════════════════════════════════════════════════════════════════════
 
@@ -309,7 +473,11 @@ def build(day: str = None, force: bool = False) -> Dict:
         return {"ok": False, "date": d, "themes": [],
                 "error": "本地证券名录读取失败（stock_industry），稍后重试"}
 
-    user = f"日期：{d}\n当日主线归纳：\n{summary}"
+    # ★ 2026-12-20 方案 B：本地候选池（行业/关键词 + 名录反查新闻点名公司）喂进 prompt。
+    #   实测两轮：只给候选池会丢事件当事方+引入地域噪声 ⇒ 必须带 `_POOL_RULES` 三条。
+    pool = _candidate_pool(summary, uni)
+    system = _SYSTEM_PROMPT + (("\n\n" + _POOL_RULES) if pool else "")
+    user = f"日期：{d}\n当日主线归纳：\n{summary}" + _pool_user_text(pool)
     # ★ 2026-12-20：免费站 lite 模型偶发输出不合法 JSON（实测回填 5 天挂 2 天：
     #   "Expecting ',' delimiter"）⇒ 解析失败时重试 1 次（带纠错提示），仍失败才放弃。
     text = ""
@@ -321,7 +489,7 @@ def build(day: str = None, force: bool = False) -> Dict:
             _u = user if attempt == 1 else (
                 user + "\n\n上一次输出不是合法 JSON。请务必只输出一个合法 JSON 对象，"
                        "不要任何其他文字，字符串内不要使用未转义的引号或换行。")
-            text = llm.call_llm(_SYSTEM_PROMPT, _u, temperature=0.2,
+            text = llm.call_llm(system, _u, temperature=0.2,
                                 json_mode=True, tier="slow")
         except Exception as e:
             return {"ok": False, "date": d, "themes": [],

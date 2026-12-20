@@ -358,6 +358,10 @@
   compute → summarize → build → 补 1 个缺失日；`jin10_stock_map` 表（date PK，themes_json：
   主线→细分方向→个股 code/name/industry/note）。LLM 输出逐只对照 `stock_industry`
   （5932 只）校验——名称命中优先修代码、名实不符/不存在直接丢弃计数；JSON 非法重试 1 次。
+  **2026-12-20 已并入方案 B**：`hotspot_industry.INDUSTRY_KW` + 人工别名/主题表生成本地候选池
+  （代码/名称/申万细分码）喂进 prompt；**本地名录反查新闻点名公司**（简称出现在解读原文即命中，
+  标「必须纳入」）；地域主题（海南）本地按名称收口 + prompt 硬约束（软约束不够稳，实测会选上港集团）。
+  仍是 1 次 LLM。
   API：`GET /system/jin10-stock-map`、`POST /refresh`、`GET /stats?days=`、`GET /detail?date=`。
   前端：工作台观察器「金十消息面」块 + **个股盯盘第三 Tab「消息映射」（上限 12 只）** +
   独立页 `/jin10-map`（App.vue「市场 → 消息映射」；历史查询 + 走势统计）。

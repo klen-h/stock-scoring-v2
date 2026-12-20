@@ -140,3 +140,42 @@ def test_ret_of_uses_mapping_day_open_as_base():
 
 def test_ret_of_missing_price_returns_empty():
     assert jsm._ret_of("000000", "2026-12-18", {}, ["2026-12-18"])["returns"] == {}
+
+
+def test_parse_summary_blocks():
+    s = ("1. **中美经贸关系缓和**：商务部确认延期。\n"
+         "这对出口链利好。\n\n"
+         "2. **国产算力突破**：海光信息签约。\n")
+    blocks = jsm._parse_summary_blocks(s)
+    assert len(blocks) == 2
+    assert blocks[0]["title"] == "中美经贸关系缓和"
+    assert "出口链" in blocks[0]["text"]
+    assert "海光信息" in blocks[1]["text"]
+
+
+def test_pick_industries_uses_rule_tables():
+    assert "零售" in jsm._pick_industries("海南自贸港免税、旅游利好")
+    assert "半导体" in jsm._pick_industries("国产算力与半导体材料突破")
+    assert "港口航运" in jsm._pick_industries("中美经贸缓和，航运物流受益")
+
+
+def test_candidate_pool_finds_named_company_without_manual_list():
+    uni = {
+        "601888": {"name": "中国中免", "industry": "商业百货", "industry_code": "旅游零售Ⅱ"},
+        "688041": {"name": "海光信息", "industry": "电子信息", "industry_code": "半导体"},
+        "600018": {"name": "上港集团", "industry": "交通运输", "industry_code": "航运港口"},
+        "600515": {"name": "海南机场", "industry": "交通运输", "industry_code": "航空机场"},
+    }
+    summary = ("1. 海南自贸港政策加码：新增20国免签，免税消费直接利好、航运受益。\n"
+               "2. 国产算力突破：海光信息签约。\n"
+               "3. 消费复苏：免税零售回暖。\n")
+    pool = jsm._candidate_pool(summary, uni)
+    assert len(pool) == 3
+    named = [x for p in pool for x in p["named"]]
+    assert [x["code"] for x in named] == ["688041"]      # 仅第 2 条主线点名
+    txt = jsm._pool_user_text(pool)
+    assert "【新闻点名·必须纳入】" in txt and "688041 海光信息" in txt
+    assert "601888 中国中免" in txt                      # 零售 → 旅游零售Ⅱ 别名命中
+    assert pool[0]["region"] == "海南"
+    assert "【地域硬约束】" in txt and "600018 上港集团" not in txt   # 地域噪声本地就滤掉
+    assert "600515 海南机场" in txt
