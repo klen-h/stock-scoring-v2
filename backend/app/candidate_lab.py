@@ -146,8 +146,27 @@ def _facts_min_date() -> str:
         return ""
 
 
-def load_facts(codes: List[str], start: str, end: str) -> Dict[Tuple[str, str], Dict]:
-    """当日评分/资金/行业特征：`{(date, code): {score_total, flow5_amt_yi, industry}}`。"""
+def facts_day_available(day: str) -> Optional[bool]:
+    """`stock_facts_wide` 当日是否有行：True/False；**查询失败返回 None**（≠ 当日没数据）。
+
+    ★ 影子台账靠它区分「事实宽表当日缺日」与「库抖动」——两者都不许把
+      score/flow 策略退化成置信度排序后当真记录（2026-12-20 审查）。
+    """
+    try:
+        r = db.fetch_one("SELECT 1 AS x FROM stock_facts_wide WHERE date = %s LIMIT 1", (day,))
+        return bool(r)
+    except Exception as e:
+        print(f"[candidate_lab] facts_day_available failed: {str(e)[:70]}")
+        return None
+
+
+def load_facts(codes: List[str], start: str, end: str,
+               strict: bool = False) -> Dict[Tuple[str, str], Dict]:
+    """当日评分/资金/行业特征：`{(date, code): {score_total, flow5_amt_yi, industry}}`。
+
+    `strict=True`（影子台账用）：查询失败**抛出**而不是静默返回 `{}` ——
+    空 facts 会让 score/flow 排序退化成置信度排序，记进前瞻样本就是污染。
+    """
     uniq = list(dict.fromkeys([c for c in codes if c]))
     if not uniq:
         return {}
@@ -158,6 +177,8 @@ def load_facts(codes: List[str], start: str, end: str) -> Dict[Tuple[str, str], 
             f"FROM stock_facts_wide WHERE date >= %s AND date <= %s AND code IN ({ph})",
             (start, end) + tuple(uniq)) or []
     except Exception as e:
+        if strict:
+            raise
         print(f"[candidate_lab] facts query failed: {str(e)[:70]}")
         return {}
     out: Dict[Tuple[str, str], Dict] = {}
@@ -461,6 +482,12 @@ def run_compare(days: int = 60, hold_days: int = HOLD_DAYS_DEFAULT,
     warn = ""
     if cand_stats["days"] < 15:
         warn = f"样本仅 {cand_stats['days']} 个候选日，结论不可用；至少需要 30+ 交易日"
+    # ★ 2026-12-20：facts 为空时 score/flow/div 三个策略**静默退化**成置信度排序
+    #   （此前只在控制台打一行，对比表看起来仍然"合法"）⇒ 显式写进 sample_warning。
+    if not facts:
+        warn = ((warn + "；") if warn else "") + (
+            "stock_facts_wide 区间内无数据 ⇒ score_top5/flow_top5/conf_div5 已退化为"
+            "置信度排序，这三行结果不可用")
     return {
         "ok": True,
         "period": {"start": start, "end": last_sig, "requested_days": days,

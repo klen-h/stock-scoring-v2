@@ -922,28 +922,49 @@ def task_watch_rotation():
 def task_candidate_lab_shadow():
     """候选策略影子台账（P1，2026-12-20）—— 只观察，不进决策链。
 
-    做三件事（只写自己的表 `candidate_lab_shadow`）：
+    做四件事（只写自己的表 `candidate_lab_shadow`）：
       ① `record_day`：把当日 `strategy_results` 候选按 8 个策略各选一遍写入台账
-         （选股结果当天定稿，之后不改；`is_forward` 区分前瞻/样例）；
-      ② `update_shadow`：回填 pending 行的入场（T+1/T+2 开盘）/退出（5 日收盘）/收益；
-      ③ `report`：按冻结判据（`FORWARD_START=2026-12-21` 起的前瞻样本）出统计。
+         （**首次记录为准**：同日同策略已有行则不增不删；`is_forward` 区分前瞻/样例）；
+      ② `backfill_missing`：自愈补录 —— 此前漏记的交易日 / 因事实宽表未就绪而缺的策略；
+      ③ `update_shadow`：回填 pending 行的入场（T+1/T+2 开盘）/退出（5 日收盘）/收益；
+      ④ `report`：按冻结判据（`FORWARD_START=2026-12-21` 起的前瞻样本）出统计 + 采集健康诊断。
     ★ 必须排在 `strategy_scan` + `stock_facts_wide` 之后：
       - `strategy_results` 是候选来源（strategy_scan 写）；
       - `stock_facts_wide` 是 score/flow 排序特征（事实宽表任务写）。
-    ★ 失败不抛（观察器性质；缺一天由次日重跑/补跑兜底）。
+    ★ 失败不抛（观察器性质）：返回串里带 `WARN`，缺的交易日由 ② 在后续日批自动补上。
     """
     try:
         from app import candidate_lab_shadow as sh
         rec = sh.record_day()
+        back = sh.backfill_missing()
         upd = sh.update_shadow()
         rep = sh.report()
+        parts = []
         if not rec.get("ok"):
-            return f"候选策略影子: 记录跳过 {str(rec.get('error'))[:60]}"
+            tag = "WARN 记录失败" if rec.get("retryable") else "记录跳过"
+            parts.append(f"{tag} {str(rec.get('error'))[:60]}")
+        else:
+            parts.append(f"{rec.get('date')} 记录 {rec.get('rows')} 行"
+                         f"（{'前瞻' if rec.get('forward') else '样例'}）")
+            if rec.get("facts_missing"):
+                parts.append(f"WARN 事实宽表当日缺行，{len(rec['facts_missing'])} 个策略待补录")
+            if rec.get("drift"):
+                parts.append(f"提示 重算与首次记录不一致 {len(rec['drift'])} 个策略（以首次为准）")
+        if back.get("days"):
+            parts.append(f"补录 {len(back['days'])} 日/{back.get('recorded', 0)} 行")
+        if back.get("failed"):
+            parts.append(f"WARN 补录失败 {','.join(back['failed'][-3:])}")
+        if not upd.get("ok"):
+            parts.append(f"WARN 回填 {str(upd.get('error'))[:60]}")
+        else:
+            parts.append(f"回填 成交{upd.get('filled', 0)}/跳过{upd.get('skipped', 0)}"
+                         f"/待定{upd.get('pending', 0)}")
         n_go = sum(1 for x in (rep.get("strategies") or []) if x.get("verdict") == "GO")
-        return (f"候选策略影子: {rec.get('date')} 记录 {rec.get('rows')} 行"
-                f"（{'前瞻' if rec.get('forward') else '样例'}）"
-                f" · 回填 成交{upd.get('filled', 0)}/跳过{upd.get('skipped', 0)}/待定{upd.get('pending', 0)}"
-                f" · 前瞻行 {rep.get('n_rows', 0)} · GO {n_go}")
+        hl = rep.get("health") or {}
+        parts.append(f"前瞻行 {rep.get('n_rows', 0)}/{hl.get('forward_days', 0)} 日 · GO {n_go}")
+        for w in (hl.get("warnings") or [])[:2]:
+            parts.append(f"WARN {str(w.get('text'))[:90]}")
+        return "候选策略影子: " + " · ".join(parts)
     except Exception as e:
         return f"候选策略影子: WARN {str(e)[:70]}"
 
@@ -956,6 +977,8 @@ def task_candidate_lab_paper():
     G1 同行业≤2 / G2 回撤≥5%熔断 / G3 连亏3笔冷却 / G4 日亏≥2%停开。
     ★ 必须排在 `candidate_lab_shadow` 之后（当日影子选股已写入才生成 pending）。
     ★ 当前 P1 样本未达标（GO=0）时直接跳过，不产生任何持仓。
+    ★ P1 裁决读不到 ⇒ `step()` 不推进并返回 retryable（绝不把 GO 当非 GO）；这里如实报 WARN。
+    ★ 某晚日批漏跑 ⇒ 下次推进先把错过的交易日按序补跑（只补已挂单入场 + 到期退出）。
     """
     try:
         from app import candidate_lab_paper as paper
@@ -969,11 +992,21 @@ def task_candidate_lab_paper():
             if v.get("error"):
                 parts.append(f"{k} ERR:{v['error'][:30]}")
                 continue
+            extra = ""
+            if v.get("skipped"):
+                extra = f"/跳{v.get('skipped')}"
+            if v.get("frozen"):
+                extra += "/冻结"
+            if v.get("cooldown"):
+                extra += "/冷却"
             parts.append(
                 f"{k}[{v.get('verdict')}] 入{v.get('filled', 0)}/平{v.get('closed', 0)}"
-                f"/新挂{v.get('new_pending', 0)}/持{v.get('open_positions', 0)}")
+                f"/新挂{v.get('new_pending', 0)}/持{v.get('open_positions', 0)}{extra}")
+        rp = r.get("replayed_days") or []
+        if rp:
+            parts.append(f"补跑 {len(rp)} 个错过交易日({rp[0]}~{rp[-1]})")
         return (f"候选策略纸面: {r.get('day')} GO={','.join(r.get('go') or []) or '无'}"
-                f" · " + "；".join(parts or ["无动作"]))[:220]
+                f" · " + "；".join(parts or ["无动作"]))[:260]
     except Exception as e:
         return f"候选策略纸面: WARN {str(e)[:70]}"
 

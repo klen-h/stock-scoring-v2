@@ -171,7 +171,15 @@
 - 验证三条：① import 调用 ≠ HTTP 验证（必须真起后端）；② build 通过 ≠ 功能可用；③ 前端"本地优先"路径单独验。
 - ★ 临时脚本：中文引号一律 `「」`；**先 `python -m py_compile` 再跑**；Windows GBK 下 print 别带 emoji。
 - ★ **验证脚本自己也会错** ⇒ 先分清"产品错"还是"断言错"；判"还有没有某写法"用 **AST 不用文本匹配**。
-- 测试 import `app.database` 前设 `DATABASE_URL=sqlite:///...`。门禁基线：**`328 passed · route 338 · 卫生门 ✓ · build ~19s`**。
+- ★★★ **任何会 `import app` 的进程必须先设 `DATABASE_URL=sqlite://...`**（2026-12-20 事故）：
+  `app/__init__.py` 在 import 时自动加载 `backend/.env`，本机 `.env` 里是**生产 PostgreSQL** ⇒ 忘带环境变量
+  就直连生产库（当天测试夹具的 `DELETE FROM backtest_prices WHERE code=...` 真的删了生产表的上证指数日线，
+  已重拉恢复）。`app.database.Database` 对一切非 `postgresql://` 的 URL 都用本地 `backend/data/app.db`。
+  防线：`backend/tests/conftest.py`（pytest 兜底 SQLite + 连上 PG 直接抛错）、`tests/generated/lab_testkit.py`
+  （夹具自检拒绝 PG、行情行打 `_lab_test` 标记只删带标记的行）。**绝不从一次性脚本里调用 tests/ 的夹具；
+  测试里的 DELETE 必须带日期/主键条件。**
+- 测试 import `app.database` 前设 `DATABASE_URL=sqlite:///...`。门禁基线（2026-12-20）：**`446 passed ·
+  route 348 · check_stock_display ✓ · 卫生门 ✓ · check_frontend_exports ✓ · build ~15s`**。
 
 ## 6. 告警与信号纪律
 - ★★ **涨/跌停家数唯一口径 `app/limit_stats.py`**（rt_k 逐票 → 内存真值限价 → `_limit_pct`+0.3pt 容差；**只读缓存不抓取**）。
@@ -383,21 +391,25 @@
   CLI `scripts/candidate_strategy_compare.py --days 60 --json`；默认区间受 `stock_facts_wide`
   起点（10-23）约束。⚠️ 累计收益与单笔均值加权口径不同；37 日样本只作方向线索。
 - **`candidate_lab_shadow.py`**（2026-12-20 P1）= 影子台账（只观察，写 `candidate_lab_shadow`）：
-  日批任务 `candidate_lab_shadow`（排在 `watch_rotation` 后）：record 当日 8 策略选股 →
-  update 回填 T+1/T+2 开盘/5 日收盘收益 → report。**冻结判据**：前瞻起点 `FORWARD_START=2026-12-21`；
-  样本≥20 信号日且≥60 笔；GO 需均收益>0、胜率≥50%、盈亏比≥1.2、跑赢 all_equal 与 random5、
+  日批任务 `candidate_lab_shadow`：record 当日 8 策略选股 → **backfill 自愈补录** → update 回填 T+1/T+2 开盘/
+  5 日收盘收益 → report。**冻结判据**：前瞻起点 `FORWARD_START=2026-12-21`；样本≥20 信号日且≥60 笔
+  （"信号日"只数至少有 1 笔已成交的日子）；GO 需均收益>0、胜率≥50%、盈亏比≥1.2、跑赢 all_equal 与 random5、
   回撤≤15%、前后两段均>0；KILL=均收益≤0 或 PF<1；否则 DOWNGRADE；不足=INSUFFICIENT。
-  CLI `scripts/candidate_lab_shadow.py --action run|record|update|report`；`is_forward=0` 的样例行不计入前瞻。
+  **采集纪律（同日加固）**：首次记录为准（重跑不增不删，`drift` 披露）；`stock_facts_wide` 当日缺行 ⇒
+  score/flow/div 不记退化选股；日历为空一行不动；无价宽限 2 交易日；报告 `is_forward=1 AND date>=起点`。
+  `health()`：断档/连续缺记录（≥2 明确 warning）/部分策略缺/久未回填/上游无扫描/补录披露/最近日批。
+  CLI `scripts/candidate_lab_shadow.py --action run|record|backfill|update|report|health`。
 - **`candidate_lab_paper.py`**（2026-12-20 P2）= 候选策略纸面组合（只观察，不动生产 `paper_*`）：
-  日批任务 `candidate_lab_paper`（排在 `candidate_lab_shadow` 后）：只交易 P1 裁决 **GO** 的策略，
-  信号只读影子台账前瞻行（date=当日,is_forward=1）；每策略独立 100 万账户（`candidate_lab_paper_account`）、
-  持仓表 `candidate_lab_paper_positions`（T+1/T+2 开盘入场、5日收盘退出、成本 `_TOTAL_COST`、
-  股数=min(净值/5槽,现金)按100股取整）、风控 G1 同行业≤2 / G2 回撤≥5%冻结（人工 unfreeze）/
-  G3 连亏3笔下一交易日停开 / G4 日亏≥2%次日停开。当前 GO=0 ⇒ 未启动；
-  CLI `scripts/candidate_lab_paper.py --action run|report|unfreeze --strategy`。
-- **候选策略实验台（只读页）**：`GET /api/candidate-lab/shadow|paper`（`routers/candidate_lab.py`，
-  挂鉴权、只读无外呼）；前端 `/candidate-lab`（`CandidateLabView.vue`，选股组「候选策略实验」）：
-  P1 影子台账表（冻结判据/结论/说明）+ P2 纸面账户与持仓，空状态说明 GO 门槛。
+  日批任务 `candidate_lab_paper`：只交易 P1 裁决 **GO** 的策略，信号只读影子台账前瞻行；每策略独立 100 万账户
+  （`candidate_lab_paper_account`）、持仓表 `candidate_lab_paper_positions`；T+1/T+2 开盘入场、5日收盘退出、
+  成本 `_TOTAL_COST`；G1 同行业≤2 / G2 回撤≥5%冻结（人工 unfreeze）/ G3 连亏3笔**下一交易日**停开
+  / G4 日亏≥2%次日停开。**运行纪律（同日加固）**：P1 裁决不可用 ⇒ 不推进（绝不把 GO 当非 GO）；
+  错过的交易日按序补跑（只补已挂单入场+到期退出，不补新挂单）；`cooldown_until` 存触发日。
+  当前 GO=0 ⇒ 未启动；CLI `scripts/candidate_lab_paper.py --action run|report|unfreeze --strategy`。
+- **候选策略实验台（只读页）**：`GET /api/candidate-lab/shadow|paper`（`routers/candidate_lab.py`，挂鉴权、只读）；
+  前端 `/candidate-lab`（`CandidateLabView.vue`）：⓪ 前瞻采集健康（告警/断档/最近日批）+ ① 为什么没有结论
+  （冻结判据 + 各策略距门槛进度）+ P1 影子台账表 + P2 纸面账户表（跳过原因/状态徽标/持仓）。
+  ★ 前后端字段由 `test_candidate_lab_view_fields.py` 用正则逐一对齐（新增字段两边一起改，否则测试失败）。
 - **`jin10_map_lab.py`**（2026-12-20）= 消息映射股策略筛选/回测研究（只读；CLI `scripts/jin10_map_lab.py`）：
   映射日 D 09:10 盘前 → D 开盘入场；过滤 ST/停牌/一字涨停；主口径 T+1（D 收），敏感性 T+3/T+5；
   100 万等权、成本 0.30%。判定：历史初筛 已平≥30/胜率≥55%/PF≥1.1/均>0/周期≥30日；

@@ -40,14 +40,23 @@ def _print_report(rep: dict) -> None:
         for a in accs:
             flag = []
             if a.get("risk_frozen"):
-                flag.append("冻结")
-            if a.get("cooldown_until"):
-                flag.append(f"冷却至{a['cooldown_until']}")
+                flag.append("回撤冻结")
+            if a.get("cooldown_active"):
+                flag.append(f"连亏冷却中（{a.get('cooldown_day')} 触发）")
+            elif a.get("cooldown_day"):
+                flag.append(f"冷却已过（{a.get('cooldown_day')} 触发）")
+            if a.get("n_overdue"):
+                flag.append(f"到期未平{a['n_overdue']}")
+            if a.get("n_late_exit"):
+                flag.append(f"迟到平仓{a['n_late_exit']}")
             print(f"{a['strategy']:<20}{str(a.get('verdict')):<12}"
                   f"{_n(a.get('cash')):>13}{_n(a.get('realized_pnl'), 2, True):>12}"
                   f"{_n(a.get('last_equity')):>14}{a.get('n_holding', 0):>5}"
                   f"{a.get('n_pending', 0):>6}{a.get('n_closed', 0):>5}"
                   f"{_n(a.get('win_rate'), 1):>7}{_n(a.get('avg_ret'), 2, True):>8}  {'/'.join(flag)}")
+            sr = a.get("skip_reasons") or {}
+            if sr:
+                print(f"{'':<20}跳过原因: " + " · ".join(f"{k}×{v}" for k, v in sorted(sr.items(), key=lambda kv: -kv[1])))
         print("-" * 118)
         for a in accs:
             if a.get("holdings"):
