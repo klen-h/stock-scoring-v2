@@ -5,7 +5,24 @@
 > 顺序：本文件 → 最近 1~2 天 daily → `docs/plans/PLAN_NEXT.md` 顶部「开工摘要」。
 > ★ 本文件 = **跨会话必须记住的结论与铁律**（压缩版）。完整经过/证据/逐条验证在各日 daily，**要细节先 grep daily**。
 
-## 0. 当前状态（2026-12-13）
+## 0. 当前状态（2026-12-20）
+- ★★ **前瞻采样自 2026-12-21（周一晚日批）起自动开始**，三条都**只观察、不进决策链**，判据已冻结、不许看结果改：
+  ① P1 候选策略影子（`candidate_lab_shadow`，≥20 信号日且≥60 笔才出 GO/KILL，最早约 2027-01-22；P2 纸面组合 GO=0 未启动）；
+  ② **消息映射 flow_top5 前瞻影子**（`jin10_map_shadow`，预登记 `PLAN_JIN10_FLOW_TOP5_FORWARD_SHADOW.md`，
+     中期查看 ≥30 笔且≥6 映射日**只许 KILL**，主判据点 ≥60/≥12 约 2027-01-05，终判即冻结采样；月末 `verify_monthly` 自动复核）；
+  ③ `pick_signals` 统一选股台账（攒数据中）。
+- **周一（12-21）要人工看一眼**：日批日志有 `候选策略影子: 2026-12-21 记录 N 行（前瞻）` 与
+  `消息映射影子: 2026-12-21 映射 N/可交易 M · flow_top5 5 只 · 新增 K 行`；CLI `scripts/candidate_lab_shadow.py --action health`、
+  `scripts/jin10_map_shadow.py --action health`。首次运行会在生产库自动建 `jin10_map_shadow` / `jin10_map_shadow_day` 两张表。
+- **服务器需 `./deploy.sh` 后才是新版**（候选策略实验台只读页 `/candidate-lab`、6 条补鉴权接口、盯盘消息池、
+  情绪对账剔除说明）；GitHub Actions 日批用 main 分支代码，推送后即生效。
+- **上游数据缺口（未修）**：生产 `stock_facts_wide` 缺 **2026-12-16**（`strategy_results` 同日缺扫描）⇒ 12-17 映射日
+  flow_top5 无信号；要补请人工重跑 `stock_facts_wide` 任务，影子会在下次日批自动补记。
+- `market_emotion_daily` 历史脏行**未改**（8 条预判=前一日收盘、10-26/11-11 两条垃圾竞价、11-09 收盘写于 11:31）：
+  对账页已自动标注剔除、B1 竞价样本计数已只认真数据；清理 SQL 见 2026-12-20 daily「阶段 3b」，清不清由用户定。
+- **2026-12-20 事故**：调试脚本没带 `DATABASE_URL` 误连生产库，删了 `backtest_prices` 的 sh000001（已恢复 622 行；
+  残留仅成交量口径为精确手数）。防线：`backend/tests/conftest.py` + `lab_testkit` + 开发文档 §3.8 ——
+  **一次性脚本先设 `DATABASE_URL=sqlite:///...`**。
 - **研究侧三条线全部封闭，结论都是"无预测力"，别重复挖**（§7）：消息面（快讯→题材/行业 3 构造 + 马后炮）、
   资金面（行业净流入）、阶段（题材层不可测 / 行业层 KILL）。
 - `pick_signals` 统一选股台账已建（`app/pick_signals.py`，`GET /api/market/pick-signals/compare`）；

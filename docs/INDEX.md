@@ -53,6 +53,7 @@
 | `docs/plans/PLAN_MAINFORCE_EDGE.md` | 主力节奏假设（吸筹∧三绿）预登记判据 v1.0（回填已过一致性闸，等首跑发令） | living | 2026-10-24 |
 | `docs/plans/PLAN_PATTERN_LAUNCH_EDGE.md` | 「缩量调整→放量启动」前瞻预登记判据 v1.0（只对 ≥2026-10-15 前瞻样本生效） | living（等前瞻样本，1~3 个月） | 2026-10-24 |
 | `docs/plans/PLAN_SECTOR_LINKAGE.md` | 板块联动筛选预登记判据 v1.0（影子期 `SECTOR_LINKAGE_MODE=shadow`） | living（影子期，切 on 须拍板） | 2026-10-24 |
+| `docs/plans/PLAN_JIN10_FLOW_TOP5_FORWARD_SHADOW.md` | 消息映射「主力净流入Top5」独立前瞻影子预登记：样本内 8 日是 5 条规则里事后挑出的最好一条（NEAR）⇒ 只认 2026-12-21 起的前瞻样本；中期查看 ≥30 笔且≥6 映射日**只许 KILL**、主判据点 ≥60/≥12、NEAR 只延长一次、终判冻结采样；实现 `app/jin10_map_shadow.py`（纯函数 import `jin10_map_lab`），日批 `jin10_map_shadow` + `edge_verify` 月度复核；只观察不进决策链 | living（等前瞻样本，主判据点约 2027-01） | 2026-12-20 |
 | `docs/plans/PLAN_RESERVE_SIGNALS.md` | 外储再配置→A 股警示信号开发文档（草案待评审） | living | 2026-10-24 |
 | `docs/plans/PLAN_战法体系重设计_20260926.md` | 战法体系重设计 v1.0 融合版框架（每项需回测背书才能上线） | living | 2026-09-26 |
 | `docs/plans/交易方法论落地计划_20260925.md` | 交易方法论框架→系统能力映射与排期（[已有]/[可算]/[缺口]） | living | 2026-10-24 |

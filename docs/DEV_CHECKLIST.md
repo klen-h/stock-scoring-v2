@@ -91,6 +91,8 @@ python -m pytest backend/tests/generated/ -q    # 单元测试（涨跌停口径
 
 - **新增日批任务必须同时登记 `TASKS` 与 `DEFAULT_ORDER`**（模块级断言会拦，BK-47）。
 - **新增路由默认挂鉴权**（Guardrails #12）；匿名只读白名单要写理由。
+  护栏：`tests/generated/test_router_auth_guard.py` 静态扫描全部写接口 —— 未挂鉴权又没在
+  `ANONYMOUS_WRITES` + `routers/AUTH_POLICY.md` §2 登记的，测试失败。
 - 测试脚本 import `app.database` 前设 `DATABASE_URL=sqlite:///...`（否则跑线上 Supabase）；
   `backend/tests/generated` 的 conftest 已强制摘除该变量。
 

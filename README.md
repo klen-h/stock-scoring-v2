@@ -68,6 +68,7 @@
 | 部署与运行 | [`DEPLOY.md`](DEPLOY.md)、[`EGRESS.md`](EGRESS.md)（免费额度治理）、[`交易日全流程.md`](docs/architecture/交易日全流程.md) |
 | 了解在做的计划 | [`PLAN_RESERVE_SIGNALS.md`](docs/plans/PLAN_RESERVE_SIGNALS.md) |
 | 板块联动筛选（评分榜强势板块过滤） | [`PLAN_SECTOR_LINKAGE.md`](docs/plans/PLAN_SECTOR_LINKAGE.md) —— **影子期**：`SECTOR_LINKAGE_MODE=shadow`，只并行落库、不改榜单；切 `on` 须预登记 GO + 拍板 |
+| 消息映射「主力净流入Top5」前瞻影子 | [`PLAN_JIN10_FLOW_TOP5_FORWARD_SHADOW.md`](docs/plans/PLAN_JIN10_FLOW_TOP5_FORWARD_SHADOW.md) —— **只观察**：样本内是「事后挑出的最好一条」，只认 2026-12-21 起的前瞻样本；中期查看只许 KILL，终判即冻结采样 |
 | 了解当时怎么想的 | `PLAN_*.md` / `*_202609*.md`（⚠️ **多为当时快照，别当现状读**，如 `CONTEXT.md` 停在 2026-09-06） |
 | 上线观测 | [`上线观测单_20260930.md`](docs/ops/上线观测单_20260930.md) |
 
