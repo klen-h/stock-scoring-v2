@@ -919,6 +919,35 @@ def task_watch_rotation():
             f"（到期 {r.get('expire_date')}）· 影子补价 {sh.get('filled', 0)} 只{ps_msg}")
 
 
+def task_candidate_lab_shadow():
+    """候选策略影子台账（P1，2026-12-20）—— 只观察，不进决策链。
+
+    做三件事（只写自己的表 `candidate_lab_shadow`）：
+      ① `record_day`：把当日 `strategy_results` 候选按 8 个策略各选一遍写入台账
+         （选股结果当天定稿，之后不改；`is_forward` 区分前瞻/样例）；
+      ② `update_shadow`：回填 pending 行的入场（T+1/T+2 开盘）/退出（5 日收盘）/收益；
+      ③ `report`：按冻结判据（`FORWARD_START=2026-12-21` 起的前瞻样本）出统计。
+    ★ 必须排在 `strategy_scan` + `stock_facts_wide` 之后：
+      - `strategy_results` 是候选来源（strategy_scan 写）；
+      - `stock_facts_wide` 是 score/flow 排序特征（事实宽表任务写）。
+    ★ 失败不抛（观察器性质；缺一天由次日重跑/补跑兜底）。
+    """
+    try:
+        from app import candidate_lab_shadow as sh
+        rec = sh.record_day()
+        upd = sh.update_shadow()
+        rep = sh.report()
+        if not rec.get("ok"):
+            return f"候选策略影子: 记录跳过 {str(rec.get('error'))[:60]}"
+        n_go = sum(1 for x in (rep.get("strategies") or []) if x.get("verdict") == "GO")
+        return (f"候选策略影子: {rec.get('date')} 记录 {rec.get('rows')} 行"
+                f"（{'前瞻' if rec.get('forward') else '样例'}）"
+                f" · 回填 成交{upd.get('filled', 0)}/跳过{upd.get('skipped', 0)}/待定{upd.get('pending', 0)}"
+                f" · 前瞻行 {rep.get('n_rows', 0)} · GO {n_go}")
+    except Exception as e:
+        return f"候选策略影子: WARN {str(e)[:70]}"
+
+
 def task_earnings_pressure():
     """盈利承压监测（P2-2，PLAN_RESERVE_SIGNALS §6.6）—— 周度出摘要 + 企微推送。
 
@@ -2301,6 +2330,9 @@ TASKS = {
     "topic_rotation": (task_topic_rotation, "题材轮动当日落库（/rotation 数据底座）"),
     # ★ 2026-12-13：高置信候选 → 候选池盯盘（必须排在 topic_rotation 之后）
     "watch_rotation": (task_watch_rotation, "候选池盯盘同步（高置信候选 T+3 到期移出）"),
+    # ★ 2026-12-20（P1）：候选策略影子台账（只观察，不进决策链；写 candidate_lab_shadow）
+    "candidate_lab_shadow": (task_candidate_lab_shadow,
+                             "P1 候选策略影子台账（每日记录选股+回填，只观察）"),
     # ★ 2026-10-10（P2-2）：盈利承压监测清单（滞胀 → 盈利端）—— 纯只读分析，
     #   排进"周期性复核"区（在 data_gap 之前）；每日跑但**只在周五推企微**（周度摘要）。
     "earnings_pressure": (task_earnings_pressure, "盈利承压监测清单（监测口径，非信号）"),
@@ -2433,6 +2465,9 @@ DEFAULT_ORDER = ["backfill",
                 #   19:41 才写 ⇒ 用了前一天行情算出 6 只错误高置信候选（"今日的进不去"）。
                 #   ⇒ 必须排在 stock_facts_wide 之后（依赖：topic_rotation + facts）。
                 "watch_rotation",
+                # ★ 2026-12-20（P1）：候选策略影子台账 —— 依赖 strategy_results（strategy_scan）
+                #   + stock_facts_wide（评分/资金特征）⇒ 必须排在两者之后。
+                "candidate_lab_shadow",
                 # ★ 2026-10-26 合并：政策链（ETF份额→增持公告→市场底清单）一个排单位。
                 #   位置不变（intraday_path 之后、daily_report 之前），链内顺序由代码保证。
                 "policy_watch",
