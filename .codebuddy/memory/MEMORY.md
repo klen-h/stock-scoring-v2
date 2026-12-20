@@ -382,6 +382,13 @@
   样本≥20 信号日且≥60 笔；GO 需均收益>0、胜率≥50%、盈亏比≥1.2、跑赢 all_equal 与 random5、
   回撤≤15%、前后两段均>0；KILL=均收益≤0 或 PF<1；否则 DOWNGRADE；不足=INSUFFICIENT。
   CLI `scripts/candidate_lab_shadow.py --action run|record|update|report`；`is_forward=0` 的样例行不计入前瞻。
+- **`candidate_lab_paper.py`**（2026-12-20 P2）= 候选策略纸面组合（只观察，不动生产 `paper_*`）：
+  日批任务 `candidate_lab_paper`（排在 `candidate_lab_shadow` 后）：只交易 P1 裁决 **GO** 的策略，
+  信号只读影子台账前瞻行（date=当日,is_forward=1）；每策略独立 100 万账户（`candidate_lab_paper_account`）、
+  持仓表 `candidate_lab_paper_positions`（T+1/T+2 开盘入场、5日收盘退出、成本 `_TOTAL_COST`、
+  股数=min(净值/5槽,现金)按100股取整）、风控 G1 同行业≤2 / G2 回撤≥5%冻结（人工 unfreeze）/
+  G3 连亏3笔下一交易日停开 / G4 日亏≥2%次日停开。当前 GO=0 ⇒ 未启动；
+  CLI `scripts/candidate_lab_paper.py --action run|report|unfreeze --strategy`。
 - **`pick_signals.py`** = 选股台账（PK `(date,code,source)`；source `rotation_high_conf`/`build_plan`/`manual`；
   影子 entry=次日开盘 + t1/t3/t5；`adopted` 重跑不被冲掉；`compare()` 样本<5 标 `thin`）。
   ⚠️ 两条链是"同一台账横向对比"，**不是"候选池喂给建仓计划"**。

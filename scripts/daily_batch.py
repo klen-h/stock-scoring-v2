@@ -948,6 +948,36 @@ def task_candidate_lab_shadow():
         return f"候选策略影子: WARN {str(e)[:70]}"
 
 
+def task_candidate_lab_paper():
+    """候选策略纸面组合（P2，2026-12-20）—— 只观察，不进决策链。
+
+    只交易 P1 判据 **GO** 的策略；信号只读 `candidate_lab_shadow` 的**前瞻行**
+    （选股在信号日冻结，不重选不回溯）。每个策略独立 100 万虚拟账户；
+    G1 同行业≤2 / G2 回撤≥5%熔断 / G3 连亏3笔冷却 / G4 日亏≥2%停开。
+    ★ 必须排在 `candidate_lab_shadow` 之后（当日影子选股已写入才生成 pending）。
+    ★ 当前 P1 样本未达标（GO=0）时直接跳过，不产生任何持仓。
+    """
+    try:
+        from app import candidate_lab_paper as paper
+        r = paper.step()
+        if not r.get("ok"):
+            return f"候选策略纸面: WARN {str(r.get('error'))[:70]}"
+        if r.get("note"):
+            return f"候选策略纸面: {r.get('note')}"
+        parts = []
+        for k, v in (r.get("strategies") or {}).items():
+            if v.get("error"):
+                parts.append(f"{k} ERR:{v['error'][:30]}")
+                continue
+            parts.append(
+                f"{k}[{v.get('verdict')}] 入{v.get('filled', 0)}/平{v.get('closed', 0)}"
+                f"/新挂{v.get('new_pending', 0)}/持{v.get('open_positions', 0)}")
+        return (f"候选策略纸面: {r.get('day')} GO={','.join(r.get('go') or []) or '无'}"
+                f" · " + "；".join(parts or ["无动作"]))[:220]
+    except Exception as e:
+        return f"候选策略纸面: WARN {str(e)[:70]}"
+
+
 def task_earnings_pressure():
     """盈利承压监测（P2-2，PLAN_RESERVE_SIGNALS §6.6）—— 周度出摘要 + 企微推送。
 
@@ -2333,6 +2363,9 @@ TASKS = {
     # ★ 2026-12-20（P1）：候选策略影子台账（只观察，不进决策链；写 candidate_lab_shadow）
     "candidate_lab_shadow": (task_candidate_lab_shadow,
                              "P1 候选策略影子台账（每日记录选股+回填，只观察）"),
+    # ★ 2026-12-20（P2）：候选策略纸面组合（只交易 P1 GO 策略，独立虚拟账户+G1~G4）
+    "candidate_lab_paper": (task_candidate_lab_paper,
+                            "P2 候选策略纸面组合（仅 GO 策略建仓，只观察）"),
     # ★ 2026-10-10（P2-2）：盈利承压监测清单（滞胀 → 盈利端）—— 纯只读分析，
     #   排进"周期性复核"区（在 data_gap 之前）；每日跑但**只在周五推企微**（周度摘要）。
     "earnings_pressure": (task_earnings_pressure, "盈利承压监测清单（监测口径，非信号）"),
@@ -2468,6 +2501,8 @@ DEFAULT_ORDER = ["backfill",
                 # ★ 2026-12-20（P1）：候选策略影子台账 —— 依赖 strategy_results（strategy_scan）
                 #   + stock_facts_wide（评分/资金特征）⇒ 必须排在两者之后。
                 "candidate_lab_shadow",
+                # ★ 2026-12-20（P2）：纸面组合必须排在影子台账之后（当日选股已冻结）。
+                "candidate_lab_paper",
                 # ★ 2026-10-26 合并：政策链（ETF份额→增持公告→市场底清单）一个排单位。
                 #   位置不变（intraday_path 之后、daily_report 之前），链内顺序由代码保证。
                 "policy_watch",
