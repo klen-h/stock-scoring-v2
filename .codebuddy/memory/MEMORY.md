@@ -32,7 +32,7 @@
   且 0.69pt **本身低于 GO 门槛 +1.0pt** ⇒ 跑出来只能写 PARTIAL（项目明令避免的"月月推没结论"）。
   ⇒ **C1 候选①「判市滞后修偏」永久关闭**：任何"更快的代理"只要仍是稀有事件（E2 21 年 60 簇），都撞同一天花板。
   正当出路只剩两条（都不是新检验）：regime 只作叙事（已写进 `开发文档.md §4`）；E2 作**独立**择时信号、不依附 regime（属产品决策）。
-- 非阻塞遗留：`market_emotion_daily.date` 仍用写入日；`eq_anchor_history.updated_at` 全 NULL（无害）。
+- ~~非阻塞遗留~~ `market_emotion_daily.date` 写入日问题已于 2026-12-20 收口（见 §2）；`eq_anchor_history.updated_at` 全 NULL（无害）。
 
 ## 1. 架构与部署
 - ★★ **生产 = 自有服务器**（Render 已弃用，512MB 一天多次 OOM）。`/www/wwwroot/stock-scoring-v2`，
@@ -63,7 +63,7 @@
 - "数据所属日期"一律 `rules.latest_completed_trading_day()`（15:00 分界 + 跳周末/HOLIDAYS），**绝不用北京自然日**。
 - **凡"落后/停更/过期"一律比交易日**。两把尺子：15:00（业务）vs 22:00（包可用下限）。
 - ★★★ **"写入时刻" ≠ "数据所属时刻"** —— 已踩六次：`market_snapshot.saved_at`≠`data_date`；模拟盘 `exit_date`→`exit_price_date`；
-  陈旧巡检比 `data_ts`；`market_emotion_daily.date` 仍用写入日（**未修**）；`eq_anchor_history.updated_at` 全 NULL；
+  陈旧巡检比 `data_ts`；`market_emotion_daily`（★ 2026-12-20 收口：行键=`_price_date()` 行情所属交易日，预判/竞价/早盘/收盘四分支统一走 `_live_data_trustworthy`——今日实时、非磁盘快照、宽度有效、`quote_as_of` 日==行键；竞价窗口 [9:15,9:30) 且**无开盘数据不写**。历史脏行未改：8 条预判=前一日收盘、1 条收盘写于 11:31，对账页 `emotion_review` 已标注 `flag` 并剔除出命中率；`auction_*` 历史行绝大多数是 '0'，B1 竞价样本只认 `auction_up_open>0`（`edge_verify.auction_sample_days`，真实 2/20 而不是旧计数 40/20）；是否清理这两类历史行由用户决定）；`eq_anchor_history.updated_at` 全 NULL；
   **`market_events` 日期键错位（2026-12-13 修，36 行里 7 行）**——写入侧用调用方给的 date 当键、
   不校验行情缓存的 `data_date`，盘前/重启后就把上一交易日数据写到今天键下。
   ⇒ **新落库一律以"数据自带的时间字段"为准，不以调用方传的键为准**；两者不符要改键 + 告警，未知就不写。
@@ -178,7 +178,7 @@
   防线：`backend/tests/conftest.py`（pytest 兜底 SQLite + 连上 PG 直接抛错）、`tests/generated/lab_testkit.py`
   （夹具自检拒绝 PG、行情行打 `_lab_test` 标记只删带标记的行）。**绝不从一次性脚本里调用 tests/ 的夹具；
   测试里的 DELETE 必须带日期/主键条件。**
-- 测试 import `app.database` 前设 `DATABASE_URL=sqlite:///...`。门禁基线（2026-12-20）：**`465 passed ·
+- 测试 import `app.database` 前设 `DATABASE_URL=sqlite:///...`。门禁基线（2026-12-20）：**`480 passed ·
   route 348 · check_stock_display ✓ · 卫生门 ✓ · check_frontend_exports ✓ · build ~15s`**。
 
 ## 6. 告警与信号纪律

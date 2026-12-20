@@ -3182,6 +3182,15 @@
                 <span class="text-muted">（{{ emotionReview.summary.hit_rate }}%）</span>
               </div>
             </div>
+            <!-- ★ 2026-12-20：脏行不计入命中率（预判=前一日收盘 ⇒ 当时行情缓存冻结在昨日；
+                 预判晚于收盘 / 收盘值写于盘中）—— 数据错了不是预测错了，如实标出 -->
+            <div v-if="emotionReview?.summary && (emotionReview.summary.stale_preview
+                      || emotionReview.summary.late_preview || emotionReview.summary.close_suspect)"
+                 class="text-[10px] text-amber-300/80 -mt-1 mb-1">
+              已剔除不可对账的行：疑似回放 {{ emotionReview.summary.stale_preview }} ·
+              预判晚于收盘 {{ emotionReview.summary.late_preview }} ·
+              收盘值写于盘中 {{ emotionReview.summary.close_suspect }}（不计入命中率）
+            </div>
             <div v-if="!emotionReview" class="text-muted text-xs">—（加载失败）</div>
             <template v-else>
               <div v-if="emotionReview.note" class="text-[11px] text-amber-400 mb-2">{{ emotionReview.note }}</div>
@@ -3208,7 +3217,8 @@
                       <span class="text-gray-200">{{ it.act_verdict || '—' }}</span>
                       <span class="text-muted text-[10px] ml-1">{{ (it.act_as_of || '').slice(11, 16) }}</span>
                     </td>
-                    <td class="py-1.5" :class="relCls(it.relation)">{{ it.relation || '—' }}</td>
+                    <td class="py-1.5 text-muted text-[11px]" :class="relCls(it.relation)"
+                        :title="it.flag || null">{{ it.relation || it.flag || '—' }}</td>
                     <td class="py-1.5 text-right font-mono" :class="pctClass(it.d_limit_up)">{{ it.d_limit_up ?? '—' }}</td>
                     <td class="py-1.5 text-right font-mono" :class="pctClass(it.d_max_streak)">{{ it.d_max_streak ?? '—' }}</td>
                     <td class="py-1.5 text-right font-mono" :class="pctClass(it.d_money)">{{ it.d_money ?? '—' }}</td>

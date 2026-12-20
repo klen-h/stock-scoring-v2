@@ -369,6 +369,22 @@ def run_monthly(push: bool = True) -> str:
 # ══════════════════════════════════════════════════════════════════════════
 # 影子/结论时钟对账（回测审视 P-3，2026-11-08）——月度推送尾部固定追加
 # ══════════════════════════════════════════════════════════════════════════
+def auction_sample_days() -> int:
+    """有**真实竞价数据**的交易日数（B1「竞价强度回测」的样本进度）。
+
+    ★★ 2026-12-20 修正：旧口径只看 `auction_count` 非空 —— 而 `market_emotion_daily` 的竞价列
+    在 09:25 定稿前写入时是 **'0'**（腾讯"今开"未出；旧写窗口 [9:15, 9:25) 恰好把定稿值排除在外），
+    生产库绝大多数交易日都是 0 值行 ⇒ 旧计数把 40 多天的 0 当成"样本已够"。
+    改为只数 `auction_up_open > 0` 的日子（写入侧已改为"没有开盘数据不写"，
+    见 `routers/market._auction_has_data`）。数值列是 TEXT，双库都用 CAST。
+    """
+    from app.database import db
+    r = db.fetch_one(
+        "SELECT COUNT(DISTINCT date) AS n FROM market_emotion_daily "
+        "WHERE CAST(COALESCE(NULLIF(auction_up_open, ''), '0') AS INTEGER) > 0")
+    return int((r or {}).get("n") or 0)
+
+
 def clock_lines() -> list:
     """影子榜/命题/样本的**到点对账行**（纯读）。
 
@@ -424,10 +440,7 @@ def clock_lines() -> list:
 
     # ③ 竞价强度回测样本（B1 前置：≥20 交易日）
     try:
-        r = db.fetch_one("SELECT COUNT(DISTINCT date) AS n FROM market_emotion_daily "
-                         "WHERE auction_count IS NOT NULL AND auction_count <> ''")
-        n = int((r or {}).get("n") or 0)
-        out.append(f"竞价样本(B1 前置): {n}/20 交易日")
+        out.append(f"竞价样本(B1 前置): {auction_sample_days()}/20 交易日")
     except Exception as e:
         out.append(f"竞价样本(B1 前置): ⚠️ 读取失败 {str(e)[:70]}")
     return out

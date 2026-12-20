@@ -1354,10 +1354,11 @@ def _emotion_daily_row(day: str, val: Dict, after_close: bool, old: Dict,
     return base
 
 
-def _close_data_trustworthy(val: Dict, day: str) -> bool:
-    """收盘 `close_*` 是否**确实属于 `day` 这一天**（拦截"旧数据套今天键"）。
+def _live_data_trustworthy(val: Dict, day: str) -> bool:
+    """这批行情是否**确实属于 `day` 这一天且是实时**（拦截"旧数据套今天键"）——
+    预判 / 竞价 / 早盘定稿 / 收盘四个写入分支**一视同仁**。
 
-    ★★ 2026-11-13 实测事故（本轮修）：
+    ★★ 2026-11-13 实测事故（首版只保护收盘 `close_*`）：
       【旧守卫的漏洞】`_save_emotion_daily` 原来只挡 `_price_date() != today`，
         而 `_price_date()` 是**纯时钟**判断（交易日且已过 9:15 ⇒ 直接返回今天），
         **完全不看行情缓存里到底有没有今天的数据**。因此盘后任何一次调用
@@ -1372,6 +1373,11 @@ def _close_data_trustworthy(val: Dict, day: str) -> bool:
         会把这类行标 `insufficient` **剔除**——表现成"清单少一条"，不报错。
         而 `close_as_of` 的校验（日期 == 行日期）**形同虚设**：它存的是
         `val["as_of"]` = `_bj_now()`（**写入时刻**），恒等于行日期。
+
+    ★★ 2026-12-20（自主推进阶段 3b，MEMORY §2「写入日」遗留项收口）：同一漏洞在
+      **盘前「预判」主字段**上一直没补 —— 生产库 55 行里 8 行的"预判"与前一日收盘宽度
+      **完全相同**（如 11-11 09:26 写入 3989/851 = 11-10 收盘），其中 2 行发生在 10-24
+      时钟守卫上线**之后**（缓存冻结在昨日）。⇒ 四道判据推广到所有分支。
 
     四道判据（任一不满足即拒写，**宁缺勿错**）：
       1. `has_live` 必须为真 —— 没有实时行情就没有今天的宽度；
@@ -1392,6 +1398,25 @@ def _close_data_trustworthy(val: Dict, day: str) -> bool:
     if qasof and qasof != str(day)[:10]:
         return False
     return True
+
+
+# 兼容旧名（收盘分支历史上就叫它）
+_close_data_trustworthy = _live_data_trustworthy
+
+
+def _auction_has_data(val: Dict) -> bool:
+    """竞价快照里**到底有没有开盘数据**。
+
+    ★ 2026-12-20：腾讯报价的今开在 09:25 竞价定稿前为 0 ⇒ 窗口早段算出的
+    `up_open/down_open` 恒为 0。生产库 55 行里绝大多数交易日的 `auction_*` 都是 `0`
+    （不是 None）—— 既违反"缺失写 None 不写 0"，又让 `edge_verify` 的「竞价样本 N/20」
+    把 0 值行数当成有效样本。⇒ 没有开盘数据就**不写**（当天没有竞价记录 = 诚实的缺失）。
+    """
+    a = (val.get("auction") or {}) if isinstance(val, dict) else {}
+    try:
+        return (int(a.get("up_open") or 0) + int(a.get("down_open") or 0)) > 0
+    except (TypeError, ValueError):
+        return False
 
 
 def _save_emotion_daily(val: Dict) -> None:
@@ -1423,9 +1448,11 @@ def _save_emotion_daily(val: Dict) -> None:
         #   错位行上；休市日同理写假日键行（MEMORY §2④：market_emotion_daily 未修项）。
         #   ⇒ 锚定 `_price_date()`（行情价格所属交易日）：数据日 != 今天（回放）一律不落库，
         #     宁缺勿错键——消费方 policy_bottom_watch 对缺失已有 insufficient 显式区分。
-        if _price_date() != _bj_now().strftime("%Y-%m-%d"):
+        # ★ 2026-12-20（MEMORY §2「写入日」遗留项收口）：行键 = **行情所属交易日** `_price_date()`，
+        #   不再用写入自然日 —— 守卫成立时二者相等，但"键是什么"从此写明是数据日而不是时钟日。
+        day = _price_date()
+        if day != _bj_now().strftime("%Y-%m-%d"):
             return                       # 休市日/盘前 9:15 前的回放数据：不写（见 2026-09-25 注释）
-        day = _bj_now().strftime("%Y-%m-%d")
         now = _bj_now()
         hhmm = now.hour * 100 + now.minute
         after_close = (now.hour * 60 + now.minute) >= 900      # 15:00 之后
@@ -1440,24 +1467,36 @@ def _save_emotion_daily(val: Dict) -> None:
         #        `amount_note` 同一条诚实纪律）。
         #   ⚠️ 刻意**不设** `_EMOTION_SAVED`：那个标记的语义是"当日主字段已记过"，
         #      竞价分支只写了 auction 列 ⇒ 设了会让后来者误判主字段也写过。
-        if 915 <= hhmm < 925:
-            if old.get("auction_as_of") == val.get("as_of"):
-                return                       # 同一时刻已记过（省写放大）
-            row = _emotion_daily_row(day, val, after_close, old, auction=True)
-            db.upsert("market_emotion_daily", row, conflict_columns=["date"])
-            print(f"[market] auction snapshot saved {day} "
-                  f"count={(val.get('auction') or {}).get('count')}")   # ASCII（铁律⑥）
-            return
+        # ★★ 2026-12-20：窗口由 [9:15, 9:25) 放宽到 **[9:15, 9:30)**，并要求"有开盘数据且是今日实时"：
+        #   · 旧上界把 **9:25 定稿值**（最权威的那一刻）排除在外（09:25:00 起 hhmm=925 即出窗），
+        #     而定稿前腾讯"今开"为 0 ⇒ 生产库绝大多数交易日的 `auction_*` 落的都是 **0**；
+        #     仅有的两个"有数"的日子（10-26 / 11-11）恰是行情缓存冻结日 —— 写进去的是昨日全天数据。
+        #   · 9:25~9:29 价格不再变（9:30 才进连续竞价、成交额才开始混入）⇒ 这段取到的才是真竞价。
+        #   · 没有开盘数据 ⇒ **不写**（不写 0 冒充样本）；行情不属于今天 ⇒ 不写。
+        if 915 <= hhmm < 930:
+            if (_auction_has_data(val) and old.get("auction_as_of") != val.get("as_of")
+                    and _live_data_trustworthy(val, day)):
+                row = _emotion_daily_row(day, val, after_close, old, auction=True)
+                db.upsert("market_emotion_daily", row, conflict_columns=["date"])
+                print(f"[market] auction snapshot saved {day} "
+                      f"count={(val.get('auction') or {}).get('count')}")   # ASCII（铁律⑥）
+                old = row                      # 后面的预判分支在"已含竞价"的行上继续合并
+            if hhmm < 925:
+                return                         # 9:15~9:24 定稿前：不写预判（预判从 9:25 起算，口径不变）
+            # 9:25~9:29：落到下面的预判逻辑 —— 同一次调用把"定稿后的预判"一并记下
+            #   （日批的盘前快照就发生在这几分钟；若在这里 return，当天没人开页面就没有预判）
         if after_close and old.get("close_as_of") == val.get("as_of"):
             return
         if not after_close and old.get("verdict"):
             return
         # ★★ 2026-11-13：盘后补记 `close_*` 前必须确认这批数据**真的属于今天** ——
         #   上面的 `_price_date()` 守卫是纯时钟判断，拦不住"缓存为空/冻结"，
-        #   会把当天真值覆盖成 None 或写入昨日同值（详见 `_close_data_trustworthy`）。
-        #   ⚠️ 只作用于 `after_close` 分支：盘前「预判」不看实时行情完整性。
-        #   ⚠️ 拒写**不是错误**：日批后续仍会补，缺失 ≠ 不满足（清单侧已有 insufficient）。
-        if after_close and not _close_data_trustworthy(val, day):
+        #   会把当天真值覆盖成 None 或写入昨日同值（详见 `_live_data_trustworthy`）。
+        # ★★ 2026-12-20：同一判据推广到盘前「预判」主字段（此前只有收盘分支受保护，
+        #   11-11 09:26 就把 11-10 的收盘宽度当"今日预判"写了进去并冻结）。
+        #   ⚠️ 拒写**不是错误**：预判没记上 ⇒ 下一次（缓存就绪后）照常写；收盘没记上 ⇒ 日批后续仍会补，
+        #   缺失 ≠ 不满足（清单侧已有 insufficient）。
+        if not _live_data_trustworthy(val, day):
             return
         row = _emotion_daily_row(day, val, after_close, old)
         db.upsert("market_emotion_daily", row, conflict_columns=["date"])
@@ -1489,8 +1528,9 @@ def snapshot_am(force: bool = False) -> Dict:
     try:
         _ensure_emotion_table()
         now = _bj_now()
-        day = now.strftime("%Y-%m-%d")
-        if _price_date() != day:
+        # ★ 2026-12-20：行键 = **行情所属交易日**（不是写入自然日）；回放/休市 ⇒ `_price_date() != 今天`
+        day = _price_date()
+        if day != now.strftime("%Y-%m-%d"):
             return {"ok": False, "error": "行情非当日（休市/回放），不落早盘快照"}
         old = _load_emotion_daily(day)
         if old.get("am_as_of") and not force:
@@ -1499,8 +1539,10 @@ def snapshot_am(force: bool = False) -> Dict:
         val = dict(market_emotion())
         # 无行情 ⇒ 所有"今日"计数都是 None（见 `market_emotion` 顶部注释）
         # ⇒ 写进去只会得到一行全是 NULL 的"早盘定稿"，比没有更糟。
-        if not val.get("has_live"):
-            return {"ok": False, "error": "行情缓存未就绪，不落早盘快照"}
+        # ★ 2026-12-20：同一判据（今日实时、非磁盘快照恢复、宽度有效）—— 重启后缓存若是今早的
+        #   旧快照，写进去的"早盘"就不是 11:30 这一刻的；宁可让消费方显示「该日未留存」。
+        if not _live_data_trustworthy(val, day):
+            return {"ok": False, "error": "行情未就绪或非当日实时，不落早盘快照"}
 
         # 半日成交额（两市累计）。只读缓存优先——调度器里不该为一个可选展示项
         # 去同步抓 2 个分时（最坏 20s）；缓存没有就如实留空。
@@ -1553,6 +1595,11 @@ def snapshot_am(force: bool = False) -> Dict:
 _VERDICT_ORDER = {"冰点": 0, "分歧/常态": 1, "亢奋": 2}
 
 
+def _asof_hm(s) -> str:
+    """`as_of`（'YYYY-MM-DD HH:MM'）的时分；取不到给空串（空串 < '15:00'，不会被误判成"盘中"）。"""
+    return str(s or "")[11:16]
+
+
 def _delta(cur, prev):
     """变化量 (实际 - 预判)，任一缺失返回 None（**不填 0** —— 0 会被读成"没变化"）。"""
     try:
@@ -1577,10 +1624,32 @@ def emotion_review(days: int = Query(30, ge=3, le=200)):
         out["note"] = "读取失败"
         return out
 
+    # ★★ 2026-12-20：对账前先剔除"不是真预判 / 不是真收盘"的行 —— 否则命中率被脏行拉偏：
+    #   生产库 55 行里 8 行的"预判"与前一日收盘宽度完全相同（行情缓存冻结在昨日时写入的回放），
+    #   1 行的收盘值写于 11:31（盘中值被当成收盘）。这些行**不是预测错了**，是数据错了
+    #   ⇒ 标注原因、不计入命中率（缺失 ≠ 不满足）。写入侧已同时加了数据校验（见
+    #   `_live_data_trustworthy`），这里是对历史脏行的诚实展示。
     items, n_ok, n_hit = [], 0, 0
-    for r in rows:
+    n_stale = n_late = n_close_bad = 0
+    prev_close = None                      # 前一交易日的 (close_up, close_down)
+    for r in reversed(rows):               # rows 是日期降序；升序遍历才拿得到"前一交易日"
         pre_v, act_v = r.get("verdict"), r.get("close_verdict")
-        comparable = bool(pre_v and act_v)
+        up, dn = _num_or_none(r.get("up")), _num_or_none(r.get("down"))
+        cu, cd = _num_or_none(r.get("close_up")), _num_or_none(r.get("close_down"))
+        flags = []
+        # ① 预判宽度与前一交易日收盘宽度完全相同 ⇒ 当时行情缓存还停在昨日（回放），不是今日预判
+        if up is not None and dn is not None and prev_close is not None and (up, dn) == prev_close:
+            flags.append("预判=前一日收盘（疑似回放）")
+            n_stale += 1
+        # ② 预判在 15:00 之后才首次算出 ⇒ 它就是收盘值本身，不是预测
+        if pre_v and _asof_hm(r.get("as_of")) >= "15:00":
+            flags.append("预判晚于收盘")
+            n_late += 1
+        # ③ 收盘值写于 15:00 之前 ⇒ 盘中值被当成了收盘
+        if act_v and _asof_hm(r.get("close_as_of")) and _asof_hm(r.get("close_as_of")) < "15:00":
+            flags.append("收盘值写于盘中")
+            n_close_bad += 1
+        comparable = bool(pre_v and act_v) and not flags
         rel = None
         if comparable:
             n_ok += 1
@@ -1606,10 +1675,19 @@ def emotion_review(days: int = Query(30, ge=3, le=200)):
             "d_money": _delta(_num_or_none(r.get("close_prev_limit_today_pct")),
                               _num_or_none(r.get("prev_limit_today_pct"))),
             "relation": rel, "comparable": comparable,
+            "flag": "；".join(flags) or None,
         })
+        prev_close = (cu, cd)
+    items.reverse()                        # 展示顺序不变：日期降序
     out["items"] = items
     out["summary"] = {"total": len(items), "comparable": n_ok, "hit": n_hit,
-                      "hit_rate": (round(n_hit / n_ok * 100, 1) if n_ok else None)}
+                      "hit_rate": (round(n_hit / n_ok * 100, 1) if n_ok else None),
+                      "stale_preview": n_stale, "late_preview": n_late,
+                      "close_suspect": n_close_bad}
+    if n_stale or n_late or n_close_bad:
+        out["note"] = ("已剔除 %d 条不可对账的行：疑似回放 %d / 预判晚于收盘 %d / 收盘值写于盘中 %d"
+                       "（数据错了，不是预测错了；缺失 ≠ 不满足，不计入命中率）"
+                       % (sum(1 for x in items if x.get("flag")), n_stale, n_late, n_close_bad))
     if not n_ok:
         out["note"] = ("暂无可对账数据：需同一天既有「预判」又有「收盘实际」。"
                        "本表自 2026-09-25 起落库且只在交易日写，"
