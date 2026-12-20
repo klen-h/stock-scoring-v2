@@ -37,7 +37,7 @@ from __future__ import annotations
 """
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
 
 from app.database import db
@@ -434,3 +434,208 @@ def load(day: str = None) -> Dict:
             "n_stocks": int(row.get("n_stocks") or n),
             "dropped": int(row.get("dropped") or 0),
             "disclaimer": _DISCLAIMER, "note": note}
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  跟踪个股走势统计（观察器素材；描述性，不做显著性检验、不进决策链）
+# ══════════════════════════════════════════════════════════════════════════
+_HOLDS = (0, 1, 3, 5, 10)   # 0 = 映射当日 open→close；N = 映射日之后第 N 个交易日收盘
+_MAX_TRACK_CODES = 400      # 单次统计最多取多少只不同股票（防一次查询撑爆 pooler）
+_STATS_DISCLAIMER = ("描述性统计：基准 = 映射日开盘价（09:10 处理、开盘前可知），"
+                     "未扣交易成本、无显著性检验；业务相关性由 AI 判断、未经核实。非投资建议。")
+
+
+def _f(v) -> Optional[float]:
+    try:
+        f = float(v)
+        return f if f > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _calendar(start: str, end: str) -> List[str]:
+    """交易日序列（用 sh000001 日线做日历，与 `pick_signals` 同口径）。"""
+    try:
+        rows = db.fetch(
+            "SELECT DISTINCT date FROM backtest_prices WHERE code=%s "
+            "AND date>=%s AND date<=%s ORDER BY date", ("sh000001", start, end)) or []
+    except Exception as e:
+        print(f"[jin10_map] calendar query failed: {str(e)[:70]}")
+        return []
+    return [str(r.get("date") or "")[:10] for r in rows if r.get("date")]
+
+
+def _price_bundle(codes: List[str], start: str, end: str) -> Dict[str, Dict[str, Dict]]:
+    """一次性取多只票的日线：`{code: {date: {open, close}}}`。"""
+    uniq = list(dict.fromkeys(str(c) for c in codes if c))[:_MAX_TRACK_CODES]
+    if not uniq:
+        return {}
+    ph = ",".join(["%s"] * len(uniq))
+    try:
+        rows = db.fetch(
+            f"SELECT code, date, open, close FROM backtest_prices "
+            f"WHERE code IN ({ph}) AND date>=%s AND date<=%s ORDER BY date",
+            tuple(uniq) + (start, end)) or []
+    except Exception as e:
+        print(f"[jin10_map] price query failed: {str(e)[:70]}")
+        return {}
+    out: Dict[str, Dict[str, Dict]] = {}
+    for r in rows:
+        c, d = str(r.get("code") or ""), str(r.get("date") or "")[:10]
+        if not c or not d:
+            continue
+        out.setdefault(c, {})[d] = {"open": _f(r.get("open")), "close": _f(r.get("close"))}
+    return out
+
+
+def _flat_stocks(maps: List[Dict]) -> List[Dict]:
+    """把按日的 themes_json 拍平成个股记录（带日期/主线/分组）。"""
+    out: List[Dict] = []
+    for m in maps:
+        d = str(m.get("date") or "")[:10]
+        for th in (m.get("themes") or []):
+            for g in (th.get("groups") or []):
+                for s in (g.get("stocks") or []):
+                    out.append({
+                        "date": d, "theme": str(th.get("title") or ""),
+                        "group": str(g.get("name") or ""),
+                        "code": str(s.get("code") or ""), "name": str(s.get("name") or ""),
+                        "note": str(s.get("note") or ""),
+                        "industry": str(s.get("industry") or ""),
+                    })
+    return out
+
+
+def _ret_of(code: str, day: str, prices: Dict, cal: List[str]) -> Dict:
+    """单只票的基准价、各持有期收益与近端收盘序列。"""
+    out: Dict = {"base": None, "base_date": None, "returns": {}, "series": []}
+    pq = prices.get(code) or {}
+    if not pq or not cal:
+        return out
+    idx = None
+    if day in cal:
+        idx = cal.index(day)
+    else:
+        for i, d in enumerate(cal):
+            if d > day:
+                idx = i
+                break
+    if idx is None:
+        return out
+    base_date = cal[idx]
+    base = (pq.get(base_date) or {}).get("open")
+    if not base:
+        return out
+    out["base"], out["base_date"] = round(base, 3), base_date
+    for n in _HOLDS:
+        j = idx + n
+        if j >= len(cal):
+            continue
+        d = cal[j]
+        c = (pq.get(d) or {}).get("close") if d else None
+        if c:
+            out["returns"][str(n)] = round((c / base - 1) * 100, 2)
+    for j in range(max(0, idx - 5), min(len(cal), idx + 11)):
+        d = cal[j]
+        c = (pq.get(d) or {}).get("close")
+        if c:
+            out["series"].append({"date": d, "close": round(c, 3),
+                                  "pct": round((c / base - 1) * 100, 2)})
+    return out
+
+
+def _agg(vals: List[float]) -> Dict:
+    vals = [v for v in vals if v is not None]
+    n = len(vals)
+    if not n:
+        return {"n": 0, "mean": None, "median": None, "win_pct": None,
+                "best": None, "worst": None}
+    sv = sorted(vals)
+    return {"n": n, "mean": round(sum(vals) / n, 2),
+            "median": round(sv[n // 2], 2),
+            "win_pct": round(sum(1 for v in vals if v > 0) / n * 100, 1),
+            "best": round(sv[-1], 2), "worst": round(sv[0], 2)}
+
+
+def _track(stocks: List[Dict], start: str, end: str) -> Tuple[List[Dict], List[str]]:
+    cal = _calendar(start, end)
+    prices = _price_bundle([s["code"] for s in stocks], start, end)
+    out = []
+    for s in stocks:
+        r = _ret_of(s["code"], s["date"], prices, cal)
+        out.append(dict(s, base=r["base"], base_date=r["base_date"],
+                        returns=r["returns"], series=r["series"]))
+    return out, cal
+
+
+def stats(days: int = 30) -> Dict:
+    """近 N 个自然日映射个股的走势统计（总体 / 分主线 / 分日 / 最好最差）。"""
+    _ensure()
+    n_days = max(1, min(int(days or 30), 365))
+    bj = datetime.now(timezone(timedelta(hours=8)))
+    since = (bj - timedelta(days=n_days)).strftime("%Y-%m-%d")
+    empty = {"ok": True, "days": n_days, "as_of": "", "overall": {}, "by_theme": [],
+             "by_date": [], "top": [], "bottom": [], "n_stocks": 0,
+             "disclaimer": _STATS_DISCLAIMER}
+    try:
+        rows = db.fetch(
+            f"SELECT date, themes_json FROM {_TABLE} WHERE date>=%s ORDER BY date DESC",
+            (since,)) or []
+    except Exception as e:
+        return dict(empty, ok=False, error=f"读取映射失败: {str(e)[:70]}")
+    maps = [{"date": str(r.get("date") or "")[:10], "themes": _load_themes(r)} for r in rows]
+    stocks = _flat_stocks(maps)
+    if not stocks:
+        return empty
+    dates = [m["date"] for m in maps if m["date"]]
+    try:
+        end = (datetime.strptime(max(dates), "%Y-%m-%d") + timedelta(days=45)).strftime("%Y-%m-%d")
+    except ValueError:
+        end = since
+    tracked, cal = _track(stocks, since, end)
+    overall = {f"t{n}": _agg([x["returns"].get(str(n)) for x in tracked]) for n in _HOLDS}
+    themes = list(dict.fromkeys(x["theme"] for x in tracked if x["theme"]))
+    by_theme = []
+    for th in themes:
+        sub = [x for x in tracked if x["theme"] == th]
+        by_theme.append({"theme": th, "n_stocks": len(sub),
+                         **{f"t{n}": _agg([x["returns"].get(str(n)) for x in sub])
+                            for n in (1, 3, 5)}})
+    by_date = []
+    for d in sorted(set(x["date"] for x in tracked), reverse=True):
+        sub = [x for x in tracked if x["date"] == d]
+        by_date.append({"date": d, "n_stocks": len(sub),
+                        **{f"t{n}": _agg([x["returns"].get(str(n)) for x in sub])
+                           for n in (0, 1, 3)}})
+    ranked = [x for x in tracked if x["returns"].get("1") is not None]
+    top = sorted(ranked, key=lambda x: -x["returns"]["1"])[:10]
+    bottom = sorted(ranked, key=lambda x: x["returns"]["1"])[:10]
+    return {"ok": True, "days": n_days, "as_of": max(cal) if cal else "",
+            "overall": overall, "by_theme": by_theme, "by_date": by_date,
+            "top": top, "bottom": bottom, "n_stocks": len(tracked),
+            "disclaimer": _STATS_DISCLAIMER}
+
+
+def detail(day: str = None) -> Dict:
+    """某日的「AI 解读 + 映射明细 + 个股走势统计」（历史回放用）。"""
+    m = load(day)
+    d = str(m.get("date") or "")[:10]
+    if not d:
+        return dict(m, ok=False, summary="", tracked=[], stats={}, as_of="",
+                    disclaimer=_STATS_DISCLAIMER)
+    summary = ""
+    try:
+        from app import jin10_tidy as jt
+        summary = str((jt.load(d) or {}).get("summary") or "")
+    except Exception as e:
+        print(f"[jin10_map] detail summary failed: {str(e)[:60]}")
+    stocks = _flat_stocks([{"date": d, "themes": m.get("themes") or []}])
+    try:
+        start = (datetime.strptime(d, "%Y-%m-%d") - timedelta(days=40)).strftime("%Y-%m-%d")
+        end = (datetime.strptime(d, "%Y-%m-%d") + timedelta(days=45)).strftime("%Y-%m-%d")
+    except ValueError:
+        start, end = d, d
+    tracked, cal = _track(stocks, start, end)
+    agg = {f"t{n}": _agg([x["returns"].get(str(n)) for x in tracked]) for n in _HOLDS}
+    return dict(m, ok=True, summary=summary, tracked=tracked, stats=agg,
+                as_of=max(cal) if cal else "", disclaimer=_STATS_DISCLAIMER)

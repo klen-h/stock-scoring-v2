@@ -171,6 +171,8 @@ const navGroups = [
     { path: '/rotation', label: '题材轮动', hint: '题材冷热与切换' },
     // ★ 2026-12-13：市场热点追踪（热点发酵时间线 × 快讯前兆；观察器）
     { path: '/hotspot-tracking', label: '热点追踪', hint: '热点发酵与快讯前兆' },
+    // ★ 2026-12-20：消息映射研究台（每天 9:10 的 AI 解读 → 个股映射 + 事后走势）
+    { path: '/jin10-map', label: '消息映射', hint: '今日解读映射到哪些票' },
     { path: '/capital', label: '资金流向', hint: '主力净流入排名' },
     { path: '/lhb', label: '龙虎榜', hint: '游资·机构席位', newTab: false },
     // ★ 2026-11-29：涨停复盘（梯队/清单/炸板/晋级独立页，替代 zzshare 外站跳转）

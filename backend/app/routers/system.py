@@ -1434,6 +1434,27 @@ def jin10_stock_map(date: Optional[str] = Query(None, description="YYYY-MM-DD，
     return jsm.load(date)
 
 
+@router.get("/jin10-stock-map/stats")
+def jin10_stock_map_stats(days: int = Query(30, ge=1, le=365,
+                                           description="统计窗口（自然日）"),
+                          user: dict = Depends(get_current_user)) -> Dict:
+    """映射个股的走势统计（近 N 日：总体 / 分主线 / 分日 / 最好最差）。
+
+    ★ 2026-12-20：描述性统计，基准 = 映射日开盘价（09:10 处理时开盘前可知）；
+    未扣成本、不做显著性检验，不进决策链。
+    """
+    from app import jin10_stock_map as jsm
+    return jsm.stats(days)
+
+
+@router.get("/jin10-stock-map/detail")
+def jin10_stock_map_detail(date: Optional[str] = Query(None, description="YYYY-MM-DD，默认最新"),
+                           user: dict = Depends(get_current_user)) -> Dict:
+    """某日的「AI 解读 → 个股映射」明细 + 每只票的收益与近端收盘序列（历史回放用）。"""
+    from app import jin10_stock_map as jsm
+    return jsm.detail(date)
+
+
 @router.post("/jin10-stock-map/refresh")
 def jin10_stock_map_refresh(date: Optional[str] = Query(None, description="YYYY-MM-DD，默认最新"),
                             force: bool = Query(False, description="强制重算（忽略缓存）"),

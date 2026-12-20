@@ -1536,56 +1536,6 @@ def task_jin10_tidy():
         return f"金十汇总: WARN {str(e)[:70]}"
 
 
-def task_jin10_stock_map():
-    """金十消息面 AI 解读 → 个股映射（2026-12-20，用户需求）。**观察器素材，不进决策链**。
-
-    ★ 为什么必须进日批：
-      用户要的是「每天」都有当天解读对应的个股映射；而 `jin10_tidy.summarize()` 此前
-      **只在用户点「AI 解读」按钮时才跑**（实测 11 月中~12 月中约 6 个交易日没有 summary）
-      ⇒ 没有解读就没有映射。本任务兜底：
-        1. 最新一期汇总若还没有 AI 主线归纳 ⇒ 先 `summarize()`（1 次 LLM）
-        2. 再 `jin10_stock_map.build()` 做个股映射（1 次 LLM + 代码对照本地名录校验）
-    ★ 幂等：两者都按日缓存，已有 summary / 已有映射 ⇒ 直接返回，不重复烧 token。
-    ★ 失败不抛（观察器素材缺一天不影响主链）。
-    """
-    try:
-        from app import jin10_tidy as jt
-        from app import jin10_stock_map as jsm
-        data = jt.load(None) or {}
-        d = str(data.get("date") or "")[:10]
-        if not d:
-            return "金十个股映射: 无金十汇总数据"
-        if not data.get("summary"):
-            rs = jt.summarize(d)
-            if not rs.get("ok"):
-                return f"金十个股映射: WARN 归纳失败 {str(rs.get('error'))[:60]}"
-        r = jsm.build(d)
-        if not r.get("ok"):
-            txt = f"金十个股映射: WARN {str(r.get('error'))[:70]}"
-        elif r.get("cached"):
-            txt = (f"金十个股映射: {d} 已有映射（{r.get('n_themes')} 条主线 / "
-                   f"{r.get('n_stocks')} 只），未重算")
-        else:
-            txt = (f"金十个股映射: {d} 主线 {r.get('n_themes')} 条 / 个股 "
-                   f"{r.get('n_stocks')} 只")
-            if r.get("dropped"):
-                txt += f" / 丢弃未校验代码 {r.get('dropped')} 个"
-        # ★ 自愈补跑：最近「已有 summary 但还没有映射」的日期（最多 2 天，避免一次烧太多 LLM；
-        #   例如某天 LLM JSON 不合法 / DB 抖动失败 ⇒ 次日日批自动补上）。
-        fixed = []
-        for md in jsm.missing_days(limit=2):
-            if md == d:
-                continue
-            rm = jsm.build(md)
-            if rm.get("ok") and not rm.get("cached"):
-                fixed.append(md)
-        if fixed:
-            txt += f" ｜ 补跑缺失日 {','.join(fixed)}"
-        return txt
-    except Exception as e:
-        return f"金十个股映射: WARN {str(e)[:70]}"
-
-
 def task_people_watch():
     """金十「人物讲话」抓取（2026-11-05，用户给的真实接口）。**纯素材采集**。
 
@@ -2246,12 +2196,6 @@ TASKS = {
     #     `category_id + date`（`/details?category_id=50029&date=...`），
     #     按 id 递增对新日期恒返回 null ⇒ 曾漏抓整批。详见模块文件头。
     "jin10_tidy": (task_jin10_tidy, "金十每日汇总（国内消息面素材）"),
-    # ★ 2026-12-20（用户："每天把当天 AI 解读做对应的个股映射"）：金十 AI 主线归纳 →
-    #   个股映射（按日落库 jin10_stock_map）。读 jin10_tidy 当日数据 ⇒ 必须排在其后。
-    #   缺归纳时先 summarize（LLM），再 build（LLM + 代码核验）；两者都按日缓存。
-    #   纯观察器素材，不进决策链；失败不抛。
-    "jin10_stock_map": (task_jin10_stock_map,
-                        "金十消息面 AI 解读 → 个股映射（观察器素材）"),
     # ★ 2026-11-05：金十「人物讲话」时间线。与 jin10_tidy 共用 x-token，
     #   **T+1 才更新**（编辑整理后发布），只补历史结构化，不当实时用。
     "people_watch": (task_people_watch, "金十人物讲话时间线（历史结构化素材）"),
@@ -2437,8 +2381,8 @@ DEFAULT_ORDER = ["backfill",
                 # ★ 2026-11-07：政策定调账本读 flash_news（scheduler 盘中已写）+
                 #   jin10_tidy（上面任务刚写）⇒ 必须排在 jin10_tidy 之后。
                 "policy_tone_watch",
-                # ★ 2026-12-20：金十 AI 解读→个股映射（读 jin10_tidy 的 summary，缺则先归纳）
-                "jin10_stock_map",
+                # ★ 2026-12-20：金十 AI 解读→个股映射已移到 scheduler 的
+                #   `jin10_stock_map_loop`（交易日 09:10 起），不再占用日批排单位。
                 # ★ 2026-10-30：滞胀档依赖 macro_daily 当日快照 ⇒ 排在消息面采集之后
                 "stagflation",
                 # ★ 2026-10-31：Thesis Tracker 证据快照（同依赖 macro_daily，紧排其后）

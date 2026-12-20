@@ -101,3 +101,42 @@ def test_prompt_has_readonly_guardrails():
     assert "不给买卖指令" in p
     assert "6 位" in p
     assert "宁缺勿错" in p
+
+
+def test_agg_handles_empty_and_win_rate():
+    assert jsm._agg([])["n"] == 0
+    a = jsm._agg([1.0, 2.0, 3.0, -1.0])
+    assert a["n"] == 4 and a["mean"] == 1.25
+    assert a["median"] == 2.0 and a["win_pct"] == 75.0
+    assert a["best"] == 3.0 and a["worst"] == -1.0
+
+
+def test_flat_stocks_keeps_theme_and_group():
+    maps = [{"date": "2026-12-18", "themes": [
+        {"title": "海南", "groups": [
+            {"name": "免税", "stocks": [{"code": "601888", "name": "中国中免", "note": "龙头"}]}]}]}]
+    out = jsm._flat_stocks(maps)
+    assert out == [{"date": "2026-12-18", "theme": "海南", "group": "免税",
+                    "code": "601888", "name": "中国中免", "note": "龙头", "industry": ""}]
+
+
+def test_ret_of_uses_mapping_day_open_as_base():
+    """09:10 处理 ⇒ 基准 = 映射日开盘；T+N 用第 N 个交易日的收盘。"""
+    cal = ["2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-22"]
+    prices = {"601919": {
+        "2026-12-16": {"open": 10.0, "close": 10.5},
+        "2026-12-17": {"open": 10.4, "close": 11.0},
+        "2026-12-18": {"open": 11.1, "close": 9.9},
+        "2026-12-19": {"open": 10.0, "close": 10.0},
+    }}
+    r = jsm._ret_of("601919", "2026-12-16", prices, cal)
+    assert r["base"] == 10.0 and r["base_date"] == "2026-12-16"
+    assert r["returns"]["0"] == 5.0
+    assert r["returns"]["1"] == 10.0
+    assert r["returns"]["3"] == 0.0          # T+3 = 12-19 收盘 10.0
+    assert "5" not in r["returns"]          # 未到期不编数字
+    assert r["series"][0]["pct"] == 5.0
+
+
+def test_ret_of_missing_price_returns_empty():
+    assert jsm._ret_of("000000", "2026-12-18", {}, ["2026-12-18"])["returns"] == {}

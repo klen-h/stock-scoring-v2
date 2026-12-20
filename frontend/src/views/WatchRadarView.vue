@@ -78,6 +78,12 @@
           :class="viewTab === 'rotation' ? 'bg-emerald-500/20 text-emerald-300 font-semibold' : 'text-muted hover:text-gray-200'">
           候选池 {{ rotTargets.length }}/{{ rotMax }}
         </button>
+        <!-- ★ 2026-12-20：金十消息映射（当日解读 → 个股），独立通道、**只展示前 N 只** -->
+        <button type="button" @click="viewTab = 'news'; loadNewsMap()"
+          class="px-3 py-1.5 text-xs transition-colors border-l border-border"
+          :class="viewTab === 'news' ? 'bg-sky-500/20 text-sky-300 font-semibold' : 'text-muted hover:text-gray-200'">
+          消息映射 {{ newsStocks.length }}/{{ newsCap }}
+        </button>
       </div>
       <span class="text-[10px] text-muted/70">
         手动∪持仓与候选池<b class="text-gray-300">名额独立</b> · 候选 T+{{ rotHold }} 到期自动移出
@@ -88,6 +94,40 @@
       </button>
     </div>
     <p v-if="rotMsg" class="text-[10px] text-muted">{{ rotMsg }}</p>
+
+    <!-- ★★ 2026-12-20：金十消息面 AI 解读 → 当日个股映射（数量上限，完整内容去独立页） -->
+    <div v-if="viewTab === 'news'" class="mt-2">
+      <div class="flex items-center gap-2 flex-wrap text-[11px] text-muted mb-2">
+        <span>数据日 <b class="text-gray-300 font-mono">{{ newsMap?.date || '—' }}</b></span>
+        <span v-if="newsMap?.fallback" class="text-amber-300/80">· 今日未生成，显示最近一期</span>
+        <span>共 {{ newsMap?.n_stocks || 0 }} 只，本页只展示前 {{ newsCap }} 只</span>
+        <router-link to="/jin10-map" class="ml-auto text-sky-300 hover:underline">查看全部 / 历史统计 →</router-link>
+      </div>
+      <div v-if="newsErr" class="text-[11px] text-rose-300 mb-2">{{ newsErr }}</div>
+      <div v-if="newsLoading" class="text-[11px] text-muted">加载中…</div>
+      <div v-else-if="!newsStocks.length"
+        class="bg-card border border-border rounded-lg p-8 text-center text-xs text-muted">
+        当日还没有消息映射（交易日 09:10 自动生成）
+      </div>
+      <div v-else class="md:columns-2 gap-3">
+        <div v-for="s in newsStocks" :key="s.code + s.theme"
+          class="bg-card border border-sky-500/25 rounded-lg p-2.5 mb-3 break-inside-avoid min-w-0">
+          <div class="flex items-center gap-2 flex-wrap text-xs">
+            <router-link :to="'/stock/' + s.code" class="font-bold hover:text-accent hover:underline">
+              <StockName :code="s.code" :name="s.name" />
+            </router-link>
+            <span class="text-[10px] text-muted font-mono">{{ s.code }}</span>
+            <span class="px-1.5 py-0.5 rounded text-[10px] border border-sky-500/30 text-sky-300/90">
+              {{ s.theme }}
+            </span>
+          </div>
+          <div v-if="s.group || s.note" class="text-[10px] text-muted mt-1 leading-relaxed">
+            {{ s.group }}<span v-if="s.group && s.note"> · </span>{{ s.note }}
+          </div>
+        </div>
+      </div>
+      <p class="text-[10px] text-muted/70 mt-2">AI 生成的主题关联，非投资建议；业务相关性未经核实。</p>
+    </div>
 
     <!-- ② 空态（仅「我的盯盘」） -->
     <div v-if="viewTab === 'main' && !loading && !(status.targets || []).length"
@@ -594,6 +634,8 @@ import {
   removeWatchRotation,
   } from '../api/modules/market'
 import { searchStock } from '../api/modules/stock'
+// ★ 2026-12-20：金十消息面 AI 解读 → 个股映射（当日 tab）
+import { getJin10StockMap } from '../api/modules/system'
 // ★ 2026-12-06（M3）：空态"从自选股导入"需要读自选清单
 import { getUserWatchlist } from '../api/modules/portfolio'
 // ★ 2026-12-06（H4 补漏）：本页也读市场状态，统一走共享缓存
@@ -623,7 +665,36 @@ const scanMsg = ref('')
 // ★★ 2026-12-13（用户："高置信候选自动加入盯盘，跟现在的区分开，切换 tab 查看"）：
 //   候选池是**独立通道** —— 名额独立（不挤占手动/持仓）、T+3 到期自动移出。
 //   ⚠️ 观察通道：回测仅 9 笔样本，不是买入推荐。
-const viewTab = ref('main')                 // 'main' | 'rotation'
+const viewTab = ref('main')                 // 'main' | 'rotation' | 'news'
+// ★ 2026-12-20：消息映射 tab —— **数量上限**（完整清单去 /jin10-map 独立页）
+const newsCap = 12
+const newsMap = ref(null)
+const newsLoading = ref(false)
+const newsErr = ref('')
+const newsStocks = computed(() => {
+  const out = []
+  for (const th of (newsMap.value?.themes || [])) {
+    for (const g of (th.groups || [])) {
+      for (const s of (g.stocks || [])) {
+        out.push({ ...s, theme: th.title, group: g.name })
+      }
+    }
+  }
+  return out.slice(0, newsCap)
+})
+async function loadNewsMap() {
+  newsLoading.value = true
+  newsErr.value = ''
+  try {
+    const r = await getJin10StockMap()
+    newsMap.value = r.data || null
+  } catch {
+    newsErr.value = '消息映射加载失败'
+    newsMap.value = null
+  } finally {
+    newsLoading.value = false
+  }
+}
 const rotOpen = ref({})                     // 候选卡**收起**状态：key 不存在 = 默认展开（与个股卡一致）
 const rotTargets = computed(() => (status.value.rotation && status.value.rotation.targets) || [])
 const rotMax = computed(() => (status.value.rotation && status.value.rotation.max) || 15)

@@ -353,11 +353,15 @@
   `jin10_stock_map`（2026-12-20：金十 AI 主线归纳 → 个股映射；见下条）。
 - **金十消息面**：原文 `jin10_tidy_news`（6 栏）；AI 主线归纳存 `jin10_tidy_meta` 的
   `key='summary:<date>'`（**此前只有点按钮才生成**，日批只 compute 原文）。
-  **2026-12-20 起** 日批 `task_jin10_stock_map` 每天自动确保「归纳 + 映射」都在：
-  `jin10_stock_map`（date PK，themes_json：主线→细分方向→个股 code/name/industry/note），
-  LLM 输出逐只对照 `stock_industry`（5932 只）校验——名称命中优先修代码、名实不符/不存在直接丢弃计数；
-  JSON 非法重试 1 次、`missing_days` 自愈补最近缺失日。API `GET /system/jin10-stock-map`、
-  `POST /system/jin10-stock-map/refresh`；工作台观察器「金十消息面」块展示。
+  **2026-12-20 起** 交易日 **09:10** `flash/scheduler.py::jin10_stock_map_loop` 处理
+  （窗口 09:10-11:30，`is_trading_day` + `schedule_state` 幂等；**已从日批移除**）：
+  compute → summarize → build → 补 1 个缺失日；`jin10_stock_map` 表（date PK，themes_json：
+  主线→细分方向→个股 code/name/industry/note）。LLM 输出逐只对照 `stock_industry`
+  （5932 只）校验——名称命中优先修代码、名实不符/不存在直接丢弃计数；JSON 非法重试 1 次。
+  API：`GET /system/jin10-stock-map`、`POST /refresh`、`GET /stats?days=`、`GET /detail?date=`。
+  前端：工作台观察器「金十消息面」块 + **个股盯盘第三 Tab「消息映射」（上限 12 只）** +
+  独立页 `/jin10-map`（App.vue「市场 → 消息映射」；历史查询 + 走势统计）。
+  统计口径：基准 = **映射日开盘价**（09:10 可知），T+0/1/3/5/10 收盘收益，描述性、未扣成本、无显著性检验。
   ⚠️ 业务相关性是 AI 判断（弱模型会错，如 12-18 把泰格医药列进核医疗）⇒ disclaimer 必须展示。
 - **`pick_signals.py`** = 选股台账（PK `(date,code,source)`；source `rotation_high_conf`/`build_plan`/`manual`；
   影子 entry=次日开盘 + t1/t3/t5；`adopted` 重跑不被冲掉；`compare()` 样本<5 标 `thin`）。

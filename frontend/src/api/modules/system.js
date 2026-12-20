@@ -291,6 +291,11 @@ export const getJin10StockMap = (date) =>
 export const refreshJin10StockMap = (date, force = true) =>
   http.post('/system/jin10-stock-map/refresh', null,
     { params: { date, force }, timeout: 180000 })
+// ★ 2026-12-20：历史查询 + 跟踪个股走势统计（独立研究页用）
+export const getJin10MapStats = (days = 30) =>
+  http.get('/system/jin10-stock-map/stats', { params: { days }, timeout: 60000 })
+export const getJin10MapDetail = (date) =>
+  http.get('/system/jin10-stock-map/detail', { params: { date }, timeout: 60000 })
 // ★ 2026-10-30：组合风险档（滞胀交易状态位）—— 只标注，不覆盖宏观分
 
 export const getStagflation = (date) => http.get('/system/stagflation', { params: { date }, timeout: 30000 })

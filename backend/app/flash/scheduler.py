@@ -822,6 +822,76 @@ async def trader_brief_premarket_loop():
         await asyncio.sleep(120)
 
 
+# ── 金十消息面 AI 解读 → 个股映射（交易日 09:10 起）──
+# 2026-12-20 用户："在开盘日 9:10 开始处理消息（而非在日批阶段）"。
+# 9:05 金十「A股盘前」才发布 ⇒ 9:10 抓当天第一批汇总，归纳 + 映射各 1 次 LLM。
+# 窗口放宽到 11:30（与盘前简报同款：本机不保证 9:10 一定开机），用 schedule_state 跨重启幂等。
+JIN10_MAP_WINDOW = (550, 690)      # 北京时间 09:10-11:30
+_jin10_map_try = {"ts": 0.0, "n": 0}
+
+
+def _run_jin10_stock_map(day: str, days: int = 7) -> dict:
+    """同步：抓汇总 → 当日归纳 → 个股映射（to_thread 里跑，不阻塞事件循环）。"""
+    from app import jin10_tidy as jt
+    from app import jin10_stock_map as jsm
+    cr = jt.compute(days=days)
+    if cr.get("error") and not cr.get("saved"):
+        return {"ok": False, "error": str(cr.get("error"))[:80]}
+    data = jt.load(day) or {}
+    if str(data.get("date") or "")[:10] != day:
+        return {"ok": False, "error": "当日汇总尚未发布（不拿前一日冒充）"}
+    if not data.get("summary"):
+        sm = jt.summarize(day)
+        if not sm.get("ok"):
+            return {"ok": False, "error": f"AI 解读失败: {sm.get('error')}"}
+    mp = jsm.build(day)
+    if not mp.get("ok"):
+        return {"ok": False, "error": f"个股映射失败: {mp.get('error')}"}
+    # ★ 自愈补跑（原日批任务已移除）：顺带补 1 个「有解读但没映射」的最近日期，
+    #   每次最多 1 天，避免一次烧太多 LLM。
+    try:
+        for md in jsm.missing_days(limit=1):
+            if md != day:
+                jsm.build(md)
+    except Exception as e:
+        print(f"[scheduler] 金十映射补跑失败（忽略）: {str(e)[:70]}")
+    return {"ok": True, "themes": mp.get("n_themes"), "stocks": mp.get("n_stocks"),
+            "dropped": mp.get("dropped"), "cached": mp.get("cached")}
+
+
+async def jin10_stock_map_loop():
+    """交易日盘前生成当日「解读→个股映射」；失败不标记完成、窗口内 10 分钟后重试。"""
+    while True:
+        try:
+            now = rules.beijing_now()
+            t = now.hour * 60 + now.minute
+            if (rules.is_trading_day(now)
+                    and JIN10_MAP_WINDOW[0] <= t < JIN10_MAP_WINDOW[1]
+                    and not store.is_schedule_done("jin10_stock_map")):
+                st = _jin10_map_try
+                if st["n"] and now.timestamp() - st["ts"] < RETRY_INTERVAL_SEC:
+                    await asyncio.sleep(120)
+                    continue
+                st["n"] += 1
+                st["ts"] = now.timestamp()
+                attempt = st["n"]
+                day = now.strftime("%Y-%m-%d")
+                # 首次全 7 天窗口（补断档）；重试只抓最近 2 天（省请求）
+                r = await asyncio.to_thread(
+                    _run_jin10_stock_map, day, 7 if attempt == 1 else 2)
+                if r.get("ok"):
+                    store.mark_schedule_done("jin10_stock_map", day)
+                    st.update({"n": 0, "ts": 0.0})
+                    print(f"[scheduler] 金十消息映射 {day} 已生成："
+                          f"{r.get('themes')} 条主线 / {r.get('stocks')} 只"
+                          f"（第 {attempt} 次、缓存={r.get('cached')}）")
+                else:
+                    print(f"[scheduler] 金十消息映射未成功（第 {attempt} 次）: {r.get('error')}")
+        except Exception as e:
+            print(f"[scheduler] 金十消息映射失败: {str(e)[:80]}")
+        await asyncio.sleep(120)
+
+
 # ── 矛盾扫描引擎（收盘后 15:35 扫描，15:40 生成报告）──
 CONTRADICTION_SCAN_WINDOW = (935, 1440)   # 15:35-23:59
 CONTRADICTION_REPORT_WINDOW = (940, 1440) # 15:40-23:59
@@ -3694,6 +3764,9 @@ async def start():
              asyncio.create_task(daily_report_loop()),
              # ★ 2026-09-12：盘前决策简报（9:10-11:30）——同为 LLM 叙事类
              asyncio.create_task(trader_brief_premarket_loop()),
+             # ★ 2026-12-20：交易日内 09:10 起处理金十消息 → 归纳 → 个股映射
+             #   （与盘前简报同窗口、同 schedule_state 幂等；已从日批移除）
+             asyncio.create_task(jin10_stock_map_loop()),
              # ── 以下均为重/耗时任务：只读模式（RENDER_READ_ONLY=1）下全部关闭 ──
              # ★ 2026-09-19：**macro_daily 是只读模式下的唯一例外**（覆盖上一行的说明）——
              #   它是「工作日 08:55-13:00 **早盘前**锁定当日宏观方向分」的快照，而日批的

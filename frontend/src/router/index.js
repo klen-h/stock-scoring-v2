@@ -17,6 +17,8 @@ const routes = [
   { path: '/rotation', name: 'TopicRotation', component: () => import('../views/TopicRotation.vue') },
   // ★ 2026-12-13：市场热点追踪（热点时间线 × 前兆快讯；纯观察器，不进决策链）
   { path: '/hotspot-tracking', name: 'HotspotTracking', component: () => import('../views/HotspotTracking.vue') },
+  // ★ 2026-12-20：每日「AI 解读 → 个股映射」研究台（历史查询 + 走势统计）
+  { path: '/jin10-map', name: 'Jin10Map', component: () => import('../views/Jin10MapView.vue') },
   { path: '/stock/:code', name: 'StockDetail', component: () => import('../views/StockDetail.vue') },
   { path: '/score', name: 'ScoreRank', component: () => import('../views/ScoreRank.vue') },
   { path: '/screener', name: 'Screener', component: () => import('../views/Screener.vue') },
