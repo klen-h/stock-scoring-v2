@@ -1654,8 +1654,11 @@ def status(day: str = None) -> Dict:
     _news_cap = {"active": len(_news_all), "shown": min(len(_news_all), NEWS_MAX),
                  "hidden": max(0, len(_news_all) - NEWS_MAX), "max": NEWS_MAX}
     # ★ 2026-11-29：关键位一次批量取（原每只 1 次往返，远程库上 N 只 = N×0.5s 纯等待）
+    # ★ 2026-12-20：消息映射也进入「直接盯盘」⇒ 关键位批量必须带上 news 代码（否则卡片无撑/阻）
     lv_map = get_levels_batch(
-        [str(t.get("code")) for t in targets] + [str(r.get("code")) for r in rot], d)
+        [str(t.get("code")) for t in targets]
+        + [str(r.get("code")) for r in rot]
+        + [str(n.get("code")) for n in news], d)
     out = []
     for t in targets:
         code = str(t.get("code"))
@@ -1675,7 +1678,15 @@ def status(day: str = None) -> Dict:
                         "resistance": lv.get("resistance"),
                         "s_src": lv.get("s_src"), "r_src": lv.get("r_src")})
     # ★ 2026-12-20：消息映射候选池 targets（带「消息映射」/方向/主线标记 + 到期）
-    news_out = [dict(n) for n in news]
+    # ★ 同日：与手动/题材卡一样下发撑/阻（WatchChartPane 画线 + 已突破/已跌破/距关键位）
+    news_out = []
+    for n in news:
+        code = str(n.get("code"))
+        lv = lv_map.get(code) or {}
+        news_out.append({**n,
+                         "support": lv.get("support"),
+                         "resistance": lv.get("resistance"),
+                         "s_src": lv.get("s_src"), "r_src": lv.get("r_src")})
     _news_date = max((x.get("signal_date") or "" for x in news_out), default="")
     try:
         logs = [dict(r) for r in (db.fetch(

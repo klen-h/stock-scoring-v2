@@ -289,6 +289,27 @@ def test_status_dedupes_manual_before_cap_for_both_pools(monkeypatch):
     assert all(x["support"] is None and x["resistance"] is None for x in rot["targets"])
 
 
+def test_status_enriches_news_levels_for_direct_watch(monkeypatch):
+    """消息映射也直接盯盘：status 必须把 news 代码送入关键位批量，并回填 support/resistance。"""
+    monkeypatch.setattr(wr, "list_targets", lambda: [])
+    monkeypatch.setattr(wr, "rotation_targets", lambda d=None: [])
+    seen = {}
+
+    def fake_levels(codes, d):
+        seen["codes"] = [str(c) for c in codes]
+        return {"990101": {"support": 9.5, "resistance": 10.5,
+                           "s_src": "min(昨收,近5日低)", "r_src": "昨收"}}
+    monkeypatch.setattr(wr, "get_levels_batch", fake_levels)
+    monkeypatch.setattr(wr, "position_guide", lambda codes=None: None)
+    _put_news(DAY, "990101", priority=100.0, theme="固态电池", direction="利好")
+    wr._STATUS_CACHE.update({"ts": 0.0, "key": "", "data": None})
+    res = wr.status(DAY)
+    assert "990101" in seen["codes"]
+    tgt = res["news"]["targets"][0]
+    assert tgt["resistance"] == 10.5 and tgt["support"] == 9.5
+    assert tgt["r_src"] == "昨收" and tgt["s_src"] == "min(昨收,近5日低)"
+
+
 # ───────────────────────── scan_once：来源去重 + 推送标记 ─────────────────────────
 def test_scan_once_source_dedupe_and_push_tags(monkeypatch):
     from app import tencent
