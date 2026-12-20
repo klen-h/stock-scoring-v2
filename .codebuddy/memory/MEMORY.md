@@ -392,6 +392,13 @@
 - **候选策略实验台（只读页）**：`GET /api/candidate-lab/shadow|paper`（`routers/candidate_lab.py`，
   挂鉴权、只读无外呼）；前端 `/candidate-lab`（`CandidateLabView.vue`，选股组「候选策略实验」）：
   P1 影子台账表（冻结判据/结论/说明）+ P2 纸面账户与持仓，空状态说明 GO 门槛。
+- **`jin10_map_lab.py`**（2026-12-20）= 消息映射股策略筛选/回测研究（只读；CLI `scripts/jin10_map_lab.py`）：
+  映射日 D 09:10 盘前 → D 开盘入场；过滤 ST/停牌/一字涨停；主口径 T+1（D 收），敏感性 T+3/T+5；
+  100 万等权、成本 0.30%。判定：历史初筛 已平≥30/胜率≥55%/PF≥1.1/均>0/周期≥30日；
+  映射回测 样本≥30 且≥6 日；PASS 胜率≥55%&PF≥1.1&跑赢全买≥5pp；NEAR 胜率≥50%&PF≥1.2&跑赢两基准。
+  当前样本仅 8 映射日/141 股票日（T+1 完整 8 日、T+3 6 日、T+5 4 日）。
+  ⚠️ 东财/腾讯会被限流（RemoteDisconnected / 501），`load_klines` 降级新浪日线（与 DB 价一致）；
+  随机基准用 20 组固定种子均值（单 seed 会抽到运气组合）。
 - **`pick_signals.py`** = 选股台账（PK `(date,code,source)`；source `rotation_high_conf`/`build_plan`/`manual`；
   影子 entry=次日开盘 + t1/t3/t5；`adopted` 重跑不被冲掉；`compare()` 样本<5 标 `thin`）。
   ⚠️ 两条链是"同一台账横向对比"，**不是"候选池喂给建仓计划"**。
