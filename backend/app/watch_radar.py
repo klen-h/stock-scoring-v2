@@ -67,6 +67,10 @@ _T_LOG = "watch_signal_log"
 #   理由（实测）：手动清单 20 只已满，其中 5 只就是候选池的票，持仓被挤到 0 只。
 #   候选是**事件型**（T+3 到期即失效）/ 手动是**长期型**，混在一起必然互相挤占。
 _T_ROTATION = "watch_rotation"
+# ★ 2026-12-20（用户："对消息映射的个股添加标记，类似题材轮动的候选池一样"）：
+#   金十消息映射独立候选池（T+3 到期、独立名额、可移除/移入手动、进扫描与推送）。
+#   与题材候选池一样不挤占手动/持仓名额，但两者是不同通道。
+_T_NEWS = "watch_news"
 _BJ = timezone(timedelta(hours=8))
 _READY = False
 # 清单短缓存（★ 2026-11-29）：`list_targets()` 要查两张表（远程库单次往返 0.3~0.9s），
@@ -84,6 +88,9 @@ MAX_CODES = max(1, min(30, int(os.environ.get("WATCH_MAX_CODES") or 30)))
 ROTATION_MAX = max(1, min(20, int(os.environ.get("WATCH_ROTATION_MAX") or 15)))
 # 候选有效期：信号日 + N 个**交易日**（回测口径 T+3）
 ROTATION_HOLD_DAYS = max(1, min(10, int(os.environ.get("WATCH_ROTATION_HOLD") or 3)))
+# 消息映射候选池（独立名额，展示/扫描上限；库内保留当日全部映射记录）
+NEWS_MAX = max(1, min(20, int(os.environ.get("WATCH_NEWS_MAX") or 15)))
+NEWS_HOLD_DAYS = max(1, min(10, int(os.environ.get("WATCH_NEWS_HOLD") or 3)))
 PUSH_ENABLED = (os.environ.get("WATCH_RADAR_PUSH") or "1").strip() != "0"
 CHECK_INTERVAL = max(30, int(os.environ.get("WATCH_RADAR_INTERVAL_SEC") or 60))
 
@@ -162,6 +169,16 @@ def ensure_tables() -> None:
             db.execute(f"ALTER TABLE {_T_ROTATION} ADD COLUMN removed INTEGER DEFAULT 0")
         except Exception as e:
             print(f"[watch-radar] add column removed failed: {str(e)[:70]}")   # ASCII
+    # ★ 2026-12-20：消息映射候选池（标记字段：theme/direction/group_name/reason/tags）。
+    db.execute(f"""
+        CREATE TABLE IF NOT EXISTS {_T_NEWS} (
+            date TEXT, code TEXT, name TEXT,
+            theme TEXT, direction TEXT, group_name TEXT, industry TEXT, note TEXT,
+            reason TEXT, priority REAL, expire_date TEXT,
+            removed INTEGER DEFAULT 0, created_at TEXT,
+            PRIMARY KEY (date, code)
+        )
+    """)
     _READY = True
 
 
@@ -244,16 +261,8 @@ def _future_trading_days(day: str, n: int) -> List[str]:
         return []
 
 
-def _expire_date(day: str) -> str:
-    """到期日 = 信号日**之后**第 ROTATION_HOLD_DAYS 个交易日（T+3 收盘口径）。
-
-    ★★ 2026-12-15 修（用户："002277 到期应该是 12-17 而不是 12-20"）：
-      旧实现用 `backtest_prices` 里**未来日期**去数；最新交易日之后还没落库 ⇒ 数不够
-      ⇒ 退回 `+ HOLD_DAYS*2 自然日`（12-14 + 6 = 12-20，**是周日**）。
-      而且 `ds[HOLD-1]` 含信号日本身 ⇒ 实际是 T+2，少一天。
-      ⇒ 改为用**交易日历**直接往后数（不依赖日线是否已落库）。
-      核验：12-14 → 12-17（12-15/16/17）；12-11 → 12-16（12-14/15/16）。
-    """
+def _expire_date_n(day: str, hold_days: int) -> str:
+    """到期日 = 信号日**之后**第 hold_days 个交易日。"""
     try:
         base = datetime.strptime(str(day)[:10], "%Y-%m-%d")
     except (ValueError, TypeError):
@@ -269,9 +278,22 @@ def _expire_date(day: str) -> str:
             ok = d.weekday() < 5
         if ok:
             cnt += 1
-            if cnt >= ROTATION_HOLD_DAYS:
+            if cnt >= max(1, int(hold_days)):
                 break
     return d.strftime("%Y-%m-%d")
+
+
+def _expire_date(day: str) -> str:
+    """到期日 = 信号日**之后**第 ROTATION_HOLD_DAYS 个交易日（T+3 收盘口径）。
+
+    ★★ 2026-12-15 修（用户："002277 到期应该是 12-17 而不是 12-20"）：
+      旧实现用 `backtest_prices` 里**未来日期**去数；最新交易日之后还没落库 ⇒ 数不够
+      ⇒ 退回 `+ HOLD_DAYS*2 自然日`（12-14 + 6 = 12-20，**是周日**）。
+      而且 `ds[HOLD-1]` 含信号日本身 ⇒ 实际是 T+2，少一天。
+      ⇒ 改为用**交易日历**直接往后数（不依赖日线是否已落库）。
+      核验：12-14 → 12-17（12-15/16/17）；12-11 → 12-16（12-14/15/16）。
+    """
+    return _expire_date_n(day, ROTATION_HOLD_DAYS)
 
 
 def _resolve_rotation_day(day: str = None) -> str:
@@ -476,6 +498,169 @@ def remove_rotation(code: str) -> Dict:
         return {"ok": True, "code": c, "n": n}
     except Exception as e:
         print(f"[watch-radar] remove rotation {c} failed: {str(e)[:70]}")   # ASCII
+        return {"ok": False, "error": str(e)[:70]}
+
+
+# ─────────────────── 消息映射候选池（★ 2026-12-20）───────────────────
+def flatten_news_map(mp: Dict) -> List[Dict]:
+    """把 `jin10_stock_map.load()` 的 themes 拍平成带标记的候选股（按 code 去重）。
+
+    标记口径（"类似题材轮动的候选池一样"）：
+      · `reason` = "消息映射"（主徽标）
+      · `theme` / `direction` / `group_name` / `note` 保留 AI 主线与要点
+      · `priority` 按主线/分组出现顺序（越靠前越高），用于排序
+    """
+    out: List[Dict] = []
+    seen = set()
+    for ti, th in enumerate(mp.get("themes") or []):
+        title = str(th.get("title") or "").strip()
+        direction = str(th.get("direction") or "").strip()
+        for gi, g in enumerate(th.get("groups") or []):
+            gname = str(g.get("name") or "").strip()
+            for s in (g.get("stocks") or []):
+                c = str(s.get("code") or "").strip()[:6]
+                if len(c) != 6 or not c.isdigit() or c in seen:
+                    continue
+                seen.add(c)
+                out.append({
+                    "code": c, "name": str(s.get("name") or c),
+                    "theme": title, "direction": direction,
+                    "group_name": gname,
+                    "industry": str(s.get("industry") or ""),
+                    "note": str(s.get("note") or ""),
+                    "reason": "消息映射",
+                    "priority": round(100.0 - ti * 10.0 - gi * 0.1, 2),
+                })
+    return out
+
+
+def sync_news(day: str = None) -> Dict:
+    """把某日金十消息映射写入消息映射候选池（按 date+code 幂等，可反复跑）。
+
+    与 `sync_rotation` 同纪律：独立通道（不挤占手动/持仓名额）、T+3 到期自动移出、
+    用户移除软删除（同日重跑不复活）；由交易日 09:10 生产映射成功后自动调用。
+    """
+    ensure_tables()
+    req = str(day)[:10] if day else ""
+    try:
+        from app import jin10_stock_map as jsm
+        mp = jsm.load(day)
+    except Exception as e:
+        print(f"[watch-radar] news load mapping failed: {str(e)[:70]}")
+        return {"ok": False, "error": f"读取消息映射失败: {str(e)[:70]}"}
+    d = str(mp.get("date") or req)[:10]
+    if not d or not (mp.get("themes") or []):
+        return {"ok": True, "date": d, "stored": 0,
+                "note": (mp.get("note") or "当日无消息映射")[:100]}
+    items = flatten_news_map(mp)
+    if not items:
+        return {"ok": True, "date": d, "stored": 0, "note": "当日消息映射为空"}
+    exp = _expire_date_n(d, NEWS_HOLD_DAYS)
+    stored = 0
+    for x in items:
+        try:
+            _old = db.fetch_one(
+                f"SELECT removed FROM {_T_NEWS} WHERE date=%s AND code=%s",
+                (d, x["code"])) or {}
+            db.upsert(_T_NEWS, {
+                "date": d, "code": x["code"], "name": x["name"],
+                "theme": x["theme"], "direction": x["direction"],
+                "group_name": x["group_name"], "industry": x["industry"],
+                "note": x["note"], "reason": x["reason"],
+                "priority": float(x["priority"]), "expire_date": exp,
+                "removed": int(_old.get("removed") or 0),
+                "created_at": _now(),
+            }, ["date", "code"])
+            stored += 1
+        except Exception as e:
+            print(f"[watch-radar] news upsert {x['code']} failed: {str(e)[:60]}")
+    _keep = [x["code"] for x in items]
+    if _keep:
+        try:
+            ph = ",".join(["%s"] * len(_keep))
+            db.execute(f"DELETE FROM {_T_NEWS} WHERE date=%s AND code NOT IN ({ph})",
+                       tuple([d] + _keep))
+        except Exception as e:
+            print(f"[watch-radar] prune news failed: {str(e)[:70]}")
+    _TARGET_CACHE.update({"ts": 0.0, "data": []})
+    _STATUS_CACHE.update({"ts": 0.0, "key": "", "data": None})
+    note = str(mp.get("note") or "")
+    if mp.get("fallback"):
+        note = f"请求日 {req or d} 无映射，按最近映射日 {d} 同步；" + note
+    return {"ok": True, "date": d, "requested_date": req,
+            "shifted": bool(mp.get("fallback")), "expire_date": exp,
+            "stored": stored, "n_mapped": len(items), "note": note[:160]}
+
+
+def _news_rows(day: str = None) -> List[Dict]:
+    """有效消息映射候选池全量（expire_date >= day、排除已移除；同票取最新映射日）。"""
+    ensure_tables()
+    d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
+    try:
+        rows = db.fetch(
+            f"SELECT * FROM {_T_NEWS} WHERE expire_date >= %s "
+            f"AND COALESCE(removed, 0) = 0 ORDER BY date DESC, priority DESC, code ASC",
+            (d,)) or []
+    except Exception as e:
+        print(f"[watch-radar] news read failed: {str(e)[:70]}")
+        return []
+    out: List[Dict] = []
+    seen = set()
+    for r in rows:
+        c = str(r.get("code") or "").strip()[:6]
+        if not c or c in seen:
+            continue
+        seen.add(c)
+        direction = str(r.get("direction") or "")
+        theme = str(r.get("theme") or "")
+        tags = ["消息映射"]
+        if direction:
+            tags.append(direction)
+        if theme:
+            tags.append(theme)
+        out.append({
+            "code": c, "name": r.get("name") or "",
+            "theme": theme, "direction": direction,
+            "group": r.get("group_name") or "",
+            "industry": r.get("industry") or "",
+            "note": r.get("note") or "",
+            "reason": r.get("reason") or "消息映射",
+            "tags": tags,
+            "priority": float(r.get("priority") or 0),
+            "signal_date": str(r.get("date") or "")[:10],
+            "expire_date": str(r.get("expire_date") or "")[:10],
+            "source": "news",
+        })
+    # 最新映射日优先，其次按主线/分组顺序
+    out.sort(key=lambda x: (x["signal_date"], x["priority"]), reverse=True)
+    return out
+
+
+def news_targets(day: str = None) -> List[Dict]:
+    """当日有效的消息映射候选（expand_date >= 当天；最多 NEWS_MAX 只）。"""
+    return _news_rows(day)[:NEWS_MAX]
+
+
+def news_capacity(day: str = None) -> Dict:
+    """消息映射候选池容量（超过上限时的文字提示；全量见 /jin10-map）。"""
+    n = len(_news_rows(day))
+    return {"active": n, "shown": min(n, NEWS_MAX),
+            "hidden": max(0, n - NEWS_MAX), "max": NEWS_MAX}
+
+
+def remove_news(code: str) -> Dict:
+    """从消息映射候选池移除（软删除 removed=1，同日重跑不复活；新映射日重新入池）。"""
+    ensure_tables()
+    c = str(code or "").strip()[:6]
+    if not c:
+        return {"ok": False, "error": "code required"}
+    try:
+        n = int(db.execute(f"UPDATE {_T_NEWS} SET removed=1 WHERE code=%s", (c,)) or 0)
+        _TARGET_CACHE.update({"ts": 0.0, "data": []})
+        _STATUS_CACHE.update({"ts": 0.0, "key": "", "data": None})
+        return {"ok": True, "code": c, "n": n}
+    except Exception as e:
+        print(f"[watch-radar] remove news {c} failed: {str(e)[:70]}")
         return {"ok": False, "error": str(e)[:70]}
 
 
@@ -724,17 +909,23 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
     d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
     targets = list_targets()
     rot = rotation_targets(d)
-    if not targets and not rot:
+    news = news_targets(d)
+    if not targets and not rot and not news:
         return {"ok": True, "n": 0, "signals": [], "note": "盯盘清单为空"}
     # 候选池里已在手动清单的票不重复扫（手动项优先，避免同票两条信号）
     _seen = {str(t.get("code")) for t in targets}
     rot_new = [r for r in rot if str(r.get("code")) not in _seen]
+    _seen.update(str(r.get("code")) for r in rot_new)
+    news_new = [n for n in news if str(n.get("code")) not in _seen]
     codes = [str(t["code"]) for t in targets][:MAX_CODES]
     codes += [str(r["code"]) for r in rot_new][:ROTATION_MAX]
-    # 来源标记：rotation 的票在推送里要写明，否则用户会以为是自己加的
+    codes += [str(n["code"]) for n in news_new][:NEWS_MAX]
+    # 来源标记：候选池的票在推送里要写明，否则用户会以为是自己加的
     _src = {str(t.get("code")): (t.get("source") or "manual") for t in targets}
     _src.update({str(r["code"]): "rotation" for r in rot_new})
+    _src.update({str(n["code"]): "news" for n in news_new})
     _rot_map = {str(r["code"]): r for r in rot_new}
+    _news_map = {str(n["code"]): n for n in news_new}
 
     from app import tencent
     depth = tencent.get_depth_batch(codes)
@@ -768,15 +959,23 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
         S = lv.get("support") or 0
 
         _rot = _rot_map.get(code) or {}
+        _news = _news_map.get(code) or {}
         base = {"code": code, "name": q.get("name") or "",
                 "price": price, "prev_close": prev,
                 "resistance": R, "support": S,
                 # ★ 2026-12-13：来源标记 —— 推送/前端必须能分清"我加的"与"候选池的"
                 "tag": _src.get(code) or "manual",
-                "plate": _rot.get("plate"), "stage": _rot.get("stage"),
-                "phase": _rot.get("phase"), "reason": _rot.get("reason"),
-                "signal_date": _rot.get("signal_date"),
-                "expire_date": _rot.get("expire_date"),
+                "plate": _rot.get("plate") or (_news.get("theme") or ""),
+                "stage": _rot.get("stage"),
+                "phase": _rot.get("phase"),
+                "reason": _rot.get("reason") or _news.get("reason"),
+                # ★ 2026-12-20：消息映射候选池的标记（方向/主线/分组）
+                "theme": _news.get("theme") or _rot.get("plate") or "",
+                "direction": _news.get("direction") or "",
+                "group": _news.get("group") or "",
+                "tags": _news.get("tags") or [],
+                "signal_date": _rot.get("signal_date") or _news.get("signal_date"),
+                "expire_date": _rot.get("expire_date") or _news.get("expire_date"),
                 # ★ 2026-11-29（情报行）：均价/涨跌停一并下发，前端「关键价位」悬浮卡用
                 "avg_price": q.get("avg_price"),
                 "limit_up": q.get("limit_up"), "limit_down": q.get("limit_down"),
@@ -1380,6 +1579,9 @@ def format_push(signals: List[Dict], comment: str = "") -> str:
         #   理由（启动/吸筹）比题材名更能回答"它为什么在池里"，优先展示。
         if s.get("tag") == "rotation":
             _tag += "  `候选·%s`" % (s.get("reason") or s.get("plate") or "题材池")
+        if s.get("tag") == "news":
+            _tag += "  `候选·消息映射%s`" % (
+                ("·" + str(s.get("theme"))) if s.get("theme") else "")
         lines.append("- **%s %s**  %s%s"
                      % (s.get("name") or "", s.get("code") or "",
                         ICON.get(s.get("kind"), s.get("kind")), _tag))
@@ -1392,6 +1594,9 @@ def format_push(signals: List[Dict], comment: str = "") -> str:
     if any(s.get("tag") == "rotation" for s in signals):
         lines.append("📌 「候选」= 题材轮动高置信名单（T+3 到期自动移出，回测仅 9 笔样本），"
                      "只是多盯几只，不是买入推荐。")
+    if any(s.get("tag") == "news" for s in signals):
+        lines.append("📌 「候选·消息映射」= 当日金十消息面 AI 解读映射个股（T+3 到期自动移出），"
+                     "观察素材，不是买入推荐。")
     return "\n".join(lines)
 
 
@@ -1420,9 +1625,15 @@ def status(day: str = None) -> Dict:
     # ★ 2026-12-15：容量（供"超过 15 只"的文字提示）—— 按全量去重后的候选数算
     _rot_cap = {"active": len(_rot_all), "shown": min(len(_rot_all), ROTATION_MAX),
                 "hidden": max(0, len(_rot_all) - ROTATION_MAX), "max": ROTATION_MAX}
+    # ★ 2026-12-20：消息映射候选池（独立通道，T+3 到期；带「消息映射+方向+主线」标记）
+    _news_all = _news_rows(d)
+    news = _news_all[:NEWS_MAX]
+    _news_cap = {"active": len(_news_all), "shown": min(len(_news_all), NEWS_MAX),
+                 "hidden": max(0, len(_news_all) - NEWS_MAX), "max": NEWS_MAX}
     # 已在手动清单里的候选票不再重复列出（手动项优先）
     _seen_codes = {str(t.get("code")) for t in targets}
     rot = [r for r in rot if str(r.get("code")) not in _seen_codes]
+    news = [n for n in news if str(n.get("code")) not in _seen_codes]
     # ★ 2026-11-29：关键位一次批量取（原每只 1 次往返，远程库上 N 只 = N×0.5s 纯等待）
     lv_map = get_levels_batch(
         [str(t.get("code")) for t in targets] + [str(r.get("code")) for r in rot], d)
@@ -1444,6 +1655,9 @@ def status(day: str = None) -> Dict:
                         "support": lv.get("support"),
                         "resistance": lv.get("resistance"),
                         "s_src": lv.get("s_src"), "r_src": lv.get("r_src")})
+    # ★ 2026-12-20：消息映射候选池 targets（带「消息映射」/方向/主线标记 + 到期）
+    news_out = [dict(n) for n in news]
+    _news_date = max((x.get("signal_date") or "" for x in news_out), default="")
     try:
         logs = [dict(r) for r in (db.fetch(
             f"SELECT * FROM {_T_LOG} WHERE date=%s ORDER BY pushed_at DESC", (d,)) or [])]
@@ -1475,6 +1689,10 @@ def status(day: str = None) -> Dict:
            "rotation": {"max": ROTATION_MAX, "n": len(rot_out),
                         "hold_days": ROTATION_HOLD_DAYS, "targets": rot_out,
                         "capacity": _rot_cap},
+           # ★ 2026-12-20：消息映射候选池（标记：消息映射+方向+主线；T+3 到期）
+           "news": {"max": NEWS_MAX, "n": len(news_out), "date": _news_date,
+                    "hold_days": NEWS_HOLD_DAYS, "targets": news_out,
+                    "capacity": _news_cap},
            # ★ 仓位管理指导（A 主力根据 / B 不追高 / C 市况 → 档位）
            "position": _pos,
            "rules": {
@@ -1516,6 +1734,11 @@ def _cached_targets() -> List[Dict]:
         t = t + [r for r in rotation_targets() if str(r.get("code")) not in seen]
     except Exception as e:
         print(f"[watch-radar] rotation merge for quotes failed: {str(e)[:60]}")
+    try:
+        seen2 = {str(x.get("code")) for x in t}
+        t = t + [r for r in news_targets() if str(r.get("code")) not in seen2]
+    except Exception as e:
+        print(f"[watch-radar] news merge for quotes failed: {str(e)[:60]}")
     _TARGET_CACHE.update({"ts": now, "data": t})
     return t
 

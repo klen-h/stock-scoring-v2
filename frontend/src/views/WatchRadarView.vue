@@ -78,54 +78,96 @@
           :class="viewTab === 'rotation' ? 'bg-emerald-500/20 text-emerald-300 font-semibold' : 'text-muted hover:text-gray-200'">
           候选池 {{ rotTargets.length }}/{{ rotMax }}
         </button>
-        <!-- ★ 2026-12-20：金十消息映射（当日解读 → 个股），独立通道、**只展示前 N 只** -->
-        <button type="button" @click="viewTab = 'news'; loadNewsMap()"
+        <!-- ★ 2026-12-20：金十消息映射候选池（带「消息映射+方向+主线」标记，T+3 到期） -->
+        <button type="button" @click="viewTab = 'news'"
           class="px-3 py-1.5 text-xs transition-colors border-l border-border"
           :class="viewTab === 'news' ? 'bg-sky-500/20 text-sky-300 font-semibold' : 'text-muted hover:text-gray-200'">
-          消息映射 {{ newsStocks.length }}/{{ newsCap }}
+          消息映射 {{ newsTargets.length }}/{{ newsMax }}
         </button>
       </div>
       <span class="text-[10px] text-muted/70">
-        手动∪持仓与候选池<b class="text-gray-300">名额独立</b> · 候选 T+{{ rotHold }} 到期自动移出
+        手动∪持仓与候选池<b class="text-gray-300">名额独立</b> · 候选 T+{{ rotHold }} 到期自动移出 · 消息映射 T+{{ newsHold }} 到期
       </span>
       <button v-if="viewTab === 'rotation'" type="button" @click="syncRot" :disabled="syncingRot"
         class="ml-auto px-2.5 py-1 rounded text-[10px] border border-border text-muted hover:text-emerald-300 hover:border-emerald-400/40 transition-colors disabled:opacity-50">
         {{ syncingRot ? '同步中…' : '↻ 同步当日候选' }}
       </button>
+      <button v-else-if="viewTab === 'news'" type="button" @click="syncNews" :disabled="syncingNews"
+        class="ml-auto px-2.5 py-1 rounded text-[10px] border border-border text-muted hover:text-sky-300 hover:border-sky-400/40 transition-colors disabled:opacity-50">
+        {{ syncingNews ? '同步中…' : '↻ 同步当日映射' }}
+      </button>
     </div>
     <p v-if="rotMsg" class="text-[10px] text-muted">{{ rotMsg }}</p>
+    <p v-if="newsMsg" class="text-[10px] text-muted">{{ newsMsg }}</p>
 
-    <!-- ★★ 2026-12-20：金十消息面 AI 解读 → 当日个股映射（数量上限，完整内容去独立页） -->
+    <!-- ★★ 2026-12-20：金十消息映射候选池（标记 = 消息映射 + 方向 + 主线；类似题材轮动候选池） -->
     <div v-if="viewTab === 'news'" class="mt-2">
       <div class="flex items-center gap-2 flex-wrap text-[11px] text-muted mb-2">
-        <span>数据日 <b class="text-gray-300 font-mono">{{ newsMap?.date || '—' }}</b></span>
-        <span v-if="newsMap?.fallback" class="text-amber-300/80">· 今日未生成，显示最近一期</span>
-        <span>共 {{ newsMap?.n_stocks || 0 }} 只，本页只展示前 {{ newsCap }} 只</span>
+        <span>最新映射日 <b class="text-gray-300 font-mono">{{ newsDay || '—' }}</b></span>
+        <span>有效候选 <b class="text-gray-300">{{ newsCap.active }}</b> 只 · 本页展示前 {{ newsTargets.length }}/{{ newsMax }}</span>
+        <span class="text-sky-300/80">标记 = 消息映射 + 方向 + 主线</span>
         <router-link to="/jin10-map" class="ml-auto text-sky-300 hover:underline">查看全部 / 历史统计 →</router-link>
       </div>
-      <div v-if="newsErr" class="text-[11px] text-rose-300 mb-2">{{ newsErr }}</div>
-      <div v-if="newsLoading" class="text-[11px] text-muted">加载中…</div>
-      <div v-else-if="!newsStocks.length"
-        class="bg-card border border-border rounded-lg p-8 text-center text-xs text-muted">
-        当日还没有消息映射（交易日 09:10 自动生成）
+      <p v-if="newsCap.hidden > 0"
+        class="text-[10px] text-amber-300 mb-2 leading-relaxed">
+        消息映射候选有效 <b>{{ newsCap.active }}</b> 只，超过上限 {{ newsMax }} 只 ⇒
+        按最新映射日 + 主线顺序展示前 {{ newsCap.shown }} 只，另有 <b>{{ newsCap.hidden }}</b> 只未展示
+        （完整清单去「消息映射」页查看；也可在卡片上移除或移入手动）
+      </p>
+      <div v-if="!newsTargets.length"
+        class="bg-card border border-border rounded-lg p-6 text-center text-xs text-muted">
+        消息映射候选池为空<br />
+        <span class="text-[10px] mt-1 inline-block leading-relaxed">
+          交易日 09:10 生成映射后自动同步；也可点上方「↻ 同步当日映射」
+        </span>
       </div>
-      <div v-else class="md:columns-2 gap-3">
-        <div v-for="s in newsStocks" :key="s.code + s.theme"
-          class="bg-card border border-sky-500/25 rounded-lg p-2.5 mb-3 break-inside-avoid min-w-0">
-          <div class="flex items-center gap-2 flex-wrap text-xs">
-            <!-- ★ 2026-12-20：个股展示唯一组件 —— 名称→本地详情、代码→雪球。
-                 原先用 router-link 包住 StockName，形成 <a> 嵌套 <a> ⇒ 代码点击被外层吃掉，跳到本地页而非雪球。 -->
-            <span class="font-bold"><StockName :code="s.code" :name="s.name" /></span>
-            <span class="px-1.5 py-0.5 rounded text-[10px] border border-sky-500/30 text-sky-300/90">
-              {{ s.theme }}
-            </span>
-          </div>
-          <div v-if="s.group || s.note" class="text-[10px] text-muted mt-1 leading-relaxed">
-            {{ s.group }}<span v-if="s.group && s.note"> · </span>{{ s.note }}
+      <template v-else>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
+          <div v-for="r in newsTargets" :key="r.code"
+            class="bg-card border border-sky-500/25 rounded-lg p-3 min-w-0">
+            <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="text-sm font-bold"><StockName :code="r.code" :name="r.name" /></span>
+                <!-- 主徽标：消息映射（对应题材候选池的「入选理由」徽标） -->
+                <span class="px-1.5 py-0.5 rounded text-[10px] border shrink-0 font-semibold bg-sky-500/15 text-sky-300 border-sky-500/30">
+                  {{ r.reason || '消息映射' }}
+                </span>
+                <span v-if="r.direction" class="px-1.5 py-0.5 rounded text-[10px] border shrink-0"
+                  :class="directionCls(r.direction)">{{ r.direction }}</span>
+                <span v-if="r.theme"
+                  class="px-1.5 py-0.5 rounded text-[10px] border shrink-0 bg-violet-500/10 text-violet-300 border-violet-500/25 max-w-[170px] truncate"
+                  :title="r.theme">{{ r.theme }}</span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button type="button" @click="removeNews(r)" :disabled="removingNews === r.code"
+                  title="从消息映射候选池移除（同日重跑不会再出现）"
+                  class="text-[10px] px-2 py-0.5 rounded border border-border text-muted
+                         hover:text-fall hover:border-fall/40 transition-colors disabled:opacity-50">
+                  {{ removingNews === r.code ? '…' : '移除' }}
+                </button>
+                <button type="button" @click="promoteNews(r)" :disabled="promotingNews === r.code"
+                  title="加入手动盯盘清单（会占手动名额）"
+                  class="text-[10px] px-2 py-0.5 rounded border border-border text-muted
+                         hover:text-accent hover:border-accent/40 transition-colors disabled:opacity-50">
+                  {{ promotingNews === r.code ? '…' : '移入手动' }}
+                </button>
+              </div>
+            </div>
+            <div v-if="r.group || r.note" class="text-[10px] text-muted leading-relaxed mb-1">
+              {{ r.group }}<span v-if="r.group && r.note"> · </span>{{ r.note }}
+            </div>
+            <div class="flex items-center gap-x-2.5 gap-y-1 flex-wrap text-[10px] text-muted">
+              <span>信号日 <b class="text-gray-300 font-mono">{{ r.signal_date || '—' }}</b></span>
+              <span>到期 <b class="text-gray-300 font-mono">{{ r.expire_date || '—' }}</b></span>
+              <span v-if="r.industry" class="truncate max-w-[120px]">{{ r.industry }}</span>
+            </div>
           </div>
         </div>
-      </div>
-      <p class="text-[10px] text-muted/70 mt-2">AI 生成的主题关联，非投资建议；业务相关性未经核实。</p>
+        <p class="text-[10px] text-muted/70 mt-2 leading-relaxed">
+          AI 生成的主题关联，非投资建议；业务相关性未经核实。观察素材，不是买入推荐，
+          T+{{ newsHold }} 到期自动移出；要长期跟踪请点「移入手动」（会占手动清单名额）。
+        </p>
+      </template>
     </div>
 
     <!-- ② 空态（仅「我的盯盘」） -->
@@ -631,10 +673,11 @@ import {
   // ★ 2026-12-13：候选池盯盘（独立通道）
   syncWatchRotation,
   removeWatchRotation,
+  // ★ 2026-12-20：消息映射候选池（带标记、T+3 到期）
+  syncWatchNews,
+  removeWatchNews,
   } from '../api/modules/market'
 import { searchStock } from '../api/modules/stock'
-// ★ 2026-12-20：金十消息面 AI 解读 → 个股映射（当日 tab）
-import { getJin10StockMap } from '../api/modules/system'
 // ★ 2026-12-06（M3）：空态"从自选股导入"需要读自选清单
 import { getUserWatchlist } from '../api/modules/portfolio'
 // ★ 2026-12-06（H4 补漏）：本页也读市场状态，统一走共享缓存
@@ -665,33 +708,71 @@ const scanMsg = ref('')
 //   候选池是**独立通道** —— 名额独立（不挤占手动/持仓）、T+3 到期自动移出。
 //   ⚠️ 观察通道：回测仅 9 笔样本，不是买入推荐。
 const viewTab = ref('main')                 // 'main' | 'rotation' | 'news'
-// ★ 2026-12-20：消息映射 tab —— **数量上限**（完整清单去 /jin10-map 独立页）
-const newsCap = 12
-const newsMap = ref(null)
-const newsLoading = ref(false)
-const newsErr = ref('')
-const newsStocks = computed(() => {
-  const out = []
-  for (const th of (newsMap.value?.themes || [])) {
-    for (const g of (th.groups || [])) {
-      for (const s of (g.stocks || [])) {
-        out.push({ ...s, theme: th.title, group: g.name })
-      }
-    }
-  }
-  return out.slice(0, newsCap)
+// ★ 2026-12-20：消息映射候选池（服务端 status.news 下发；带「消息映射+方向+主线」标记）
+const newsTargets = computed(() => (status.value.news && status.value.news.targets) || [])
+const newsMax = computed(() => (status.value.news && status.value.news.max) || 15)
+const newsHold = computed(() => (status.value.news && status.value.news.hold_days) || 3)
+const newsDay = computed(() => (status.value.news && status.value.news.date) || '')
+const newsCap = computed(() => {
+  const c = status.value.news && status.value.news.capacity
+  if (c) return c
+  const n = (status.value.news && status.value.news.targets || []).length
+  return { active: n, shown: n, hidden: 0, max: newsMax.value }
 })
-async function loadNewsMap() {
-  newsLoading.value = true
-  newsErr.value = ''
+const syncingNews = ref(false)
+const newsMsg = ref('')
+const removingNews = ref('')
+const promotingNews = ref('')
+function directionCls(direction) {
+  if (direction === '利好') return 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+  if (direction === '利空') return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+  return 'bg-white/5 text-muted border-border'
+}
+async function syncNews() {
+  if (syncingNews.value) return
+  syncingNews.value = true
+  newsMsg.value = ''
   try {
-    const r = await getJin10StockMap()
-    newsMap.value = r.data || null
-  } catch {
-    newsErr.value = '消息映射加载失败'
-    newsMap.value = null
+    const { data } = await syncWatchNews()
+    const _parts = []
+    if (data && data.note) _parts.push(data.note)
+    _parts.push(`已同步 ${(data && data.stored) || 0} 只`
+      + `（映射日 ${(data && data.date) || '—'}，到期 ${(data && data.expire_date) || '—'}）`)
+    newsMsg.value = _parts.join('；')
+    await reload()
+  } catch (e) {
+    newsMsg.value = '同步失败：' + (e?.response?.data?.detail || e?.message || '未知')
   } finally {
-    newsLoading.value = false
+    syncingNews.value = false
+    setTimeout(() => { newsMsg.value = '' }, 6000)
+  }
+}
+async function removeNews(r) {
+  if (removingNews.value) return
+  removingNews.value = r.code
+  try {
+    await removeWatchNews(r.code)
+    newsMsg.value = `${r.name || r.code} 已从消息映射候选池移除`
+    await reload()
+  } catch (e) {
+    newsMsg.value = '移除失败：' + (e?.response?.data?.detail || e?.message || '未知')
+  } finally {
+    removingNews.value = ''
+    setTimeout(() => { newsMsg.value = '' }, 5000)
+  }
+}
+async function promoteNews(r) {
+  if (promotingNews.value) return
+  promotingNews.value = r.code
+  try {
+    await addWatchTarget(r.code, r.name || '')
+    newsMsg.value = `${r.name || r.code} 已加入手动盯盘清单`
+    await reload()
+  } catch (e) {
+    newsMsg.value = '加入失败：' + (e?.response?.data?.detail || e?.message || '未知')
+  } finally {
+    promotingNews.value = ''
+    setTimeout(() => { newsMsg.value = '' }, 5000)
   }
 }
 const rotOpen = ref({})                     // 候选卡**收起**状态：key 不存在 = 默认展开（与个股卡一致）

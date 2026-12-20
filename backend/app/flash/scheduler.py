@@ -847,6 +847,14 @@ def _run_jin10_stock_map(day: str, days: int = 7) -> dict:
     mp = jsm.build(day)
     if not mp.get("ok"):
         return {"ok": False, "error": f"个股映射失败: {mp.get('error')}"}
+    # ★ 2026-12-20（用户："对消息映射的个股添加标记，类似题材轮动的候选池一样"）：
+    #   映射成功后同步写入消息映射候选池（带「消息映射 + 方向 + 主线」标记，T+3 到期）。
+    #   失败不阻塞映射主流程（观察器性质）。
+    try:
+        from app import watch_radar as wr
+        wr.sync_news(day)
+    except Exception as e:
+        print(f"[scheduler] 消息映射候选池同步失败（忽略）: {str(e)[:70]}")
     # ★ 自愈补跑（原日批任务已移除）：顺带补 1 个「有解读但没映射」的最近日期，
     #   每次最多 1 天，避免一次烧太多 LLM。
     try:

@@ -3389,6 +3389,35 @@ def watch_radar_rotation_remove(code: str):
     return r
 
 
+# ★ 2026-12-20：消息映射候选池（独立通道，带「消息映射+方向+主线」标记，T+3 到期）
+@router.post("/watch-radar/news/sync")
+def watch_radar_news_sync(day: str = Query(None, description="YYYY-MM-DD，缺省=最近映射日"),
+                          _user: dict = Depends(get_current_user)):
+    """手动同步消息映射到候选池（交易日 09:10 生成映射后自动同步；此接口供补跑/重算）。"""
+    from app import watch_radar as wr
+    return wr.sync_news(day=day)
+
+
+@router.get("/watch-radar/news")
+def watch_radar_news_list(day: str = Query(None, description="YYYY-MM-DD，缺省=今天"),
+                          _user: dict = Depends(get_current_user)):
+    """消息映射候选池清单（只读；观察素材，非买入推荐）。"""
+    from app import watch_radar as wr
+    return {"ok": True, "max": wr.NEWS_MAX, "hold_days": wr.NEWS_HOLD_DAYS,
+            "targets": wr.news_targets(day),
+            "capacity": wr.news_capacity(day)}
+
+
+@router.delete("/watch-radar/news/{code}")
+def watch_radar_news_remove(code: str, _user: dict = Depends(get_current_user)):
+    """从消息映射候选池移除（软删除 removed=1，同日重跑不复活）。"""
+    from app import watch_radar as wr
+    r = wr.remove_news(code)
+    if not r.get("ok"):
+        raise HTTPException(400, r.get("error") or "移除失败")
+    return r
+
+
 # ══════════════════════════════════════════════════════════════════════════
 #  选股信号统一台账（★ 2026-12-13，只记账不决策；供"哪个信源有用"横向对比）
 # ══════════════════════════════════════════════════════════════════════════
