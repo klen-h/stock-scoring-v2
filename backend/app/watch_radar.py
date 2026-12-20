@@ -556,24 +556,41 @@ def sync_news(day: str = None) -> Dict:
     if not items:
         return {"ok": True, "date": d, "stored": 0, "note": "当日消息映射为空"}
     exp = _expire_date_n(d, NEWS_HOLD_DAYS)
+    # ★ 2026-12-20：批量化 —— 原实现每只票 2 次远程库往返（SELECT removed + upsert），
+    #   云库 ≈0.5s/次 ⇒ 30 只票要 ~30s，拖慢 09:10 之后的自动任务。
+    #   现在 = 1 次读出当日旧行 + 1 次批量 upsert（2 次往返，与票数无关）。
+    #   纪律不变：① 保留用户「移除」标记（同日重跑不复活）；
+    #           ② `created_at` 保留**首次**入池时间（重跑不刷新，否则"何时入池"失真）。
+    _codes = [x["code"] for x in items]
+    _old: Dict[str, Dict] = {}
+    try:
+        _ph = ",".join(["%s"] * len(_codes))
+        _old = {str(r.get("code")): r for r in (db.fetch(
+            f"SELECT code, removed, created_at FROM {_T_NEWS} "
+            f"WHERE date=%s AND code IN ({_ph})", tuple([d] + _codes)) or [])}
+    except Exception as e:
+        print(f"[watch-radar] news read old failed: {str(e)[:70]}")
+    _ts = _now()
+    _rows = [{
+        "date": d, "code": x["code"], "name": x["name"],
+        "theme": x["theme"], "direction": x["direction"],
+        "group_name": x["group_name"], "industry": x["industry"],
+        "note": x["note"], "reason": x["reason"],
+        "priority": float(x["priority"]), "expire_date": exp,
+        "removed": int((_old.get(x["code"]) or {}).get("removed") or 0),
+        "created_at": (_old.get(x["code"]) or {}).get("created_at") or _ts,
+    } for x in items]
     stored = 0
-    for x in items:
-        try:
-            _old = db.fetch_one(
-                f"SELECT removed FROM {_T_NEWS} WHERE date=%s AND code=%s",
-                (d, x["code"])) or {}
-            db.upsert(_T_NEWS, {
-                "date": d, "code": x["code"], "name": x["name"],
-                "theme": x["theme"], "direction": x["direction"],
-                "group_name": x["group_name"], "industry": x["industry"],
-                "note": x["note"], "reason": x["reason"],
-                "priority": float(x["priority"]), "expire_date": exp,
-                "removed": int(_old.get("removed") or 0),
-                "created_at": _now(),
-            }, ["date", "code"])
-            stored += 1
-        except Exception as e:
-            print(f"[watch-radar] news upsert {x['code']} failed: {str(e)[:60]}")
+    try:
+        stored = int(db.upsert_many(_T_NEWS, _rows, ["date", "code"]) or 0)
+    except Exception as e:
+        # 批量是单事务：一只票的脏数据会拖垮整批 ⇒ 退回逐条，坏的那只跳过、其余照常入池
+        print(f"[watch-radar] news batch upsert failed, per-row fallback: {str(e)[:70]}")
+        for _r in _rows:
+            try:
+                stored += int(db.upsert(_T_NEWS, _r, ["date", "code"]) or 0)
+            except Exception as e2:
+                print(f"[watch-radar] news upsert {_r['code']} failed: {str(e2)[:60]}")
     _keep = [x["code"] for x in items]
     if _keep:
         try:
@@ -637,7 +654,7 @@ def _news_rows(day: str = None) -> List[Dict]:
 
 
 def news_targets(day: str = None) -> List[Dict]:
-    """当日有效的消息映射候选（expand_date >= 当天；最多 NEWS_MAX 只）。"""
+    """当日有效的消息映射候选（expire_date >= 当天；最多 NEWS_MAX 只）。"""
     return _news_rows(day)[:NEWS_MAX]
 
 
@@ -1619,21 +1636,23 @@ def status(day: str = None) -> Dict:
             and _now - float(_STATUS_CACHE.get("ts") or 0) < _STATUS_TTL):
         return _STATUS_CACHE["data"]
     targets = list_targets()
+    # ★★ 2026-12-20（核对消息映射池时发现，两个池同样受影响）：**先剔除已在手动清单的票，
+    #   再截断** —— 原顺序是「先截前 15 → 再剔除手动」：前 15 里有 3 只是手动票时，
+    #   页面只列 12 只、却提示"还有 N 只未显示"；而 `scan_once` 是「先去重 → 再截断」
+    #   ⇒ 会出现"推送了一只页面上没列出的候选"。现在两处顺序一致，capacity 按
+    #   **可展示的**候选数算（手动票本来就在上面的清单里，不该占候选池名额）。
+    _seen_codes = {str(t.get("code")) for t in targets}
     # ★ 2026-12-13：候选池独立清单（名额独立，不参与 list_targets 的 30 只上限）
-    _rot_all = _rotation_rows(d)
+    _rot_all = [r for r in _rotation_rows(d) if str(r.get("code")) not in _seen_codes]
     rot = _rot_all[:ROTATION_MAX]
     # ★ 2026-12-15：容量（供"超过 15 只"的文字提示）—— 按全量去重后的候选数算
     _rot_cap = {"active": len(_rot_all), "shown": min(len(_rot_all), ROTATION_MAX),
                 "hidden": max(0, len(_rot_all) - ROTATION_MAX), "max": ROTATION_MAX}
     # ★ 2026-12-20：消息映射候选池（独立通道，T+3 到期；带「消息映射+方向+主线」标记）
-    _news_all = _news_rows(d)
+    _news_all = [n for n in _news_rows(d) if str(n.get("code")) not in _seen_codes]
     news = _news_all[:NEWS_MAX]
     _news_cap = {"active": len(_news_all), "shown": min(len(_news_all), NEWS_MAX),
                  "hidden": max(0, len(_news_all) - NEWS_MAX), "max": NEWS_MAX}
-    # 已在手动清单里的候选票不再重复列出（手动项优先）
-    _seen_codes = {str(t.get("code")) for t in targets}
-    rot = [r for r in rot if str(r.get("code")) not in _seen_codes]
-    news = [n for n in news if str(n.get("code")) not in _seen_codes]
     # ★ 2026-11-29：关键位一次批量取（原每只 1 次往返，远程库上 N 只 = N×0.5s 纯等待）
     lv_map = get_levels_batch(
         [str(t.get("code")) for t in targets] + [str(r.get("code")) for r in rot], d)
