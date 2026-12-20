@@ -160,6 +160,14 @@ SCRIPTS = (
     #   PASS（=切锚必要性成立；切评分权重挂点须用户拍板）；无 KILL 语义（持续跟踪）。
     #   只读 Postgres（market_regime_history + eq_anchor_history）。
     ("eq_anchor_check", "市况锚双口径（300锚 vs 等权锚错配率）", 60, "双锚交集日"),
+    # ★★ 2026-12-20 新增：**消息映射「主力净流入Top5」独立前瞻影子**（预登记
+    #   `PLAN_JIN10_FLOW_TOP5_FORWARD_SHADOW.md`；实现 `app/jin10_map_shadow.py`，日批同名任务每日采样）。
+    #   判据只对前瞻样本生效（2026-12-21 起）：样本内 8 日是"5 条规则里事后挑出的最好一条"
+    #   （NEAR，胜率 CI 38~70%），不能当期望。中期查看（≥30 笔且≥6 映射日）只许 KILL；
+    #   主判据点 ≥60 笔且≥12 映射日；终判后冻结采样。
+    #   全链路只读 Postgres（自建的 jin10_map_shadow 两张表）⇒ 可安全注册；初期必然 INSUFFICIENT。
+    #   `--json` 的默认动作是只读 report（写库须显式 `--action run`）；结论映射 PASS / NEAR→PARTIAL / KILL→FAIL。
+    ("jin10_map_shadow", "消息映射·主力净流入Top5（独立前瞻影子）", 60, "已成交笔"),
     # ⚠️ **`hotspot_precursor_check` 已移除**（2026-12-13 当日注册→当日移除，留痕防再加回）：
     #   首跑 = INSUFFICIENT（189/200）⇒ 回补金十历史到 2026-07 后重跑 = **PARTIAL**
     #   （全量口径 T+5 差 +0.072pp、P=0.41）；

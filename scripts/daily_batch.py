@@ -1011,6 +1011,64 @@ def task_candidate_lab_paper():
         return f"候选策略纸面: WARN {str(e)[:70]}"
 
 
+def task_jin10_map_shadow():
+    """消息映射「主力净流入Top5」独立前瞻影子（2026-12-20 预登记）—— 只观察，不进决策链。
+
+    预登记：docs/plans/PLAN_JIN10_FLOW_TOP5_FORWARD_SHADOW.md。只写 jin10_map_shadow /
+    jin10_map_shadow_day 两张表 + sync_meta 的两个键（本任务名 / 终判键）。
+      ① `record_day`：当日 09:10 的金十个股映射 → 可交易过滤 → 按 **D-1** 的 flow5_amt_yi 取前 5，
+         D 开盘→D 收盘当场回填（双边 0.30%）；同时记录当日全买等权基准名单；
+      ② `backfill_missing`：漏记的映射日 / 当晚 D-1 事实宽表缺日的 flow_top5 补记；
+      ③ `update`：回填遗留 pending 行（外部行情兜底当晚失败）；
+      ④ `report`：按预登记出阶段与结论（中期查看只许 KILL；终判即冻结采样）。
+    ★ 必须排在 `backfill`（当日行情入库）之后；D-1 特征由前一晚的 stock_facts_wide 写入；
+      映射由 scheduler 的 `jin10_stock_map_loop`（交易日 09:10）生成，不依赖本日批其它任务。
+    ★ 失败不抛：返回串里带 WARN；外部行情兜底失败 ⇒ 行保持 pending，次日再试。
+    """
+    try:
+        from app import jin10_map_shadow as sh
+        rec = sh.record_day()
+        back = sh.backfill_missing()
+        upd = sh.update()
+        rep = sh.report()
+        parts = []
+        if not rec.get("ok"):
+            tag = "WARN 记录失败" if rec.get("retryable") else "记录跳过"
+            parts.append(f"{tag} {str(rec.get('error'))[:70]}")
+        elif rec.get("no_mapping"):
+            parts.append(f"{rec.get('date')} 无消息映射（当日无信号）")
+        elif rec.get("frozen"):
+            parts.append(f"{rec.get('date')} 已记录（以首次为准）")
+            if rec.get("drift"):
+                parts.append(f"提示 重算与首次记录不一致 {len(rec['drift'])} 个策略（以首次为准）")
+        else:
+            parts.append(
+                f"{rec.get('date')} 映射 {rec.get('n_mapped')}/可交易 {rec.get('n_valid')} · "
+                f"flow_top5 {rec.get('n_picks')} 只 · 新增 {rec.get('rows')} 行"
+                f"（成交{rec.get('filled', 0)}/跳过{rec.get('skipped', 0)}/待定{rec.get('pending', 0)}）")
+            if rec.get("late_recorded"):
+                parts.append("提示 补录（写入晚于信号日）")
+        if back.get("days"):
+            parts.append(f"补录 {len(back['days'])} 日")
+        if back.get("facts_missing"):
+            parts.append(f"WARN {len(back['facts_missing'])} 日 D-1 事实宽表缺行，flow_top5 待补记")
+        if back.get("failed"):
+            parts.append(f"WARN 补录失败 {','.join(back['failed'][-3:])}")
+        if not upd.get("ok"):
+            parts.append(f"WARN 回填 {str(upd.get('error'))[:60]}")
+        elif upd.get("changed"):
+            parts.append(f"回填 成交{upd.get('filled', 0)}/跳过{upd.get('skipped', 0)}")
+        flow = next((x for x in (rep.get("strategies") or []) if x.get("key") == "flow_top5"), {})
+        parts.append(f"前瞻 {rep.get('n_rows', 0)} 行/{rep.get('sample_days', 0)} 日 · "
+                     f"flow_top5 {flow.get('n', 0)} 笔 胜率{flow.get('win_rate')}% "
+                     f"均{flow.get('avg_ret')}% · {rep.get('stage')}/{rep.get('conclusion')}")
+        for w in ((rep.get("health") or {}).get("warnings") or [])[:2]:
+            parts.append(f"WARN {str(w.get('text'))[:90]}")
+        return "消息映射影子: " + " · ".join(parts)
+    except Exception as e:
+        return f"消息映射影子: WARN {str(e)[:70]}"
+
+
 def task_earnings_pressure():
     """盈利承压监测（P2-2，PLAN_RESERVE_SIGNALS §6.6）—— 周度出摘要 + 企微推送。
 
@@ -2399,6 +2457,9 @@ TASKS = {
     # ★ 2026-12-20（P2）：候选策略纸面组合（只交易 P1 GO 策略，独立虚拟账户+G1~G4）
     "candidate_lab_paper": (task_candidate_lab_paper,
                             "P2 候选策略纸面组合（仅 GO 策略建仓，只观察）"),
+    # ★ 2026-12-20：消息映射 flow_top5 独立前瞻影子（预登记；只观察，不进决策链）
+    "jin10_map_shadow": (task_jin10_map_shadow,
+                         "消息映射主力净流入Top5 前瞻影子（预登记，只观察）"),
     # ★ 2026-10-10（P2-2）：盈利承压监测清单（滞胀 → 盈利端）—— 纯只读分析，
     #   排进"周期性复核"区（在 data_gap 之前）；每日跑但**只在周五推企微**（周度摘要）。
     "earnings_pressure": (task_earnings_pressure, "盈利承压监测清单（监测口径，非信号）"),
@@ -2536,6 +2597,9 @@ DEFAULT_ORDER = ["backfill",
                 "candidate_lab_shadow",
                 # ★ 2026-12-20（P2）：纸面组合必须排在影子台账之后（当日选股已冻结）。
                 "candidate_lab_paper",
+                # ★ 2026-12-20：消息映射 flow_top5 独立前瞻影子（预登记）—— 依赖 backfill（当日行情）
+                #   与前一晚的 stock_facts_wide；映射由 scheduler 09:10 生成。只观察，不进决策链。
+                "jin10_map_shadow",
                 # ★ 2026-10-26 合并：政策链（ETF份额→增持公告→市场底清单）一个排单位。
                 #   位置不变（intraday_path 之后、daily_report 之前），链内顺序由代码保证。
                 "policy_watch",

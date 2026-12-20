@@ -178,7 +178,7 @@
   防线：`backend/tests/conftest.py`（pytest 兜底 SQLite + 连上 PG 直接抛错）、`tests/generated/lab_testkit.py`
   （夹具自检拒绝 PG、行情行打 `_lab_test` 标记只删带标记的行）。**绝不从一次性脚本里调用 tests/ 的夹具；
   测试里的 DELETE 必须带日期/主键条件。**
-- 测试 import `app.database` 前设 `DATABASE_URL=sqlite:///...`。门禁基线（2026-12-20）：**`446 passed ·
+- 测试 import `app.database` 前设 `DATABASE_URL=sqlite:///...`。门禁基线（2026-12-20）：**`465 passed ·
   route 348 · check_stock_display ✓ · 卫生门 ✓ · check_frontend_exports ✓ · build ~15s`**。
 
 ## 6. 告警与信号纪律
@@ -417,6 +417,15 @@
   当前样本仅 8 映射日/141 股票日（T+1 完整 8 日、T+3 6 日、T+5 4 日）。
   ⚠️ 东财/腾讯会被限流（RemoteDisconnected / 501），`load_klines` 降级新浪日线（与 DB 价一致）；
   随机基准用 20 组固定种子均值（单 seed 会抽到运气组合）。
+- **`jin10_map_shadow.py`**（2026-12-20）= 消息映射「主力净流入Top5」**独立前瞻影子**（只观察，不进决策链）：
+  预登记 `docs/plans/PLAN_JIN10_FLOW_TOP5_FORWARD_SHADOW.md`；纯函数 import `jin10_map_lab`（口径不改）。
+  D-1 `flow5_amt_yi` 前 5 → D 开→D 收（唯一口径）→ 0.30%；基准 all_equal / random5（冻结名单重放）；
+  裁决 `mapped_verdict`。中期查看 ≥30 笔且≥6 映射日**只许 KILL**；主判据点 ≥60/≥12；NEAR 只延长一次到 ≥120/≥24；
+  **终判写入 `sync_meta:jin10_map_shadow_final` 即冻结采样**。只写 `jin10_map_shadow`/`_day` 两表；
+  每策略首次记录为准；D-1 facts 缺日 ⇒ flow 先不记、补上后补录（= 回测 `no_facts_day`）；外部行情不回写。
+  CLI `scripts/jin10_map_shadow.py`（**默认只读 report**；`--json` = 月度复核契约；写库要 `--action run`）；
+  日批任务 `jin10_map_shadow`；已注册 `edge_verify.SCRIPTS`。样本内等价性已过（12-07~12-18 逐字段复现回测）。
+  ⚠️ `candidate_lab.load_facts` 的字段名（flow5_amt_yi/score_total）≠ `jin10_map_lab.select_codes` 读的（flow/score）。
 - **`pick_signals.py`** = 选股台账（PK `(date,code,source)`；source `rotation_high_conf`/`build_plan`/`manual`；
   影子 entry=次日开盘 + t1/t3/t5；`adopted` 重跑不被冲掉；`compare()` 样本<5 标 `thin`）。
   ⚠️ 两条链是"同一台账横向对比"，**不是"候选池喂给建仓计划"**。
