@@ -33,7 +33,10 @@ from typing import Dict, List
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "backend"))
-for _line in open(os.path.join(ROOT, "backend", ".env"), encoding="utf-8"):
+# ★ 2026-12-20：`.env` **存在才读** —— Actions runner 上没有这个文件，原先无条件 open ⇒
+#   月度复核里恒为「⚠️ 运行异常」（2026-11-30 报告实证；详见 score_edge_check 同处注释）。
+_ENV = os.path.join(ROOT, "backend", ".env")
+for _line in (open(_ENV, encoding="utf-8") if os.path.exists(_ENV) else ()):
     _line = _line.strip()
     if _line and not _line.startswith("#") and "=" in _line:
         _k, _v = _line.split("=", 1)
@@ -81,7 +84,7 @@ def pool_daily_returns(start: str) -> Dict[str, dict]:
                    CASE WHEN LAG(close) OVER w > 0
                         THEN close / LAG(close) OVER w - 1.0 END AS ret
             FROM backtest_prices
-            WHERE date >= %s AND LEFT(code, 1) IN ('0', '3', '6')
+            WHERE date >= %s AND SUBSTR(code, 1, 1) IN ('0', '3', '6')
             WINDOW w AS (PARTITION BY code ORDER BY date)
         ) t WHERE ret IS NOT NULL GROUP BY date ORDER BY date
     """, (start,)) or []
@@ -112,8 +115,21 @@ def main() -> int:
     ap.add_argument("--json", action="store_true", help="末行输出结构化结论（edge_verify 契约）")
     args = ap.parse_args()
 
+    print("=== market_regime 判市框架 · 增量检验（判据 = PLAN_NEXT §C1 附 A v1.0）===")
     cal = trading_days()
     reg = regime_map()
+    if not cal or not reg:
+        print("回填 regime：%d 个判定日（非实时口径，与实时记录重叠段一致率 100%% 已验证）"
+              % len(reg))
+        detail = ("样本不足（0/%d 窗口；交易日 %d 个，regime 判定日 %d 个，数据缺失）"
+                  % (MIN_WINDOWS, len(cal), len(reg)))
+        print("\n[T+20 增量] INSUFFICIENT：%s —— 不打印收益数字" % detail)
+        if args.json:
+            print(json.dumps({"script": "regime_edge_check", "verdict": "INSUFFICIENT",
+                              "n": 0, "need": MIN_WINDOWS, "unit": "20日窗口",
+                              "detail": detail}, ensure_ascii=False))
+        return 0
+
     first_reg = min(reg)                                   # 回填可判定的第一天
     series: List[dict] = []                                # 有仓位定义的日期序列
     for i in range(1, len(cal)):
@@ -129,25 +145,19 @@ def main() -> int:
         s["r"] = p["r"] if p else None
         s["n"] = p["n"] if p else 0
     series = [s for s in series if s["r"] is not None]
-    if not series:
-        print("[regime] 无可评估日期")
-        return 0
 
     # 切成不重叠 20 日窗口（末尾不足一段丢弃）
     windows = [series[i:i + HOLD] for i in range(0, len(series) - HOLD + 1, HOLD)]
     w_ex1 = [sum((x["w"] - 1.0) * x["r"] for x in wd) * 100 for wd in windows]
     w_ex2 = [sum((x["w"] - 0.5) * x["r"] for x in wd) * 100 for wd in windows]
-    pool_min = min(min(x["n"] for x in wd) for wd in windows)
-    pool_avg = sum(x["n"] for wd in windows for x in wd) / sum(len(wd) for wd in windows)
+    if windows:
+        pool_min = min(min(x["n"] for x in wd) for wd in windows)
+        pool_avg = sum(x["n"] for wd in windows for x in wd) / sum(len(wd) for wd in windows)
+    else:
+        pool_min = 0
+        pool_avg = 0.0
     switches = sum(1 for a, b in zip(series, series[1:]) if a["w"] != b["w"])
 
-    mean1 = sum(w_ex1) / len(w_ex1)
-    mean2 = sum(w_ex2) / len(w_ex2)
-    st = bootstrap(w_ex1)
-    cost_total = switches * COST_SWITCH_PT
-    net_mean = mean1 - cost_total / len(w_ex1)
-
-    print("=== market_regime 判市框架 · 增量检验（判据 = PLAN_NEXT §C1 附 A v1.0）===")
     print("回填 regime：%d 个判定日（非实时口径，与实时记录重叠段一致率 100%% 已验证）"
           % len(reg))
     print("不重叠 %d 日窗口 %d 个（%.0f 天）｜池日均 %.0f 只（最小 %d）｜仓位切换 %d 次"
@@ -158,30 +168,43 @@ def main() -> int:
               % (len(w_ex1), MIN_WINDOWS, pool_avg, MIN_POOL))
         verdict = "INSUFFICIENT"
         detail = "样本不足（%d/%d 窗口）" % (len(w_ex1), MIN_WINDOWS)
-    else:
-        print("\n[增量检验] vs 永远满仓：均值 %+.3fpt/20日（净 %+.3fpt，扣切换成本）｜ "
-              "单侧 P(μ>0) = %.4f ｜ 95%%上界 = %+.3fpt ｜ 95%%CI = [%+.3f, %+.3f]pt"
-              % (mean1, net_mean, st["p_pos"], st["up95"], st["lo2.5"], st["hi97.5"]))
-        print("           vs 永远半仓：均值 %+.3fpt/20日（GO 要求 > 0）" % mean2)
-        same_dir = (mean1 > 0) == (mean2 > 0) or mean2 == 0
-        is_go = mean1 >= GO_PT and st["p_pos"] <= GO_P and mean2 > 0
-        is_kill = mean1 <= 0 and st["up95"] <= KILL_CI_PT
-        verdict = "PASS" if is_go else ("FAIL" if is_kill else "PARTIAL")
-        word = {"PASS": "GO", "FAIL": "KILL"}.get(verdict, "PARTIAL")
-        print("  ⇒ 判定：**%s**（%s）" % (word, verdict))
-        detail = ("跟随 regime 20 日增量 vs 满仓 %+.2fpt（P=%.4f，上界 %+.2f）vs 半仓 %+.2fpt ⇒ %s"
-                  % (mean1, st["p_pos"], st["up95"], mean2, verdict))
+        print("（口径提醒：仓位规则 defensive⇒0.5 为预登记选择；回填 regime 属非实时口径；"
+              "基准=可取价池等权。）")
+        if args.json:
+            print(json.dumps({"script": "regime_edge_check", "verdict": verdict,
+                              "n": len(w_ex1), "need": MIN_WINDOWS, "unit": "20日窗口",
+                              "detail": detail}, ensure_ascii=False))
+        return 0
 
-        # 描述性：按 regime 状态分解（不产生结论）
-        by_state = {}
-        for x in series:
-            by_state.setdefault(x["state_prev"], []).append((x["w"] - 1.0) * x["r"] * 100)
-        print("  [描述性·不产生结论] 各状态下相对满仓的日贡献：")
-        for k in sorted(by_state):
-            v = by_state[k]
-            print("    %-16s %4d 天  合计 %+.2fpt" % (k, len(v), sum(v)))
-        if not same_dir:
-            print("  [warn] 增量2 方向与增量1 不一致（GO 已按判据拦截）")
+    mean1 = sum(w_ex1) / len(w_ex1)
+    mean2 = sum(w_ex2) / len(w_ex2)
+    st = bootstrap(w_ex1)
+    cost_total = switches * COST_SWITCH_PT
+    net_mean = mean1 - cost_total / len(w_ex1)
+
+    print("\n[增量检验] vs 永远满仓：均值 %+.3fpt/20日（净 %+.3fpt，扣切换成本）｜ "
+          "单侧 P(μ>0) = %.4f ｜ 95%%上界 = %+.3fpt ｜ 95%%CI = [%+.3f, %+.3f]pt"
+          % (mean1, net_mean, st["p_pos"], st["up95"], st["lo2.5"], st["hi97.5"]))
+    print("           vs 永远半仓：均值 %+.3fpt/20日（GO 要求 > 0）" % mean2)
+    same_dir = (mean1 > 0) == (mean2 > 0) or mean2 == 0
+    is_go = mean1 >= GO_PT and st["p_pos"] <= GO_P and mean2 > 0
+    is_kill = mean1 <= 0 and st["up95"] <= KILL_CI_PT
+    verdict = "PASS" if is_go else ("FAIL" if is_kill else "PARTIAL")
+    word = {"PASS": "GO", "FAIL": "KILL"}.get(verdict, "PARTIAL")
+    print("  ⇒ 判定：**%s**（%s）" % (word, verdict))
+    detail = ("跟随 regime 20 日增量 vs 满仓 %+.2fpt（P=%.4f，上界 %+.2f）vs 半仓 %+.2fpt ⇒ %s"
+              % (mean1, st["p_pos"], st["up95"], mean2, verdict))
+
+    # 描述性：按 regime 状态分解（不产生结论）
+    by_state = {}
+    for x in series:
+        by_state.setdefault(x["state_prev"], []).append((x["w"] - 1.0) * x["r"] * 100)
+    print("  [描述性·不产生结论] 各状态下相对满仓的日贡献：")
+    for k in sorted(by_state):
+        v = by_state[k]
+        print("    %-16s %4d 天  合计 %+.2fpt" % (k, len(v), sum(v)))
+    if not same_dir:
+        print("  [warn] 增量2 方向与增量1 不一致（GO 已按判据拦截）")
     print("（口径提醒：仓位规则 defensive⇒0.5 为预登记选择；回填 regime 属非实时口径；"
           "基准=可取价池等权。）")
 

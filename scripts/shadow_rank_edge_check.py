@@ -76,7 +76,10 @@ from typing import Dict, List, Optional
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "backend"))
-for line in open(os.path.join(ROOT, "backend", ".env"), encoding="utf-8"):
+# ★ 2026-12-20：`.env` **存在才读** —— Actions runner 上没有这个文件，原先无条件 open ⇒
+#   月度复核里恒为「⚠️ 运行异常」（2026-11-30 报告实证；详见 score_edge_check 同处注释）。
+_ENV = os.path.join(ROOT, "backend", ".env")
+for line in (open(_ENV, encoding="utf-8") if os.path.exists(_ENV) else ()):
     line = line.strip()
     if line and not line.startswith("#") and "=" in line:
         k, v = line.split("=", 1)
@@ -283,10 +286,14 @@ def main():
     print("  ⇒ verdict = %s（★ 本脚本**只出证据**，解冻权重/衰减属决策链变更，须人确认）"
           % verdict)
     print()
-    print("注：到期快照日达 **%d** 个（约一个月）才有决策力；当前 %d 个 ⇒ 结论必然是"
-          " INSUFFICIENT，这是**正确行为**（样本是时钟）。"
-          % (MIN_DAYS, results.get((PRIMARY, VARIANTS[0]), {}).get("days", 0)))
-    emit(verdict, results.get((PRIMARY, VARIANTS[0]), {}).get("days", 0), detail)
+    _days = results.get((PRIMARY, VARIANTS[0]), {}).get("days", 0)
+    if _days < MIN_DAYS:
+        print("注：到期快照日达 **%d** 个（约一个月）才有决策力；当前 %d 个 ⇒ 结论必然是"
+              " INSUFFICIENT，这是**正确行为**（样本是时钟）。" % (MIN_DAYS, _days))
+    else:
+        print("注：到期快照日 %d 个（已达样本闸 ≥%d）；本脚本只出证据，解冻属决策链变更，须人确认。"
+              % (_days, MIN_DAYS))
+    emit(verdict, _days, detail)
 
 
 if __name__ == "__main__":

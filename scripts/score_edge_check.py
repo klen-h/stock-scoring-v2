@@ -45,7 +45,12 @@ from typing import Dict, List
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "backend"))
-for _line in open(os.path.join(ROOT, "backend", ".env"), encoding="utf-8"):
+# ★ 2026-12-20：`.env` **存在才读** —— GitHub Actions runner 上没有这个文件（环境变量由 workflow
+#   注入），原先无条件 open ⇒ FileNotFoundError ⇒ 月度复核里恒为「⚠️ 运行异常」
+#   （2026-11-30 报告实证：本脚本 / shadow_rank / regime / pattern_launch 四个全废，
+#   A1/A2/A3/C5 的"到点自动出结论"在线上从未成立）。本地语义不变（setdefault，真实 env 优先）。
+_ENV = os.path.join(ROOT, "backend", ".env")
+for _line in (open(_ENV, encoding="utf-8") if os.path.exists(_ENV) else ()):
     _line = _line.strip()
     if _line and not _line.startswith("#") and "=" in _line:
         _k, _v = _line.split("=", 1)
@@ -97,7 +102,7 @@ def load_prices(dates: List[str]) -> Dict[tuple, float]:
         return {}
     ph = ",".join(["%s"] * len(dates))
     rows = db.fetch(f"SELECT date, code, open, close FROM backtest_prices "
-                    f"WHERE date IN ({ph}) AND LEFT(code,1) IN ('0','3','6')",
+                    f"WHERE date IN ({ph}) AND SUBSTR(code,1,1) IN ('0','3','6')",
                     tuple(dates)) or []
     out: Dict[tuple, float] = {}
     for r in rows:
@@ -250,7 +255,8 @@ def main() -> int:
     prices = load_prices(sorted(dates_needed))
 
     print("=== 评分 Top50 预测力 · 预登记检验（判据 = PLAN_SCORE_EDGE.md §4 v1.1）===")
-    print("快照日 %d 个（%s ~ %s）｜取价日期 %d 天" % (len(snaps), snaps[0], snaps[-1], len(dates_needed)))
+    rng = "（%s ~ %s）" % (snaps[0], snaps[-1]) if snaps else "（无）"
+    print("快照日 %d 个%s｜取价日期 %d 天" % (len(snaps), rng, len(dates_needed)))
 
     res5 = run_hold(5, cal, idx, snaps, top50, prices)
     res10 = run_hold(10, cal, idx, snaps, top50, prices)
@@ -291,12 +297,15 @@ def main() -> int:
           "signal='buy' 恒 0 ⇒ 测的是「禁买市里最不差的 50 只」，不是买入信号。）")
 
     overall = ev5["verdict"]
-    detail = ("T+5 超额 %+.2fpt（%d 到期日），单侧 P=%.4f，95%%上界 %+.2fpt ⇒ %s"
-              % (ev5["mean"], ev5["days"], ev5["p_pos"], ev5["up95"], ev5["verdict"]))
-    if mature20:
-        dirs = "/".join((ev5["verdict"], ev10["verdict"], ev20["verdict"]))
-        detail += ("；T+20 超额 %+.2fpt（%d 到期日）⇒ %s；三持有期方向 %s"
-                   % (ev20["mean"], ev20["days"], ev20["verdict"], dirs))
+    if overall == "INSUFFICIENT":
+        detail = ev5.get("detail") or "样本不足（不打印收益数字）"
+    else:
+        detail = ("T+5 超额 %+.2fpt（%d 到期日），单侧 P=%.4f，95%%上界 %+.2fpt ⇒ %s"
+                  % (ev5["mean"], ev5["days"], ev5["p_pos"], ev5["up95"], ev5["verdict"]))
+        if mature20:
+            dirs = "/".join((ev5["verdict"], ev10["verdict"], ev20["verdict"]))
+            detail += ("；T+20 超额 %+.2fpt（%d 到期日）⇒ %s；三持有期方向 %s"
+                       % (ev20["mean"], ev20["days"], ev20["verdict"], dirs))
     print("\n[verdict] %s ｜ %s" % (overall, detail))
     if args.json:
         print(json.dumps({"script": "score_edge_check", "verdict": overall,

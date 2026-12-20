@@ -43,7 +43,11 @@ except Exception:
 ROOT = Path(__file__).resolve().parent.parent
 BACKEND = ROOT / "backend"
 sys.path.insert(0, str(BACKEND))
-for _line in open(BACKEND / ".env", encoding="utf-8"):
+# ★ 2026-12-20：`.env` **存在才读** —— Actions runner 上没有这个文件，原先无条件 open ⇒
+#   月度复核里恒为「⚠️ 运行异常」（2026-11-30 报告实证；C5"样本是时钟、到点自动出结论"
+#   在线上从未成立；详见 score_edge_check 同处注释）。
+_ENV = BACKEND / ".env"
+for _line in (open(_ENV, encoding="utf-8") if _ENV.exists() else ()):
     _line = _line.strip()
     if _line and not _line.startswith("#") and "=" in _line:
         _k, _v = _line.split("=", 1)
