@@ -15,9 +15,10 @@
   ⇒ 若「阻力=昨收」的判据在，11-27 早盘就能收到突破 4.50 的推送。
 
 【功能范围（明确边界）】
-  ✅ 盘中实时盯盘：突破阻力 / 跌破支撑 / 大额压单（卖） / 大额托单（买）
+  ✅ 盘中实时盯盘：突破阻力 / 跌破支撑 / 涨停 / 跌停
+     ★ 2026-12-22：压单/托单不再作为提醒信号（过频且阈值未校准），仅展示五档盘口
   ✅ 自动标注当日支撑/阻力（规则见下）
-  ✅ 企微推送（每只票每类信号每日至多 1 次）
+  ✅ 企微推送（每只票每类信号每日至多 1 次；只推 PUSH_KINDS 重要信号）
   ❌ **不给买卖指令**：只陈述"发生了什么"，不说"该买该卖"
   ❌ 不改评分、不进闸门、不碰模拟盘
   ❌ 不做回测验证（阈值是经验值，未校准 —— 与 tier_alert 同纪律，必须写在推送里）
@@ -93,6 +94,18 @@ NEWS_MAX = max(1, min(20, int(os.environ.get("WATCH_NEWS_MAX") or 15)))
 NEWS_HOLD_DAYS = max(1, min(10, int(os.environ.get("WATCH_NEWS_HOLD") or 3)))
 PUSH_ENABLED = (os.environ.get("WATCH_RADAR_PUSH") or "1").strip() != "0"
 CHECK_INTERVAL = max(30, int(os.environ.get("WATCH_RADAR_INTERVAL_SEC") or 60))
+# ★★ 2026-12-22（用户："个股盯盘的信息提醒有点频繁了，只需要提醒比较重要的即可"）：
+#   只保留**关键价位 / 封板**类实质信号进入去重、落库与企微推送：
+#     breakout 突破阻力 / breakdown 跌破支撑 / limit_up 涨停 / limit_down 跌停
+#   wall_ask 压单 / wall_bid 托单属盘口挂单噪音（阈值未校准、易幌骗），
+#   不再产生信号、不再推送 —— 但五档盘口本身仍在分时面板照常展示，信息不丢。
+#   可用 WATCH_RADAR_PUSH_KINDS 逗号分隔覆盖，留空=用默认四类。
+_ALL_SIGNAL_KINDS = ("breakout", "breakdown", "limit_up", "limit_down",
+                     "wall_ask", "wall_bid")
+_DEFAULT_PUSH_KINDS = ("breakout", "breakdown", "limit_up", "limit_down")
+_env_kinds = (os.environ.get("WATCH_RADAR_PUSH_KINDS") or "").strip()
+PUSH_KINDS = tuple(k.strip() for k in _env_kinds.split(",")
+                   if k.strip() in _ALL_SIGNAL_KINDS) or _DEFAULT_PUSH_KINDS
 
 BREAK_PCT = 0.003          # 突破/跌破幅度 0.3%
 WALL_ABS = 200000          # 压单绝对阈值：20 万手
@@ -1087,6 +1100,11 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
                            "asks": asks, "bids": bids,
                            "wall_thr": round(thr, 0)}
 
+    # ★★ 2026-12-22（用户："提醒有点频繁，只需要提醒比较重要的"）：
+    #   只保留重要信号进入去重/落库/推送；压单/托单仍照常维护五档盘口与 _last_wall，
+    #   但不生成提醒信号（想恢复可设 WATCH_RADAR_PUSH_KINDS 含 wall_ask/wall_bid）。
+    signals = [s for s in signals if s.get("kind") in PUSH_KINDS]
+
     # 去重（每票每类每日一次）
     ensure_tables()
     fresh = []
@@ -1605,7 +1623,8 @@ def format_push(signals: List[Dict], comment: str = "") -> str:
         lines.append("  ↳ " + str(s.get("detail") or ""))
     lines.append("")
     lines.append("口径：阻力=昨收；支撑=min(昨收, 近5日低点)；"
-                 "突破/跌破幅度 0.3%；压单需连续 2 次快照（防幌骗）。")
+                 "突破/跌破幅度 0.3%；仅关键位突破/跌破与涨跌停推提醒"
+                 "（压单/托单仅页面展示盘口、不推企微）。")
     lines.append("⚠️ 观察器，**不是买卖建议**；阈值未回测校准。")
     # ★ 2026-12-13：候选池纪律 —— 回测样本仅 9 笔，不能读成推荐
     if any(s.get("tag") == "rotation" for s in signals):
@@ -1731,6 +1750,7 @@ def status(day: str = None) -> Dict:
                "break_pct": BREAK_PCT,
                "wall_abs": WALL_ABS, "wall_ratio": WALL_RATIO,
                "interval_sec": CHECK_INTERVAL,
+               "push_kinds": list(PUSH_KINDS),
            }}
     _STATUS_CACHE.update({"ts": _now, "key": d, "data": res})
     return res

@@ -27,8 +27,9 @@
             <span class="px-1.5 py-0 rounded text-[10px] border"
                   :class="levelSourceCls('radar')" :title="LEVEL_SOURCE.radar.desc">{{ LEVEL_SOURCE.radar.short }}</span>
             最多 <b class="text-gray-300">{{ status.max_codes || 30 }}</b> 只 ·
-            阻力=昨收 · 支撑=min(昨收, 近5日最低) · 盘中 60 秒一刷 ·
-            突破/跌破/大额压单推企微
+            阻力=昨收 · 支撑=min(昨收, 近5日最低) ·
+            <b class="text-gray-300">手动点「开始盯盘」加载</b> ·
+            仅关键位突破/跌破与涨跌停推提醒（压单/托单只展示盘口）
           </p>
           <p v-if="status.mode === 'portfolio' || status.mode === 'mixed'" class="text-[10px] text-muted mt-0.5">
             清单与持仓共存：手动标的 + 持仓合并盯盘（最多 {{ status.max_codes || 30 }} 只）。
@@ -54,9 +55,9 @@
               <div v-if="searching" class="px-2 py-1.5 text-[10px] text-muted">搜索中…</div>
             </div>
           </div>
-          <button @click="scan" :disabled="scanning || loading"
+          <button @click="startMonitor" :disabled="scanning || loading"
             class="px-3 py-1.5 rounded text-xs border border-border text-muted hover:text-gray-200 transition-colors disabled:opacity-50">
-            {{ loading ? '加载中…' : (scanning ? '扫描中…' : '↻ 扫描') }}
+            {{ loading ? '加载中…' : (scanning ? '扫描中…' : (monitorActive ? '↻ 手动刷新' : '▶ 开始盯盘')) }}
           </button>
         </div>
       </div>
@@ -99,6 +100,71 @@
     </div>
     <p v-if="rotMsg" class="text-[10px] text-muted">{{ rotMsg }}</p>
     <p v-if="newsMsg" class="text-[10px] text-muted">{{ newsMsg }}</p>
+
+    <!-- ★★ 2026-12-22（用户："消息映射的内容位置要在宏观数据下"）：
+         宏观数据（WorkbenchTopBar 顶栏 + 盘面速览）提到三个 tab 内容之上常驻 ——
+         消息映射 / 候选池 / 我的盯盘都在宏观数据下方，切 tab 时顶栏不再被挤动。 -->
+    <WorkbenchTopBar
+      class="sticky top-12 z-30"
+      v-model:selected-date="tbSelectedDate" :show-date="false"
+      :overview="overview" :globals="tbGlobals" :macro-overnight="tbMacroOvernight"
+      :macro="tbMacro" :temperature="tbTemperature" :regime-label="tbRegimeLabel" />
+    <!-- ★★ 盘面速览：竖向长条 **fixed 定位**（2026-11-29 用户："fixed定位，不要占用个股的空间"）——
+         左侧贴边、上下贯通，卡片流不为其预留任何宽度；内容超长走内部滚动。
+         ★★ 2026-12-13 修：原条件带 `viewTab === 'main'`，切到候选池 tab 速览被整个卸载。
+         它是**全局盘面**而非个股卡属性，两个 tab 都应常驻；且 fixed 不占卡片宽度。 -->
+    <div v-if="!briefCollapsed" class="fixed left-3 top-[7rem] w-[150px] z-40">
+      <div class="bg-card border border-border rounded-lg p-2 shadow-xl">
+        <div class="flex items-center justify-between mb-1">
+          <span class="text-xs font-semibold">盘面速览</span>
+          <button @click="toggleBrief()" title="收起"
+            class="text-muted hover:text-gray-200 leading-none px-1 text-sm">×</button>
+          <span class="text-[10px] font-mono flex items-center gap-1"
+            :class="ovStyle?.from_snapshot ? 'text-amber-400/80' : 'text-muted'"
+            :title="ovStyle?.from_snapshot ? '行情缓存来自收盘快照 ⇒ 数据是上一交易日收盘，不是今天的' : '后端内存缓存，盘中每 2~3 分钟刷新'">
+            {{ ovStyle?.from_snapshot ? `快照 ${String(ovStyle?.as_of || '').slice(5, 16)}` : `实时 ${String(ovStyle?.as_of || '').slice(11, 16)}` }}
+            <button @click="loadBrief()" class="text-accent hover:underline" title="重新拉取">↻</button>
+          </span>
+        </div>
+        <div class="space-y-1 text-xs py-1">
+          <div class="flex items-center justify-between"><span class="text-muted">上涨</span><b class="font-mono text-red-400">{{ overview.stats?.up_count ?? '—' }}</b></div>
+          <div class="flex items-center justify-between"><span class="text-muted">下跌</span><b class="font-mono text-emerald-400">{{ overview.stats?.down_count ?? '—' }}</b></div>
+          <div class="flex items-center justify-between"><span class="text-muted">涨停</span><b class="font-mono text-red-400">{{ overview.stats?.limit_up ?? '—' }}</b></div>
+          <div class="flex items-center justify-between"><span class="text-muted">跌停</span><b class="font-mono text-emerald-400">{{ overview.stats?.limit_down ?? '—' }}</b></div>
+          <div class="flex items-center justify-between"><span class="text-muted">成交</span><b class="font-mono text-gray-200">{{ amountText }}</b></div>
+          <div v-if="amountRt?.available && amountRt.show_ratio" class="flex items-center justify-between"><span class="text-muted">环比</span><b class="font-mono"
+            :class="amountRt.verdict === '放量' ? 'text-red-400' : amountRt.verdict === '缩量' ? 'text-emerald-400' : 'text-gray-400'">{{ amountRt.verdict }} {{ signNum(amountRt.ratio_pct) }}%</b></div>
+          <div class="flex items-center justify-between"><span class="text-muted">情绪判读</span><b class="font-bold" :class="briefEmotionCls">{{ emotion?.verdict || '—' }}</b></div>
+        </div>
+        <div v-if="ovStyle?.available" class="text-xs py-1 border-t border-border/40 mt-1 space-y-1">
+          <div class="flex items-center justify-between">
+            <span class="text-muted">风格</span>
+            <b class="cursor-help" :class="briefStyleCls" :title="briefStyleTitle">{{ ovStyle.label }}</b>
+          </div>
+          <div class="flex items-center justify-between font-mono text-[11px] text-muted"><span>大/中/小</span><span>{{ fmt1(ovBig?.avg) }}/{{ fmt1(ovMid?.avg) }}/{{ fmt1(ovSmall?.avg) }}%</span></div>
+          <div class="flex items-center justify-between font-mono text-[11px] text-muted cursor-help"
+            title="背离 = 市值加权涨幅 − 等权涨幅；正=权重强于个股（做个股偏逆风），负=个股强于权重"><span>背离</span><span>{{ fmt1(ovStyle.spread) }}%</span></div>
+        </div>
+        <div v-if="emotion" class="text-xs py-1 border-t border-border/40 mt-1 space-y-1 text-muted">
+          <div class="flex items-center justify-between"><span class="text-muted">{{ prevLimitLabel() }}涨停</span><b class="font-mono text-gray-200">{{ emotion.prev_limit_count ?? '—' }} 只</b></div>
+          <div class="flex items-center justify-between"><span class="text-muted">赚钱效应</span><b :class="pctCls(emotion.prev_limit_today_pct)">{{ emotion.prev_limit_today_pct != null ? signNum(emotion.prev_limit_today_pct) + '%' : '—' }}</b></div>
+          <div class="flex items-center justify-between"><span class="text-muted">连板</span><span class="text-gray-200 text-right">{{ emotion.max_streak ?? '—' }}<template
+            v-if="emotion.leader_name || emotion.leader">（{{ emotion.leader_name || emotion.leader }}）</template></span></div>
+          <div class="text-right cursor-help opacity-70"
+            :title="emotion.note || '涨跌停/连板按板幅判定：ST 5% / 主板 10% / 创业板·科创 20% / 北交所 30%'">口径 ⓘ</div>
+          <div v-if="emotion?.leap?.ok && emotion.leap.level !== 'normal'"
+            class="cursor-help leading-tight" :class="emotion.leap.level === 'leap' ? 'text-red-400/90' : 'text-emerald-400/90'"
+            :title="emotion.leap.note || '情绪跃迁观察：观察项，不是信号'">
+            跃迁 <b class="font-mono">{{ emotion.leap.today_limit_up }}/{{ emotion.leap.prev_limit_up }}</b>
+            {{ emotion.leap.ratio }}x<span class="text-[10px] opacity-60">（n={{ emotion.leap.hist?.n }}，对照 {{ emotion.leap.hist?.baseline?.up_rate_pct }}%）</span></div>
+        </div>
+        <div class="text-[10px] text-muted mt-1 pt-1 border-t border-border/40">数据与工作台「盘面速览」同源</div>
+      </div>
+    </div>
+    <button v-else @click="toggleBrief()"
+      class="fixed left-3 top-[7rem] z-40 px-2 py-1 rounded border border-border bg-card text-[10px] text-muted hover:text-accent hover:border-accent/40 shadow-lg">
+      📊 盘面速览
+    </button>
 
     <!-- ★★ 2026-12-20：金十消息映射候选池（标记 = 消息映射 + 方向 + 主线）
          ★ 同日升级：跟「我的盯盘」一样**直接盯盘**（实时价/分时+五档/关键位/已触发信号/自动扫描） -->
@@ -221,11 +287,12 @@
                 · 距支撑 <b class="font-mono text-fall">{{ fmtSigned(distPct(r.support, snapOf(r.code).price)) }}%</b>
               </span>
             </div>
-            <!-- 公共面板：分时 + 五档盘口（与个股/题材候选卡同源；收起不挂分时省额度） -->
-            <WatchChartPane v-if="newsOpen[r.code] !== false"
+            <!-- 公共面板：分时 + 五档盘口（与个股/题材候选卡同源；手动开始盯盘后才挂载） -->
+            <WatchChartPane v-if="monitorActive && newsOpen[r.code] !== false"
               :code="r.code" :resistance="toNum(r.resistance)" :support="toNum(r.support)"
               :snap="snapOf(r.code)" :interval-ms="chartIntervalMs"
               :delay-ms="chartDelayBy(newsTargets.length, ri)" :regime="tbRegimeLabel" @qt="onQt" />
+            <p v-else-if="!monitorActive" class="text-[10px] text-muted/70 mt-2">点右上角「▶ 开始盯盘」加载分时与盘口</p>
             <!-- 今日已触发信号（与个股卡同款） -->
             <div v-if="sigOf(r.code).length" class="mt-3 pt-2 border-t border-border/30 space-y-1">
               <div v-for="(s, i) in sigOf(r.code)" :key="i" class="text-[11px] text-gray-300">
@@ -264,69 +331,6 @@
       </div>
     </div>
 
-    <!-- ★★ 2026-11-29：布局 = 左盘面速览 aside（竖排长条，xl 粘性）+ 右盯盘卡流；
-         TopBar 粘性钉在搜索卡下方（top-12，即 48px 导航之下）。窄屏（<xl）aside 掉到卡片上方、取消粘性。 -->
-    <WorkbenchTopBar
-      class="sticky top-12 z-30"
-      v-model:selected-date="tbSelectedDate" :show-date="false"
-      :overview="overview" :globals="tbGlobals" :macro-overnight="tbMacroOvernight"
-      :macro="tbMacro" :temperature="tbTemperature" :regime-label="tbRegimeLabel" />
-    <!-- ★★ 盘面速览：竖向长条 **fixed 定位**（2026-11-29 用户："fixed定位，不要占用个股的空间"）——
-         左侧贴边、上下贯通，卡片流不为其预留任何宽度；内容超长走内部滚动。
-         ★★ 2026-12-13 修：原条件带 `viewTab === 'main'`，切到候选池 tab 速览被整个卸载。
-         它是**全局盘面**而非个股卡属性，两个 tab 都应常驻；且 fixed 不占卡片宽度。 -->
-    <div v-if="!briefCollapsed" class="fixed left-3 top-[7rem] w-[150px] z-40">
-      <div class="bg-card border border-border rounded-lg p-2 shadow-xl">
-        <div class="flex items-center justify-between mb-1">
-          <span class="text-xs font-semibold">盘面速览</span>
-          <button @click="toggleBrief()" title="收起"
-            class="text-muted hover:text-gray-200 leading-none px-1 text-sm">×</button>
-          <span class="text-[10px] font-mono flex items-center gap-1"
-            :class="ovStyle?.from_snapshot ? 'text-amber-400/80' : 'text-muted'"
-            :title="ovStyle?.from_snapshot ? '行情缓存来自收盘快照 ⇒ 数据是上一交易日收盘，不是今天的' : '后端内存缓存，盘中每 2~3 分钟刷新'">
-            {{ ovStyle?.from_snapshot ? `快照 ${String(ovStyle?.as_of || '').slice(5, 16)}` : `实时 ${String(ovStyle?.as_of || '').slice(11, 16)}` }}
-            <button @click="loadBrief()" class="text-accent hover:underline" title="重新拉取">↻</button>
-          </span>
-        </div>
-        <div class="space-y-1 text-xs py-1">
-          <div class="flex items-center justify-between"><span class="text-muted">上涨</span><b class="font-mono text-red-400">{{ overview.stats?.up_count ?? '—' }}</b></div>
-          <div class="flex items-center justify-between"><span class="text-muted">下跌</span><b class="font-mono text-emerald-400">{{ overview.stats?.down_count ?? '—' }}</b></div>
-          <div class="flex items-center justify-between"><span class="text-muted">涨停</span><b class="font-mono text-red-400">{{ overview.stats?.limit_up ?? '—' }}</b></div>
-          <div class="flex items-center justify-between"><span class="text-muted">跌停</span><b class="font-mono text-emerald-400">{{ overview.stats?.limit_down ?? '—' }}</b></div>
-          <div class="flex items-center justify-between"><span class="text-muted">成交</span><b class="font-mono text-gray-200">{{ amountText }}</b></div>
-          <div v-if="amountRt?.available && amountRt.show_ratio" class="flex items-center justify-between"><span class="text-muted">环比</span><b class="font-mono"
-            :class="amountRt.verdict === '放量' ? 'text-red-400' : amountRt.verdict === '缩量' ? 'text-emerald-400' : 'text-gray-400'">{{ amountRt.verdict }} {{ signNum(amountRt.ratio_pct) }}%</b></div>
-          <div class="flex items-center justify-between"><span class="text-muted">情绪判读</span><b class="font-bold" :class="briefEmotionCls">{{ emotion?.verdict || '—' }}</b></div>
-        </div>
-        <div v-if="ovStyle?.available" class="text-xs py-1 border-t border-border/40 mt-1 space-y-1">
-          <div class="flex items-center justify-between">
-            <span class="text-muted">风格</span>
-            <b class="cursor-help" :class="briefStyleCls" :title="briefStyleTitle">{{ ovStyle.label }}</b>
-          </div>
-          <div class="flex items-center justify-between font-mono text-[11px] text-muted"><span>大/中/小</span><span>{{ fmt1(ovBig?.avg) }}/{{ fmt1(ovMid?.avg) }}/{{ fmt1(ovSmall?.avg) }}%</span></div>
-          <div class="flex items-center justify-between font-mono text-[11px] text-muted cursor-help"
-            title="背离 = 市值加权涨幅 − 等权涨幅；正=权重强于个股（做个股偏逆风），负=个股强于权重"><span>背离</span><span>{{ fmt1(ovStyle.spread) }}%</span></div>
-        </div>
-        <div v-if="emotion" class="text-xs py-1 border-t border-border/40 mt-1 space-y-1 text-muted">
-          <div class="flex items-center justify-between"><span class="text-muted">{{ prevLimitLabel() }}涨停</span><b class="font-mono text-gray-200">{{ emotion.prev_limit_count ?? '—' }} 只</b></div>
-          <div class="flex items-center justify-between"><span class="text-muted">赚钱效应</span><b :class="pctCls(emotion.prev_limit_today_pct)">{{ emotion.prev_limit_today_pct != null ? signNum(emotion.prev_limit_today_pct) + '%' : '—' }}</b></div>
-          <div class="flex items-center justify-between"><span class="text-muted">连板</span><span class="text-gray-200 text-right">{{ emotion.max_streak ?? '—' }}<template
-            v-if="emotion.leader_name || emotion.leader">（{{ emotion.leader_name || emotion.leader }}）</template></span></div>
-          <div class="text-right cursor-help opacity-70"
-            :title="emotion.note || '涨跌停/连板按板幅判定：ST 5% / 主板 10% / 创业板·科创 20% / 北交所 30%'">口径 ⓘ</div>
-          <div v-if="emotion?.leap?.ok && emotion.leap.level !== 'normal'"
-            class="cursor-help leading-tight" :class="emotion.leap.level === 'leap' ? 'text-red-400/90' : 'text-emerald-400/90'"
-            :title="emotion.leap.note || '情绪跃迁观察：观察项，不是信号'">
-            跃迁 <b class="font-mono">{{ emotion.leap.today_limit_up }}/{{ emotion.leap.prev_limit_up }}</b>
-            {{ emotion.leap.ratio }}x<span class="text-[10px] opacity-60">（n={{ emotion.leap.hist?.n }}，对照 {{ emotion.leap.hist?.baseline?.up_rate_pct }}%）</span></div>
-        </div>
-        <div class="text-[10px] text-muted mt-1 pt-1 border-t border-border/40">数据与工作台「盘面速览」同源</div>
-      </div>
-    </div>
-    <button v-else @click="toggleBrief()"
-      class="fixed left-3 top-[7rem] z-40 px-2 py-1 rounded border border-border bg-card text-[10px] text-muted hover:text-accent hover:border-accent/40 shadow-lg">
-      📊 盘面速览
-    </button>
     <!-- ③ 盯盘卡：★ 2026-11-28 两只股票**左右并排**（最多 5 只自动换行）。
          原来每张卡占满整行，2 只要滚两屏；现在一行两张，盘口卖/买仍并排、高度不变。 -->
     <!-- ★ 2026-11-29：瀑布流（原生 CSS 多列，columns-2 + break-inside-avoid）——
@@ -402,10 +406,11 @@
             <span class="text-muted/70 shrink-0">到期 {{ r.expire_date }}</span>
           </div>
           <!-- ★ 公共面板：分时 + 五档盘口，与个股卡逐像素同源；错峰按候选池条数摊开 -->
-          <WatchChartPane v-if="rotOpen[r.code] !== false"
+          <WatchChartPane v-if="monitorActive && rotOpen[r.code] !== false"
             :code="r.code" :resistance="toNum(r.resistance)" :support="toNum(r.support)"
             :snap="snapOf(r.code)" :interval-ms="chartIntervalMs"
             :delay-ms="chartDelayBy(rotTargets.length, ri)" :regime="tbRegimeLabel" @qt="onQt" />
+          <p v-else-if="!monitorActive" class="text-[10px] text-muted/70 mt-2">点右上角「▶ 开始盯盘」加载分时与盘口</p>
         </div>
         </div>
         <!-- 免责声明放在 columns 外，否则它自己会被当成一列内容 -->
@@ -693,11 +698,12 @@
 
       <!-- ★ 2026-12-13（方案 B）：分时图 + 五档盘口抽成公共面板，与候选池卡共用同一套视觉/交互。
            唯一差别是错峰延迟：个股按手动清单条数摊开，候选按候选池条数摊开。 -->
-      <WatchChartPane :code="t.code"
+      <WatchChartPane v-if="monitorActive" :code="t.code"
         :resistance="toNum(t.resistance)" :support="toNum(t.support)"
         :t-plan="tPlanOf(t.code)" :snap="snapOf(t.code)"
         :interval-ms="chartIntervalMs" :delay-ms="chartDelay(ti)"
         :regime="tbRegimeLabel" @qt="onQt" />
+      <p v-else class="text-[10px] text-muted/70 mt-2">点右上角「▶ 开始盯盘」加载分时、盘口与实时提醒</p>
 
       <!-- 今日已触发信号 -->
       <div v-if="sigOf(t.code).length" class="mt-3 pt-2 border-t border-border/30 space-y-1">
@@ -720,13 +726,15 @@
       <ul class="text-[11px] text-muted space-y-1 leading-relaxed">
         <li>· <b class="text-gray-300">阻力 = 昨收价</b>：昨日收盘是最强心理位，昨日堆在该价的卖单会延续到今日</li>
         <li>· <b class="text-gray-300">支撑 = min(昨收, 近 5 日最低)</b>：跌破昨收后，下方看近 5 日实测低点</li>
-        <li>· 突破/跌破阈值 {{ ((status.rules?.break_pct || 0.003) * 100).toFixed(1) }}%；
-            压单阈值 max({{ fmtVol(status.rules?.wall_abs || 200000) }} 手, 每分钟均量×{{ status.rules?.wall_ratio || 3 }})</li>
-        <li>· <b class="text-gray-300">压单需连续 2 次快照</b>才推送 —— 挂单随时可撤，单次快照多是幌骗</li>
+        <li>· 突破/跌破阈值 {{ ((status.rules?.break_pct || 0.003) * 100).toFixed(1) }}%</li>
+        <!-- ★★ 2026-12-22：只提醒重要信号 —— 压单/托单过频且阈值未校准，仅展示五档盘口 -->
+        <li>· <b class="text-gray-300">只提醒重要信号</b>：关键位突破/跌破 + 涨停/跌停推企微；
+            压单/托单<b class="text-gray-300">只在盘口展示、不推提醒</b>（挂单随时可撤，易幌骗）</li>
         <!-- ★★ 2026-12-02：涨停/跌停不判突破/跌破 —— 那是恒等式，不是信号 -->
         <li>· <b class="text-gray-300">涨停/跌停不判突破/跌破</b>：阻力=昨收，涨停价=昨收×1.1，
             「突破昨收」是恒等式、零信息量 ⇒ 封板**单列为一类信号**（不丢失，也不再误标为突破）</li>
-        <li>· 每只票每类信号每日最多 1 条；盘中自动扫描间隔 {{ status.rules?.interval_sec || 60 }} 秒</li>
+        <li>· 每只票每类信号每日最多 1 条；<b class="text-gray-300">手动点「开始盯盘」才加载</b>，
+            盘中每 {{ status.rules?.interval_sec || 60 }} 秒自动刷新</li>
         <li>· ⚠️ <b class="text-gray-300">观察器，不是买卖建议</b>；阈值未回测校准，仅供盯盘参考</li>
       </ul>
     </div>
@@ -774,6 +782,10 @@ const KIND_CN = {
 
 const status = ref({})
 const snaps = ref({})            // {code: snapshot}（含五档）
+// ★★ 2026-12-22（用户："个股盯盘不自动加载盯盘，手动加载"）：
+//   进入页面只加载清单/宏观/情报等静态信息，**不自动 scan、不自动 3 秒报价、
+//   不挂载分时图**；点「▶ 开始盯盘」才启动盯盘循环（scan + 分时 + 报价轮询）。
+const monitorActive = ref(false)
 const loading = ref(false)
 const scanning = ref(false)
 const adding = ref(false)
@@ -821,8 +833,8 @@ async function syncNews() {
       + `（映射日 ${(data && data.date) || '—'}，到期 ${(data && data.expire_date) || '—'}）`)
     newsMsg.value = _parts.join('；')
     await reload()
-    // ★ 2026-12-20：同步后立刻进入直接盯盘（取实时价/关键位/信号），不用等 60s 定时器
-    if (newsTargets.value.length) { await scan(true); pollQuotes() }
+    // ★ 2026-12-22：不再自动进入盯盘 —— 只有已点「开始盯盘」时才刷新实时行情
+    if (monitorActive.value && newsTargets.value.length) { await scan(true); pollQuotes() }
   } catch (e) {
     newsMsg.value = '同步失败：' + (e?.response?.data?.detail || e?.message || '未知')
   } finally {
@@ -1604,7 +1616,8 @@ async function add(codeArg = '', nameArg = '') {
   try {
     await addWatchTarget(code, String(nameArg || '').trim())
     await reload()
-    await scan(true)
+    // ★ 2026-12-22：添加后不自动启动盯盘，只有已在盯盘态才刷新
+    if (monitorActive.value) await scan(true)
   } catch (e) {
     err.value = e?.response?.data?.detail || e.message || '添加失败'
   } finally {
@@ -1669,25 +1682,36 @@ function inMarketWindow() {
   return t >= 900 && t <= 1530
 }
 
+// ★★ 2026-12-22（用户："个股盯盘不自动加载盯盘，手动加载"）：
+//   点「▶ 开始盯盘」才启动：一次即时扫描 + 3 秒报价轮询 + 60 秒扫描 + 分时挂载。
+//   只启动一次（repeat 点击等同手动刷新），不自动在 onMounted 里调用。
+async function startMonitor() {
+  if (!monitorCodes().length) {
+    scanMsg.value = '盯盘/候选池/消息映射均为空，先添加标的或同步候选'
+    return
+  }
+  monitorActive.value = true
+  await scan()
+  pollQuotes()
+  // 60s 扫描定时器已在 onMounted 建立（盘中按 monitorActive 判 scan）；这里补启 3 秒报价轮询
+  if (!quoteTimer) {
+    quoteTimer = setInterval(() => { if (inTrading()) pollQuotes() }, 3000)
+  }
+}
+
 onMounted(async () => {
   await reload()
   loadExtras()   // 情报行（消息面/主力行为/做T预案）：并行拉
   loadBrief()    // 盘面速览 aside（工作台同款三接口）：并行拉
   loadTopBar()   // 顶栏组件（宏观面板/情绪温度/市况）：并行拉
   loadTSummary() // 做T 执行状态 + 底仓（T 仓位 chip / 持仓行）：并行拉
-  // ★ 2026-12-20：只有消息映射/候选池、没有手动清单时也要启动直接盯盘（扫描 + 3 秒报价）
-  if (monitorCodes().length) { await scan(true); pollQuotes() }
-  // 页面开着时盘中每 60 秒自动扫一次（与后端 watch_radar_loop 同频）
-  // ★ 2026-11-29：盘中 = 扫描+推送判定；非盘中 = 仅静默刷新清单 ——
-  //   在页面之外（/docs、另一个标签）添加/移除的标的，最多 60s 自动出现/消失，
-  //   不再需要 F5（2026-11-29 用户两次"添加了但不显示"的同款根因）。
+  // ★ 2026-12-22：不自动启动盯盘（scan / 3 秒报价 / 60 秒扫描 / 分时挂载），
+  //   由用户点「▶ 开始盯盘」显式触发。清单/宏观/情报照常加载，页面不空。
+  //   非盘中每 60 秒仅静默刷新清单（在别处增删标的能同步，不算"加载盯盘"）。
   timer = setInterval(() => {
-    if (inTrading()) scan(true)
+    if (monitorActive.value && inTrading()) scan(true)
     else reload(true)
   }, 60000)
-  // ★★ 2026-11-29：价格 3 秒轮询 —— **只更价格/五档**，不判信号（那是 60s 的 scan）。
-  //   盘中开；非盘中/周末关闭（收盘后价格不再变，白轮询没意义）。
-  quoteTimer = setInterval(() => { if (inTrading()) pollQuotes() }, 3000)
 
   // ★★ 2026-11-30（用户："盘面速览和导航栏要改为自动实时刷新，导航栏比工作台慢"）：
   //   【病灶】`loadBrief()` / `loadTopBar()` 原先**只在 onMounted 调一次** ⇒

@@ -509,7 +509,7 @@
   }
   ```
 
-  服务器侧走 `https://ghfast.top/https://github.com/...` 镜像，不受影响。
+  ~~服务器侧走 `https://ghfast.top/...` 镜像~~ ⚠️ **2026-12-20 实测 ghfast.top 已无 DNS 解析** ⇒ 服务器 `git pull` 报 `Could not resolve host: ghfast.top`。修复：在服务器把 origin 切回直连 `https://github.com/klen-h/stock-scoring-v2.git`（本机实测直连可用），失败再试 `https://ghproxy.net/https://github.com/...` 或 `https://gh-proxy.com/...`，或本地 `git archive` 打包 scp 后用 `./deploy.sh --skip-pull`。
 
 ## 12. 用户推演 / 交易纪律（用户自订，"不改规则——那是系统存在的理由"）
 1. **隔夜监控集** = 纳指 + SOX + NVDA + VIX + 布伦特；成长腿开盘预估 = `min(纳指跌幅, SOX÷2.5)`；存储链 `MU × 0.6~0.7`。

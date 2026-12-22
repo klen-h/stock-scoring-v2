@@ -366,3 +366,40 @@ def test_scan_once_source_dedupe_and_push_tags(monkeypatch):
     assert "`候选·题材启动`" in wr.format_push(rot_only)
     manual = [{**res["snapshots"][0], "tag": "manual", "theme": "", "reason": ""}]
     assert "候选" not in wr.format_push(manual)
+
+
+# ───────────────────────── 2026-12-22：提醒只保留重要信号 ─────────────────────────
+def test_push_kinds_default_excludes_wall_signals(monkeypatch):
+    """压单/托单过频 ⇒ 不再产生提醒信号；关键位突破/跌破与涨跌停仍产生；
+    五档盘口照常在 snapshots 里展示（信息不丢）。"""
+    from app import tencent
+    assert wr.PUSH_KINDS == ("breakout", "breakdown", "limit_up", "limit_down")
+    monkeypatch.setattr(wr, "list_targets", lambda: [
+        {"code": "990101", "name": "手动甲", "source": "manual"}])
+    monkeypatch.setattr(wr, "rotation_targets", lambda d=None: [])
+    monkeypatch.setattr(wr, "news_targets", lambda d=None: [])
+    monkeypatch.setattr(wr, "get_levels_batch", lambda codes, d: {})
+    monkeypatch.setattr(wr, "compute_levels", lambda code, d, prev: {
+        "resistance": 10.0, "support": 9.5, "r_src": "昨收", "s_src": "min(昨收,近5日低)"})
+    # 普通价 10.5 ⇒ 突破阻力 10.0；卖一挂 30 万手（连续 2 次）本会触发 wall_ask
+    big_ask = [[10.05, 300000.0], [10.10, 1000.0], [10.15, 1000.0],
+               [10.20, 1000.0], [10.25, 1000.0]]
+    big_bid = [[9.95, 300000.0], [9.90, 1000.0], [9.85, 1000.0],
+               [9.80, 1000.0], [9.75, 1000.0]]
+    depth = {"990101": {"name": "手动甲", "price": 10.5, "prev_close": 10.0,
+                        "limit_up": 11.0, "limit_down": 9.0, "volume": 1000000.0,
+                        "asks": big_ask, "bids": big_bid}}
+    monkeypatch.setattr(tencent, "get_depth_batch", lambda codes: depth)
+    # 先预热一轮建 _last_wall，再扫第二轮（wall 需连续 2 次）
+    wr.scan_once(DAY, push=False)
+    res = wr.scan_once(DAY, push=False)
+    assert res["ok"]
+    kinds = [s["kind"] for s in res["signals"]]
+    assert "breakout" in kinds
+    assert "wall_ask" not in kinds and "wall_bid" not in kinds
+    # 五档盘口仍在快照里
+    snap = next(s for s in res["snapshots"] if s["code"] == "990101")
+    assert len(snap["asks"]) == 5 and len(snap["bids"]) == 5
+
+    # 推送契约文案注明压单/托单不推企微
+    assert "不推企微" in wr.format_push([])
