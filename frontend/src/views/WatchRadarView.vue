@@ -91,6 +91,12 @@
           :class="viewTab === 'pattern' ? 'bg-fuchsia-500/20 text-fuchsia-300 font-semibold' : 'text-muted hover:text-gray-200'">
           形态候选 {{ patternTargets.length }}/{{ patternMax }}
         </button>
+        <!-- ★ 2026-12-22：买入入口（闸门三条件就绪 ready==3）—— 只读观察，数据源同教练卡 -->
+        <button type="button" @click="openGateTab"
+          class="px-3 py-1.5 text-xs transition-colors border-l border-border"
+          :class="viewTab === 'gate' ? 'bg-amber-500/20 text-amber-300 font-semibold' : 'text-muted hover:text-gray-200'">
+          买入入口 {{ gateTargets.length }}
+        </button>
       </div>
       <span class="text-[10px] text-muted/70">
         手动∪持仓与候选池<b class="text-gray-300">名额独立</b> · 候选 T+{{ rotHold }} 到期自动移出 · 消息映射 T+{{ newsHold }} 到期
@@ -106,6 +112,10 @@
       <button v-else-if="viewTab === 'pattern'" type="button" @click="syncPattern" :disabled="syncingPattern"
         class="ml-auto px-2.5 py-1 rounded text-[10px] border border-border text-muted hover:text-fuchsia-300 hover:border-fuchsia-400/40 transition-colors disabled:opacity-50">
         {{ syncingPattern ? '同步中…' : '↻ 同步日报形态' }}
+      </button>
+      <button v-else-if="viewTab === 'gate'" type="button" @click="loadGate" :disabled="gateLoading"
+        class="ml-auto px-2.5 py-1 rounded text-[10px] border border-border text-muted hover:text-amber-300 hover:border-amber-400/40 transition-colors disabled:opacity-50">
+        {{ gateLoading ? '加载中…' : '↻ 刷新' }}
       </button>
     </div>
     <p v-if="rotMsg" class="text-[10px] text-muted">{{ rotMsg }}</p>
@@ -427,6 +437,66 @@
         <p class="text-[10px] text-muted/70 mt-2 leading-relaxed">
           形态研究结论：正边际但不赚钱（胜率 43~45%、T+5 全负），**预登记中**、非买入信号。
           无到期：只由你手动移除；要长期跟踪请点「移入手动」（占手动清单名额）。
+        </p>
+      </template>
+    </div>
+
+    <!-- ★★ 2026-12-22：买入入口（闸门三条件就绪 ready==3）—— 只读观察，数据源同教练卡
+         `GET /score/batch/gate-watch`（读 gate_snapshot_history 最新快照），与
+         `coach_alerts(rule_id=gate_entry)` 同源；三条件 = A 主力吸筹 + B 不追高 + C 市况允许。
+         ⚠️ 回测（mf_edge_check v1.0）：T+5 +0.15pt P=0.30、T+10 +1.03pt P=0.0116 但
+         不重叠子样本方向翻转 ⇒ PARTIAL。不是买入信号，只作观察。 -->
+    <div v-if="viewTab === 'gate'" class="mt-2">
+      <div class="flex items-center gap-2 flex-wrap text-[11px] text-muted mb-2">
+        <span>闸门快照日 <b class="text-gray-300 font-mono">{{ gateData.data_date || '—' }}</b>
+          <span v-if="gateData.source === 'snapshot'" class="text-[10px] text-muted/70">（日批落库）</span></span>
+        <span>市况 <b class="text-gray-300">{{ gateData.regime || '—' }}</b></span>
+        <span>ready==3 <b class="text-amber-300">{{ gateTargets.length }}</b> 只
+          <span class="text-muted/70">/ ready≥2 共 {{ gateData.total || 0 }}</span></span>
+        <span class="text-amber-300/80">A 主力吸筹 + B 不追高 + C 市况允许 · 回测 PARTIAL，非买入信号</span>
+      </div>
+      <div v-if="!gateTargets.length"
+        class="bg-card border border-border rounded-lg p-6 text-center text-xs text-muted">
+        当前无 ready==3 候选<br />
+        <span class="text-[10px] mt-1 inline-block leading-relaxed">
+          防御市天然为 0（机制预期，不是故障）；市况转好后日批快照会写入，点「↻ 刷新」重读
+        </span>
+      </div>
+      <template v-else>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
+          <div v-for="(r, i) in gateTargets" :key="r.code"
+            class="bg-card border border-amber-500/25 rounded-lg p-3 min-w-0">
+            <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="text-sm font-bold"><StockName :code="r.code" :name="r.name" /></span>
+                <span class="px-1.5 py-0.5 rounded text-[10px] border shrink-0 font-semibold bg-amber-500/15 text-amber-300 border-amber-500/30">
+                  三条件就绪
+                </span>
+                <span v-if="r.position_label" class="text-[10px] text-muted">{{ r.position_label }}
+                  <b class="text-gray-300">{{ r.position_pct ?? '—' }}%</b></span>
+              </div>
+              <button type="button" @click="promoteGate(r)"
+                title="加入手动盯盘清单（会占手动名额）"
+                class="text-[10px] px-2 py-0.5 rounded border border-border text-muted
+                       hover:text-accent hover:border-accent/40 transition-colors">
+                移入手动
+              </button>
+            </div>
+            <div class="flex items-center gap-x-2.5 gap-y-1 flex-wrap text-[10px] text-muted mb-1">
+              <span>主力阶段 <b class="text-gray-300">{{ r.phase_cn || '—' }}</b></span>
+              <span>5日主力占额 <b class="text-gray-300">{{ r.flow5_amt != null ? Number(r.flow5_amt).toFixed(2) + '%' : '—' }}</b></span>
+              <span v-if="r.price_pos != null">筹码位置 <b class="text-gray-300">{{ (Number(r.price_pos) * 100).toFixed(0) }}%</b></span>
+              <span v-if="r.winner_ratio != null">获利盘 <b class="text-gray-300">{{ (Number(r.winner_ratio) * 100).toFixed(0) }}%</b></span>
+            </div>
+            <div v-if="(r.strategies || []).length" class="text-[10px] text-muted">
+              战法附注：{{ (r.strategies || []).map(s => s.name || s).join('、') }}
+            </div>
+            <div v-if="r.hint" class="text-[10px] text-muted mt-1">{{ r.hint }}</div>
+          </div>
+        </div>
+        <p class="text-[10px] text-muted/70 mt-2 leading-relaxed">
+          数据源 = 日批闸门快照（`gate_snapshot_history`），与教练卡「买入入口（闸门三条件就绪）」留痕同源；
+          只读观察，不自动推送、不进决策链。统计为描述性，不构成买入建议。
         </p>
       </template>
     </div>
@@ -882,6 +952,8 @@ import {
   syncWatchPattern,
   removeWatchPattern,
   } from '../api/modules/market'
+// ★ 2026-12-22：买入入口（闸门 ready==3）—— 复用评分域的闸门观察池接口（只读）
+import { getGateWatch } from '../api/modules/score'
 import { searchStock } from '../api/modules/stock'
 // ★ 2026-12-06（M3）：空态"从自选股导入"需要读自选清单
 import { getUserWatchlist } from '../api/modules/portfolio'
@@ -916,7 +988,7 @@ const scanMsg = ref('')
 // ★★ 2026-12-13（用户："高置信候选自动加入盯盘，跟现在的区分开，切换 tab 查看"）：
 //   候选池是**独立通道** —— 名额独立（不挤占手动/持仓）、T+3 到期自动移出。
 //   ⚠️ 观察通道：回测仅 9 笔样本，不是买入推荐。
-const viewTab = ref('main')                 // 'main' | 'rotation' | 'news' | 'pattern'
+const viewTab = ref('main')                 // 'main' | 'rotation' | 'news' | 'pattern' | 'gate'
 // ★ 2026-12-20：消息映射候选池（服务端 status.news 下发；带「消息映射+方向+主线」标记）
 const newsTargets = computed(() => (status.value.news && status.value.news.targets) || [])
 const newsMax = computed(() => (status.value.news && status.value.news.max) || 15)
@@ -1054,6 +1126,35 @@ async function promotePattern(r) {
   } finally {
     promotingPattern.value = ''
     setTimeout(() => { patternMsg.value = '' }, 5000)
+  }
+}
+// ★ 2026-12-22：买入入口（闸门 ready==3）—— 只读观察，数据源同教练卡
+const gateData = ref({})
+const gateTargets = computed(() =>
+  (gateData.value.items || []).filter(x => Number(x.ready) === 3))
+const gateLoading = ref(false)
+async function loadGate() {
+  gateLoading.value = true
+  try {
+    const { data } = await getGateWatch(400)
+    gateData.value = data || {}
+  } catch (e) {
+    gateData.value = { items: [], error: e?.message || '加载失败' }
+  } finally {
+    gateLoading.value = false
+  }
+}
+function openGateTab() {
+  viewTab.value = 'gate'
+  if (!gateData.value.items) loadGate()
+}
+async function promoteGate(r) {
+  try {
+    await addWatchTarget(r.code, r.name || '')
+    await reload()
+    alert(`${r.name || r.code} 已加入手动盯盘清单`)
+  } catch (e) {
+    alert('加入失败：' + (e?.response?.data?.detail || e?.message || '未知'))
   }
 }
 const rotOpen = ref({})                     // 候选卡**收起**状态：key 不存在 = 默认展开（与个股卡一致）
