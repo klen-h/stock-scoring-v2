@@ -2843,6 +2843,75 @@ def gate_watch(limit: int = 80, live: bool = False):
     return {**data, "items": (data.get("items") or [])[:limit]}
 
 
+@router.get("/batch/gate-watch/entry")
+def gate_watch_entry(top: int = 20, gap_pct: float = 3.0):
+    """买入入口（闸门 ready==3）应用**回测最高胜率策略**的择时过滤（只读观察）。
+
+    ★ 2026-12-22（用户："数量有点多了，应用高胜率策略过滤 ready==3"）：
+      `candidate_lab.py` 8 策略同候选集回测（2026-10-23~12-21，T+1 开盘/持 5 日/
+      成本 0.3%）中「置信度Top5·高开>3%放弃」胜率最高 **56.8%**，也是唯一累计
+      正收益（+2.73%、盈亏比 1.26、夏普 0.57）—— 相对「置信度Top5」基准
+      （55.6%/−1.56%）的增量正来自**「高开>3%放弃」**这条择时规则。
+      ⇒ 把该规则迁移到 ready==3：入场日（次日）开盘相对昨收高开 > gap_pct% 即剔除。
+
+    【口径】高开 = 实时行情 `open / prev_close - 1`（与回测
+      `candidate_lab.py:321-325` 的「入场日 open / 前一日 close − 1」同源）；
+      无实时价（停牌/未开盘）⇒ 不填 0、不判通过，`gap_ok=None` 单列。
+    【纪律】纯只读观察，**不进决策链、不推送、不改闸门**；描述性对比无显著性检验，
+      样本窗口短，不可当结论（同 candidate_lab 红线）。
+    """
+    data = _gate_watch_from_snapshot()
+    if data is None:
+        now = time.time()
+        if _GATE_WATCH["val"] and now - _GATE_WATCH["ts"] < 300:
+            data = _GATE_WATCH["val"]
+        else:
+            data = _gate_watch_live()
+            data["source"] = "live"
+            data["data_date"] = None
+    ready3 = [x for x in (data.get("items") or []) if int(x.get("ready") or 0) == 3]
+    def _num(v):
+        try:
+            f = float(v)
+            return f if f > 0 else None
+        except (TypeError, ValueError):
+            return None
+    # 实时行情只读内存缓存（零外部请求；盘中由调度器每 ~120s 刷新）
+    from app import tencent
+    stocks = tencent.get_stocks_batch_cached([str(x.get("code")) for x in ready3])
+    gap = max(0.0, min(20.0, float(gap_pct)))
+    top_n = max(1, min(100, int(top)))
+    out = []
+    for x in ready3:
+        c = str(x.get("code"))
+        q = stocks.get(c) or {}
+        op, pc = _num(q.get("open")), _num(q.get("prev_close"))
+        gap_v = (round((op / pc - 1) * 100, 2)
+                 if (op and pc and op > 0 and pc > 0) else None)
+        gap_ok = None if gap_v is None else (gap_v <= gap)
+        out.append({**x, "gap_pct": gap_v, "gap_ok": gap_ok,
+                    "live_price": _num(q.get("price")),
+                    "live_prev_close": pc, "live_open": op})
+    # 高开过滤：明确超阈值的剔除；无实时价（收盘后/停牌/缓存空）**不误杀**，
+    #   保留并按主力占额排序截断，单独计数 n_no_price（fail-open + 诚实标注）。
+    kept = [x for x in out if x["gap_ok"] is not False]
+    # 排序沿用 gate_watch（ready 降序 → flow5_amt 降序），取前 top_n
+    return {
+        "ok": True,
+        "data_date": data.get("data_date"),
+        "source": data.get("source"),
+        "regime": data.get("regime"),
+        "ready3": len(ready3),
+        "gap_pct": gap, "top": top_n,
+        "n_pass": len(kept),
+        "n_drop_gap": sum(1 for x in out if x["gap_ok"] is False),
+        "n_no_price": sum(1 for x in kept if x["gap_ok"] is None),
+        "items": kept[:top_n],
+        "basis": ("高开>3%放弃（candidate_lab 8 策略回测最高胜率 56.8%、唯一正累计 +2.73%）；"
+                  "只读观察、非买入信号，无显著性检验，样本窗口短不可当结论"),
+    }
+
+
 @router.get("/batch/portfolio-radar")
 def portfolio_radar_api():
     """持仓雷达：把散落各处的状态**按用户持仓聚合**（2026-09-23 用户提出）。

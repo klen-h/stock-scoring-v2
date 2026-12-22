@@ -46,6 +46,9 @@ export const getDefensiveGroup = (day) => http.get('/score/batch/defensive-group
 //   不要在各页面自建 axios 实例（否则加鉴权后立刻 401，且错误处理各写一套）。
 
 export const getGateWatch = (limit = 80) => http.get('/score/batch/gate-watch', { params: { limit }, timeout: 60000 })
+// ★ 2026-12-22：买入入口 ready==3 应用回测最高胜率策略（高开>3%放弃 + TopN）过滤
+export const getGateWatchEntry = (top = 20, gapPct = 3.0) =>
+  http.get('/score/batch/gate-watch/entry', { params: { top, gap_pct: gapPct }, timeout: 60000 })
 // ★ 2026-10-11（P1）个股「一页纸诊断」：既有结构化事实的聚合表述（**不是投资建议**）。
 //   ⚠️ 路径是**两段** `/score/diag/{symbol}`：后端 `/{symbol}` 单段通配路由会吞掉单段静态路径
 //   （2026-09-22 实锤，同上）。ai=false 只要事实（零 LLM 成本）；ai=true 追加 AI 解读。

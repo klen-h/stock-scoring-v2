@@ -441,25 +441,32 @@
       </template>
     </div>
 
-    <!-- ★★ 2026-12-22：买入入口（闸门三条件就绪 ready==3）—— 只读观察，数据源同教练卡
-         `GET /score/batch/gate-watch`（读 gate_snapshot_history 最新快照），与
-         `coach_alerts(rule_id=gate_entry)` 同源；三条件 = A 主力吸筹 + B 不追高 + C 市况允许。
-         ⚠️ 回测（mf_edge_check v1.0）：T+5 +0.15pt P=0.30、T+10 +1.03pt P=0.0116 但
-         不重叠子样本方向翻转 ⇒ PARTIAL。不是买入信号，只作观察。 -->
+    <!-- ★★ 2026-12-22：买入入口（闸门 ready==3）应用回测最高胜率策略过滤（只读观察）
+         `GET /score/batch/gate-watch/entry`：ready==3 +「高开>3%放弃」择时 + Top20。
+         candidate_lab 8 策略回测中「置信度Top5·高开>3%放弃」胜率最高 56.8%、
+         唯一累计正收益 +2.73%（盈亏比 1.26、夏普 0.57），增量来自「高开>3%放弃」。
+         数据源 = 日批闸门快照 gate_snapshot_history，与教练卡 gate_entry 同源。 -->
     <div v-if="viewTab === 'gate'" class="mt-2">
       <div class="flex items-center gap-2 flex-wrap text-[11px] text-muted mb-2">
         <span>闸门快照日 <b class="text-gray-300 font-mono">{{ gateData.data_date || '—' }}</b>
           <span v-if="gateData.source === 'snapshot'" class="text-[10px] text-muted/70">（日批落库）</span></span>
         <span>市况 <b class="text-gray-300">{{ gateData.regime || '—' }}</b></span>
-        <span>ready==3 <b class="text-amber-300">{{ gateTargets.length }}</b> 只
-          <span class="text-muted/70">/ ready≥2 共 {{ gateData.total || 0 }}</span></span>
-        <span class="text-amber-300/80">A 主力吸筹 + B 不追高 + C 市况允许 · 回测 PARTIAL，非买入信号</span>
+        <span>ready==3 <b class="text-amber-300">{{ gateData.ready3 ?? 0 }}</b> 只 ⇒
+          高开≤{{ gateData.gap_pct ?? 3 }}% 过滤后 <b class="text-emerald-300">{{ gateTargets.length }}</b> 只</span>
+        <span v-if="gateData.n_drop_gap" class="text-[10px] text-fall/90">高开剔除 {{ gateData.n_drop_gap }}</span>
+        <span v-if="gateData.n_no_price" class="text-[10px] text-muted/70">无实时开盘 {{ gateData.n_no_price }}</span>
+      </div>
+      <div class="mb-2 text-[10px] text-amber-300/80 leading-relaxed">
+        应用回测最高胜率策略「置信度Top5·高开>3%放弃」（8 策略胜率 56.8%、唯一累计正收益 +2.73%）：
+        剔除次日高开 &gt;{{ gateData.gap_pct ?? 3 }}% 的票，按主力占额取前 {{ gateData.top ?? 20 }} 只。
+        <b class="text-gray-300">描述性观察，非买入信号。</b>
       </div>
       <div v-if="!gateTargets.length"
         class="bg-card border border-border rounded-lg p-6 text-center text-xs text-muted">
-        当前无 ready==3 候选<br />
+        当前无通过过滤的 ready==3 候选<br />
         <span class="text-[10px] mt-1 inline-block leading-relaxed">
-          防御市天然为 0（机制预期，不是故障）；市况转好后日批快照会写入，点「↻ 刷新」重读
+          防御市天然为 0（机制预期，不是故障）；或全部高开 &gt;{{ gateData.gap_pct ?? 3 }}% 被剔除。
+          市况转好后点「↻ 刷新」重读。
         </span>
       </div>
       <template v-else>
@@ -471,6 +478,12 @@
                 <span class="text-sm font-bold"><StockName :code="r.code" :name="r.name" /></span>
                 <span class="px-1.5 py-0.5 rounded text-[10px] border shrink-0 font-semibold bg-amber-500/15 text-amber-300 border-amber-500/30">
                   三条件就绪
+                </span>
+                <span v-if="r.gap_pct != null"
+                  class="px-1.5 py-0.5 rounded text-[10px] border shrink-0"
+                  :class="r.gap_pct > 0 ? 'bg-rise/15 text-rise border-rise/30' : 'bg-fall/15 text-fall border-fall/30'"
+                  :title="'当日开盘相对昨收高开幅度（回测高开>3%放弃口径）'">
+                  高开 {{ r.gap_pct > 0 ? '+' : '' }}{{ r.gap_pct }}%
                 </span>
                 <span v-if="r.position_label" class="text-[10px] text-muted">{{ r.position_label }}
                   <b class="text-gray-300">{{ r.position_pct ?? '—' }}%</b></span>
@@ -495,8 +508,8 @@
           </div>
         </div>
         <p class="text-[10px] text-muted/70 mt-2 leading-relaxed">
-          数据源 = 日批闸门快照（`gate_snapshot_history`），与教练卡「买入入口（闸门三条件就绪）」留痕同源；
-          只读观察，不自动推送、不进决策链。统计为描述性，不构成买入建议。
+          {{ gateData.basis || '只读观察，不自动推送、不进决策链；描述性对比无显著性检验，样本窗口短不可当结论。' }}
+          高开用实时行情内存缓存（盘中每 ~120s 刷新），非交易时段为最近快照口径。
         </p>
       </template>
     </div>
@@ -952,8 +965,8 @@ import {
   syncWatchPattern,
   removeWatchPattern,
   } from '../api/modules/market'
-// ★ 2026-12-22：买入入口（闸门 ready==3）—— 复用评分域的闸门观察池接口（只读）
-import { getGateWatch } from '../api/modules/score'
+// ★ 2026-12-22：买入入口（闸门 ready==3）—— 复用评分域的闸门过滤接口（只读）
+import { getGateWatchEntry } from '../api/modules/score'
 import { searchStock } from '../api/modules/stock'
 // ★ 2026-12-06（M3）：空态"从自选股导入"需要读自选清单
 import { getUserWatchlist } from '../api/modules/portfolio'
@@ -1128,15 +1141,14 @@ async function promotePattern(r) {
     setTimeout(() => { patternMsg.value = '' }, 5000)
   }
 }
-// ★ 2026-12-22：买入入口（闸门 ready==3）—— 只读观察，数据源同教练卡
+// ★ 2026-12-22：买入入口（闸门 ready==3）—— 应用回测最高胜率策略（高开>3%放弃 + TopN）过滤
 const gateData = ref({})
-const gateTargets = computed(() =>
-  (gateData.value.items || []).filter(x => Number(x.ready) === 3))
+const gateTargets = computed(() => gateData.value.items || [])
 const gateLoading = ref(false)
 async function loadGate() {
   gateLoading.value = true
   try {
-    const { data } = await getGateWatch(400)
+    const { data } = await getGateWatchEntry(20, 3.0)
     gateData.value = data || {}
   } catch (e) {
     gateData.value = { items: [], error: e?.message || '加载失败' }
