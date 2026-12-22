@@ -72,6 +72,11 @@ _T_ROTATION = "watch_rotation"
 #   金十消息映射独立候选池（T+3 到期、独立名额、可移除/移入手动、进扫描与推送）。
 #   与题材候选池一样不挤占手动/持仓名额，但两者是不同通道。
 _T_NEWS = "watch_news"
+# ★ 2026-12-22（用户："个股盯盘再加一个 tab，内容是日报中的缩量启动形态，最多 15 个，
+#   没有过期的说法，我手动移除就行"）：日报形态候选独立池（数据源 = pattern_scan_daily，
+#   与盘后简报 `_render_pattern_md` 同源）。**无到期**：不按 T+N 自动移出，只由用户手动移除；
+#   不挤占手动/持仓名额，名额独立上限 15。
+_T_PATTERN = "watch_pattern"
 _BJ = timezone(timedelta(hours=8))
 _READY = False
 # 清单短缓存（★ 2026-11-29）：`list_targets()` 要查两张表（远程库单次往返 0.3~0.9s），
@@ -92,6 +97,8 @@ ROTATION_HOLD_DAYS = max(1, min(10, int(os.environ.get("WATCH_ROTATION_HOLD") or
 # 消息映射候选池（独立名额，展示/扫描上限；库内保留当日全部映射记录）
 NEWS_MAX = max(1, min(20, int(os.environ.get("WATCH_NEWS_MAX") or 15)))
 NEWS_HOLD_DAYS = max(1, min(10, int(os.environ.get("WATCH_NEWS_HOLD") or 3)))
+# ★ 2026-12-22：日报「缩量启动形态」候选池上限（无到期，只手动移除）
+PATTERN_MAX = max(1, min(20, int(os.environ.get("WATCH_PATTERN_MAX") or 15)))
 PUSH_ENABLED = (os.environ.get("WATCH_RADAR_PUSH") or "1").strip() != "0"
 CHECK_INTERVAL = max(30, int(os.environ.get("WATCH_RADAR_INTERVAL_SEC") or 60))
 # ★★ 2026-12-22（用户："个股盯盘的信息提醒有点频繁了，只需要提醒比较重要的即可"）：
@@ -190,6 +197,17 @@ def ensure_tables() -> None:
             reason TEXT, priority REAL, expire_date TEXT,
             removed INTEGER DEFAULT 0, created_at TEXT,
             PRIMARY KEY (date, code)
+        )
+    """)
+    # ★ 2026-12-22：日报缩量启动形态候选池（无到期；软删除只由用户手动移除）。
+    #   code 主键 ⇒ 同一只票只保留一份，重复同步更新其形态数据但不复活 removed。
+    db.execute(f"""
+        CREATE TABLE IF NOT EXISTS {_T_PATTERN} (
+            code TEXT PRIMARY KEY, name TEXT,
+            signal_date TEXT, launch_date TEXT,
+            launch_pct REAL, vol_ratio REAL, pullback_ret REAL, surge REAL,
+            price REAL, board TEXT, industry TEXT, score INTEGER,
+            removed INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT
         )
     """)
     _READY = True
@@ -694,6 +712,123 @@ def remove_news(code: str) -> Dict:
         return {"ok": False, "error": str(e)[:70]}
 
 
+# ─────────────────── 日报缩量启动形态候选池（★ 2026-12-22）───────────────────
+# 数据源 = `pattern_scan_daily`（日报/盘后简报 `_render_pattern_md` 同源），
+# 不另算形态、不改判据（C5 预登记中，前瞻样本未到期，**不是买入信号**）。
+# 与 rotation/news 的本质差别：**无到期** —— 不按 T+N 自动移出，只由用户手动移除。
+def sync_pattern(day: str = None) -> Dict:
+    """从日报形态扫描（`pattern_scan_daily`）同步当日命中到独立池（最多 PATTERN_MAX 只）。
+
+    ★ 幂等：按 code 主键 upsert；`removed=1` 的用户移除标记**保留**（同日重跑不复活）；
+      `created_at` 保留首次入池时间。无 expire_date —— 新扫描日到来时旧票仍在池里，
+      只有用户手动移除才消失。
+    """
+    ensure_tables()
+    try:
+        from app import pattern_launch as pl
+        data = pl.get_scan(day)
+    except Exception as e:
+        print(f"[watch-radar] pattern scan read failed: {str(e)[:70]}")   # ASCII
+        return {"ok": False, "error": f"读取形态扫描失败: {str(e)[:70]}"}
+    d = str(data.get("date") or "")[:10]
+    items = list(data.get("items") or [])
+    if not d or not items:
+        return {"ok": True, "date": d, "stored": 0,
+                "note": (data.get("note") or "当日无缩量启动形态候选")[:100]}
+    # 按 score 降序（get_scan 已排序），只取前 PATTERN_MAX 只
+    items = sorted(items, key=lambda x: -(float(x.get("score") or 0)))[:PATTERN_MAX]
+    _codes = [str(x.get("code") or "")[:6] for x in items if x.get("code")]
+    _old: Dict[str, Dict] = {}
+    try:
+        _ph = ",".join(["%s"] * len(_codes))
+        _old = {str(r.get("code")): r for r in (db.fetch(
+            f"SELECT code, removed, created_at FROM {_T_PATTERN} WHERE code IN ({_ph})",
+            tuple(_codes)) or [])}
+    except Exception as e:
+        print(f"[watch-radar] pattern read old failed: {str(e)[:70]}")   # ASCII
+    _ts = _now()
+    _rows = [{
+        "code": str(x["code"])[:6], "name": x.get("name") or "",
+        "signal_date": d, "launch_date": str(x.get("launch_date") or d)[:10],
+        "launch_pct": x.get("launch_pct"), "vol_ratio": x.get("vol_ratio"),
+        "pullback_ret": x.get("pullback_ret"), "surge": x.get("surge"),
+        "price": x.get("price"), "board": x.get("board") or "",
+        "industry": x.get("industry") or "", "score": x.get("score"),
+        "removed": int((_old.get(str(x["code"])[:6]) or {}).get("removed") or 0),
+        "created_at": (_old.get(str(x["code"])[:6]) or {}).get("created_at") or _ts,
+        "updated_at": _ts,
+    } for x in items if x.get("code")]
+    stored = 0
+    try:
+        stored = int(db.upsert_many(_T_PATTERN, _rows, ["code"]) or 0)
+    except Exception as e:
+        print(f"[watch-radar] pattern batch upsert failed, per-row fallback: {str(e)[:70]}")
+        for _r in _rows:
+            try:
+                stored += int(db.upsert(_T_PATTERN, _r, ["code"]) or 0)
+            except Exception as e2:
+                print(f"[watch-radar] pattern upsert {_r['code']} failed: {str(e2)[:60]}")
+    _TARGET_CACHE.update({"ts": 0.0, "data": []})
+    _STATUS_CACHE.update({"ts": 0.0, "key": "", "data": None})
+    return {"ok": True, "date": d, "stored": stored, "n": len(_rows),
+            "note": "来自日报缩量启动形态扫描（预登记中，非买入信号）"}
+
+
+def _pattern_rows() -> List[Dict]:
+    """有效形态候选池（排除已移除；按 signal_date 新→旧、score 高→低）—— **无到期过滤**。"""
+    ensure_tables()
+    try:
+        rows = db.fetch(
+            f"SELECT * FROM {_T_PATTERN} WHERE COALESCE(removed, 0) = 0 "
+            f"ORDER BY signal_date DESC, score DESC, code ASC") or []
+    except Exception as e:
+        print(f"[watch-radar] pattern read failed: {str(e)[:70]}")
+        return []
+    out: List[Dict] = []
+    for r in rows:
+        c = str(r.get("code") or "").strip()[:6]
+        if not c:
+            continue
+        out.append({
+            "code": c, "name": r.get("name") or "",
+            "signal_date": str(r.get("signal_date") or "")[:10],
+            "launch_date": str(r.get("launch_date") or "")[:10],
+            "launch_pct": r.get("launch_pct"), "vol_ratio": r.get("vol_ratio"),
+            "pullback_ret": r.get("pullback_ret"), "surge": r.get("surge"),
+            "price": r.get("price"), "board": r.get("board") or "",
+            "industry": r.get("industry") or "", "score": r.get("score"),
+            "reason": "缩量启动", "source": "pattern",
+        })
+    return out
+
+
+def pattern_targets() -> List[Dict]:
+    """形态候选池（最多 PATTERN_MAX 只；无到期）。"""
+    return _pattern_rows()[:PATTERN_MAX]
+
+
+def pattern_capacity() -> Dict:
+    n = len(_pattern_rows())
+    return {"active": n, "shown": min(n, PATTERN_MAX),
+            "hidden": max(0, n - PATTERN_MAX), "max": PATTERN_MAX}
+
+
+def remove_pattern(code: str) -> Dict:
+    """从形态候选池移除（软删除 removed=1，同日重跑不复活）。"""
+    ensure_tables()
+    c = str(code or "").strip()[:6]
+    if not c:
+        return {"ok": False, "error": "code required"}
+    try:
+        n = int(db.execute(f"UPDATE {_T_PATTERN} SET removed=1 WHERE code=%s", (c,)) or 0)
+        _TARGET_CACHE.update({"ts": 0.0, "data": []})
+        _STATUS_CACHE.update({"ts": 0.0, "key": "", "data": None})
+        return {"ok": True, "code": c, "n": n}
+    except Exception as e:
+        print(f"[watch-radar] remove pattern {c} failed: {str(e)[:70]}")
+        return {"ok": False, "error": str(e)[:70]}
+
+
 def update_rotation_shadow(day: str = None) -> Dict:
     """候选池**影子跟踪**：补入场价（信号日次日开盘）与到期收益。
 
@@ -940,22 +1075,28 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
     targets = list_targets()
     rot = rotation_targets(d)
     news = news_targets(d)
-    if not targets and not rot and not news:
+    patt = pattern_targets()
+    if not targets and not rot and not news and not patt:
         return {"ok": True, "n": 0, "signals": [], "note": "盯盘清单为空"}
     # 候选池里已在手动清单的票不重复扫（手动项优先，避免同票两条信号）
     _seen = {str(t.get("code")) for t in targets}
     rot_new = [r for r in rot if str(r.get("code")) not in _seen]
     _seen.update(str(r.get("code")) for r in rot_new)
     news_new = [n for n in news if str(n.get("code")) not in _seen]
+    _seen.update(str(n.get("code")) for n in news_new)
+    patt_new = [p for p in patt if str(p.get("code")) not in _seen]
     codes = [str(t["code"]) for t in targets][:MAX_CODES]
     codes += [str(r["code"]) for r in rot_new][:ROTATION_MAX]
     codes += [str(n["code"]) for n in news_new][:NEWS_MAX]
+    codes += [str(p["code"]) for p in patt_new][:PATTERN_MAX]
     # 来源标记：候选池的票在推送里要写明，否则用户会以为是自己加的
     _src = {str(t.get("code")): (t.get("source") or "manual") for t in targets}
     _src.update({str(r["code"]): "rotation" for r in rot_new})
     _src.update({str(n["code"]): "news" for n in news_new})
+    _src.update({str(p["code"]): "pattern" for p in patt_new})
     _rot_map = {str(r["code"]): r for r in rot_new}
     _news_map = {str(n["code"]): n for n in news_new}
+    _patt_map = {str(p["code"]): p for p in patt_new}
 
     from app import tencent
     depth = tencent.get_depth_batch(codes)
@@ -990,6 +1131,7 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
 
         _rot = _rot_map.get(code) or {}
         _news = _news_map.get(code) or {}
+        _patt = _patt_map.get(code) or {}
         base = {"code": code, "name": q.get("name") or "",
                 "price": price, "prev_close": prev,
                 "resistance": R, "support": S,
@@ -1004,7 +1146,11 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
                 "direction": _news.get("direction") or "",
                 "group": _news.get("group") or "",
                 "tags": _news.get("tags") or [],
-                "signal_date": _rot.get("signal_date") or _news.get("signal_date"),
+                # ★ 2026-12-22：形态池标记（缩量启动 + 板块/行业，前端卡徽标用）
+                "pattern_board": _patt.get("board") or "",
+                "pattern_industry": _patt.get("industry") or "",
+                "signal_date": (_rot.get("signal_date") or _news.get("signal_date")
+                                or _patt.get("signal_date")),
                 "expire_date": _rot.get("expire_date") or _news.get("expire_date"),
                 # ★ 2026-11-29（情报行）：均价/涨跌停一并下发，前端「关键价位」悬浮卡用
                 "avg_price": q.get("avg_price"),
@@ -1672,12 +1818,18 @@ def status(day: str = None) -> Dict:
     news = _news_all[:NEWS_MAX]
     _news_cap = {"active": len(_news_all), "shown": min(len(_news_all), NEWS_MAX),
                  "hidden": max(0, len(_news_all) - NEWS_MAX), "max": NEWS_MAX}
+    # ★ 2026-12-22：日报缩量启动形态候选池（独立通道，**无到期**，只手动移除）
+    _patt_all = [p for p in _pattern_rows() if str(p.get("code")) not in _seen_codes]
+    patt = _patt_all[:PATTERN_MAX]
+    _patt_cap = {"active": len(_patt_all), "shown": min(len(_patt_all), PATTERN_MAX),
+                 "hidden": max(0, len(_patt_all) - PATTERN_MAX), "max": PATTERN_MAX}
     # ★ 2026-11-29：关键位一次批量取（原每只 1 次往返，远程库上 N 只 = N×0.5s 纯等待）
     # ★ 2026-12-20：消息映射也进入「直接盯盘」⇒ 关键位批量必须带上 news 代码（否则卡片无撑/阻）
     lv_map = get_levels_batch(
         [str(t.get("code")) for t in targets]
         + [str(r.get("code")) for r in rot]
-        + [str(n.get("code")) for n in news], d)
+        + [str(n.get("code")) for n in news]
+        + [str(p.get("code")) for p in patt], d)
     out = []
     for t in targets:
         code = str(t.get("code"))
@@ -1707,6 +1859,15 @@ def status(day: str = None) -> Dict:
                          "resistance": lv.get("resistance"),
                          "s_src": lv.get("s_src"), "r_src": lv.get("r_src")})
     _news_date = max((x.get("signal_date") or "" for x in news_out), default="")
+    # ★ 2026-12-22：形态候选池 targets（带日报形态字段 + 撑/阻），无到期
+    patt_out = []
+    for p in patt:
+        code = str(p.get("code"))
+        lv = lv_map.get(code) or {}
+        patt_out.append({**p,
+                         "support": lv.get("support"),
+                         "resistance": lv.get("resistance"),
+                         "s_src": lv.get("s_src"), "r_src": lv.get("r_src")})
     try:
         logs = [dict(r) for r in (db.fetch(
             f"SELECT * FROM {_T_LOG} WHERE date=%s ORDER BY pushed_at DESC", (d,)) or [])]
@@ -1742,6 +1903,9 @@ def status(day: str = None) -> Dict:
            "news": {"max": NEWS_MAX, "n": len(news_out), "date": _news_date,
                     "hold_days": NEWS_HOLD_DAYS, "targets": news_out,
                     "capacity": _news_cap},
+           # ★ 2026-12-22：日报缩量启动形态候选池（无到期；只手动移除；预登记中非买入信号）
+           "pattern": {"max": PATTERN_MAX, "n": len(patt_out), "targets": patt_out,
+                       "capacity": _patt_cap},
            # ★ 仓位管理指导（A 主力根据 / B 不追高 / C 市况 → 档位）
            "position": _pos,
            "rules": {

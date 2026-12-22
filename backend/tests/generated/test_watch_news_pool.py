@@ -341,6 +341,8 @@ def test_scan_once_source_dedupe_and_push_tags(monkeypatch):
     monkeypatch.setattr(tencent, "get_depth_batch", _depth)
     monkeypatch.setattr(wr, "get_levels_batch", lambda codes, d: {})
     monkeypatch.setattr(wr, "compute_levels", lambda code, d, prev: {})
+    # ★ 2026-12-22：隔离形态池（scan_once 现已并入第四通道），否则库里残留会被一起扫
+    monkeypatch.setattr(wr, "pattern_targets", lambda: [])
 
     res = wr.scan_once(DAY, push=False)
     assert res["ok"] and res["pushed"] == 0
@@ -390,6 +392,7 @@ def test_push_kinds_default_excludes_wall_signals(monkeypatch):
                         "limit_up": 11.0, "limit_down": 9.0, "volume": 1000000.0,
                         "asks": big_ask, "bids": big_bid}}
     monkeypatch.setattr(tencent, "get_depth_batch", lambda codes: depth)
+    monkeypatch.setattr(wr, "pattern_targets", lambda: [])   # 隔离形态池（第四通道）
     # 先预热一轮建 _last_wall，再扫第二轮（wall 需连续 2 次）
     wr.scan_once(DAY, push=False)
     res = wr.scan_once(DAY, push=False)

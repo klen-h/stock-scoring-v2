@@ -3563,6 +3563,33 @@ def watch_radar_news_remove(code: str, _user: dict = Depends(get_current_user)):
     return r
 
 
+# ★ 2026-12-22：日报「缩量启动形态」候选池（独立通道，无到期，只手动移除）
+@router.post("/watch-radar/pattern/sync")
+def watch_radar_pattern_sync(day: str = Query(None, description="YYYY-MM-DD，缺省=最新扫描日"),
+                             _user: dict = Depends(get_current_user)):
+    """从日报形态扫描同步当日命中到独立池（最多 15 只；日批自动跑，此接口供补跑/重算）。"""
+    from app import watch_radar as wr
+    return wr.sync_pattern(day=day)
+
+
+@router.get("/watch-radar/pattern")
+def watch_radar_pattern_list():
+    """形态候选池清单（只读；预登记中，非买入信号）。"""
+    from app import watch_radar as wr
+    return {"ok": True, "max": wr.PATTERN_MAX,
+            "targets": wr.pattern_targets(), "capacity": wr.pattern_capacity()}
+
+
+@router.delete("/watch-radar/pattern/{code}")
+def watch_radar_pattern_remove(code: str, _user: dict = Depends(get_current_user)):
+    """从形态候选池移除（软删除 removed=1，同日重跑不复活）。"""
+    from app import watch_radar as wr
+    r = wr.remove_pattern(code)
+    if not r.get("ok"):
+        raise HTTPException(400, r.get("error") or "移除失败")
+    return r
+
+
 # ══════════════════════════════════════════════════════════════════════════
 #  选股信号统一台账（★ 2026-12-13，只记账不决策；供"哪个信源有用"横向对比）
 # ══════════════════════════════════════════════════════════════════════════

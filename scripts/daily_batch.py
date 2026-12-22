@@ -808,8 +808,18 @@ def task_pattern_launch_scan():
     _p = pl.push_scan(result, force=False)
     _pt = ("，已推企微" if _p.get("pushed")
            else (f"，未推（{_p.get('reason')}）" if _p.get("reason") else ""))
+    # ★ 2026-12-22：同步当日形态候选到「个股盯盘 · 形态候选」tab（独立池，无到期，只手动移除）。
+    #   依赖已在上面落库（pattern_scan_daily），零新增外呼；失败不影响扫描主结果。
+    _sync_note = ""
+    try:
+        from app import watch_radar as wr
+        _s = wr.sync_pattern(day=result["date"])
+        _sync_note = (f" ｜ 盯盘池 {_s.get('stored', 0)} 只"
+                      if _s.get("ok") else f" ｜ 盯盘池同步失败")
+    except Exception as e:
+        _sync_note = " ｜ 盯盘池同步失败(" + str(e)[:40] + ")"
     return (f"缩量启动扫描: 命中 {result['n']} 只（落库 {n}）｜ 观察回填 {w} 只 "
-            f"｜ 数据日 {result['date']} ｜ 参数 {result.get('params_hash')}{_pt}")
+            f"｜ 数据日 {result['date']} ｜ 参数 {result.get('params_hash')}{_pt}{_sync_note}")
 
 
 def task_shadow_rank():

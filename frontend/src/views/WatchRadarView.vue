@@ -85,6 +85,12 @@
           :class="viewTab === 'news' ? 'bg-sky-500/20 text-sky-300 font-semibold' : 'text-muted hover:text-gray-200'">
           消息映射 {{ newsTargets.length }}/{{ newsMax }}
         </button>
+        <!-- ★ 2026-12-22：日报「缩量启动形态」候选池（无到期、只手动移除） -->
+        <button type="button" @click="viewTab = 'pattern'"
+          class="px-3 py-1.5 text-xs transition-colors border-l border-border"
+          :class="viewTab === 'pattern' ? 'bg-fuchsia-500/20 text-fuchsia-300 font-semibold' : 'text-muted hover:text-gray-200'">
+          形态候选 {{ patternTargets.length }}/{{ patternMax }}
+        </button>
       </div>
       <span class="text-[10px] text-muted/70">
         手动∪持仓与候选池<b class="text-gray-300">名额独立</b> · 候选 T+{{ rotHold }} 到期自动移出 · 消息映射 T+{{ newsHold }} 到期
@@ -97,9 +103,14 @@
         class="ml-auto px-2.5 py-1 rounded text-[10px] border border-border text-muted hover:text-sky-300 hover:border-sky-400/40 transition-colors disabled:opacity-50">
         {{ syncingNews ? '同步中…' : '↻ 同步当日映射' }}
       </button>
+      <button v-else-if="viewTab === 'pattern'" type="button" @click="syncPattern" :disabled="syncingPattern"
+        class="ml-auto px-2.5 py-1 rounded text-[10px] border border-border text-muted hover:text-fuchsia-300 hover:border-fuchsia-400/40 transition-colors disabled:opacity-50">
+        {{ syncingPattern ? '同步中…' : '↻ 同步日报形态' }}
+      </button>
     </div>
     <p v-if="rotMsg" class="text-[10px] text-muted">{{ rotMsg }}</p>
     <p v-if="newsMsg" class="text-[10px] text-muted">{{ newsMsg }}</p>
+    <p v-if="patternMsg" class="text-[10px] text-muted">{{ patternMsg }}</p>
 
     <!-- ★★ 2026-12-22（用户："消息映射的内容位置要在宏观数据下"）：
          宏观数据（WorkbenchTopBar 顶栏 + 盘面速览）提到三个 tab 内容之上常驻 ——
@@ -309,6 +320,113 @@
         <p class="text-[10px] text-muted/70 mt-2 leading-relaxed">
           AI 生成的主题关联，非投资建议；业务相关性未经核实。观察素材，不是买入推荐，
           T+{{ newsHold }} 到期自动移出；要长期跟踪请点「移入手动」（会占手动清单名额）。
+        </p>
+      </template>
+    </div>
+
+    <!-- ★★ 2026-12-22：日报「缩量启动形态」候选池（无到期，只手动移除，最多 15 只）
+         数据源 = pattern_scan_daily，与日报/盘后简报同源；预登记中，非买入信号。 -->
+    <div v-if="viewTab === 'pattern'" class="mt-2">
+      <div class="flex items-center gap-2 flex-wrap text-[11px] text-muted mb-2">
+        <span>形态扫描日 <b class="text-gray-300 font-mono">{{ patternDay || '—' }}</b></span>
+        <span>候选 <b class="text-gray-300">{{ patternCap.active }}</b> 只 · 展示 {{ patternTargets.length }}/{{ patternMax }}</span>
+        <span class="text-fuchsia-300/80">缩量启动形态 · 预登记中，非买入信号</span>
+      </div>
+      <p v-if="patternCap.hidden > 0"
+        class="text-[10px] text-amber-300 mb-2 leading-relaxed">
+        形态候选 <b>{{ patternCap.active }}</b> 只，超过上限 {{ patternMax }} 只 ⇒ 展示前 {{ patternCap.shown }} 只，
+        另有 <b>{{ patternCap.hidden }}</b> 只未展示（移除旧的或移入手动后可再同步）。
+      </p>
+      <div v-if="!patternTargets.length"
+        class="bg-card border border-border rounded-lg p-6 text-center text-xs text-muted">
+        形态候选池为空<br />
+        <span class="text-[10px] mt-1 inline-block leading-relaxed">
+          日批扫描命中后自动同步；也可点上方「↻ 同步日报形态」补跑（无到期，移除只由你手动操作）
+        </span>
+      </div>
+      <template v-else>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
+          <div v-for="(r, ri) in patternTargets" :key="r.code"
+            class="bg-card border rounded-lg p-3 min-w-0 transition-all"
+            :class="patternOpen[r.code] === false ? 'border-border' : 'border-fuchsia-500/25'">
+            <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
+              <div class="flex items-center gap-2 flex-wrap">
+                <button @click="togglePattern(r.code)"
+                  :title="patternOpen[r.code] === false ? '盯盘：展开分时并挂盘口' : '收起：不再拉分时（省额度）'"
+                  class="text-[10px] px-1.5 py-0.5 rounded border border-border text-muted hover:text-accent hover:border-accent/40 transition-colors">
+                  {{ patternOpen[r.code] === false ? '▸ 盯盘' : '▾ 收起' }}
+                </button>
+                <span class="text-sm font-bold"><StockName :code="r.code" :name="r.name" /></span>
+                <span class="px-1.5 py-0.5 rounded text-[10px] border shrink-0 font-semibold bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/30">
+                  缩量启动
+                </span>
+                <template v-if="snapOf(r.code)">
+                  <span class="text-sm font-mono text-gray-100">{{ fmtP(snapOf(r.code).price) }}</span>
+                  <span class="text-xs font-mono" :class="pctCls(chgOf(r.code))">{{ fmtPct(chgOf(r.code)) }}</span>
+                </template>
+                <span v-else class="text-[11px] text-muted">（点「开始盯盘」取实时）</span>
+                <span v-for="k in hitKinds(r.code)" :key="k"
+                  class="px-1.5 py-0.5 rounded text-[10px]"
+                  :class="k === 'breakout' ? 'bg-rise/15 text-rise'
+                        : k === 'breakdown' ? 'bg-fall/15 text-fall'
+                        : 'bg-amber-500/15 text-amber-300'">
+                  {{ KIND_CN[k] || k }}
+                </span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button type="button" @click="removePattern(r)" :disabled="removingPattern === r.code"
+                  title="从形态候选池移除（同日重跑不复活；无到期，只由你手动移除）"
+                  class="text-[10px] px-2 py-0.5 rounded border border-border text-muted
+                         hover:text-fall hover:border-fall/40 transition-colors disabled:opacity-50">
+                  {{ removingPattern === r.code ? '…' : '移除' }}
+                </button>
+                <button type="button" @click="promotePattern(r)" :disabled="promotingPattern === r.code"
+                  title="加入手动盯盘清单（会占手动名额）"
+                  class="text-[10px] px-2 py-0.5 rounded border border-border text-muted
+                         hover:text-accent hover:border-accent/40 transition-colors disabled:opacity-50">
+                  {{ promotingPattern === r.code ? '…' : '移入手动' }}
+                </button>
+              </div>
+            </div>
+            <div class="flex items-center gap-x-2.5 gap-y-1 flex-wrap text-[10px] text-muted mb-1">
+              <span>信号日 <b class="text-gray-300 font-mono">{{ r.signal_date || '—' }}</b></span>
+              <span>启动 <b class="text-gray-300">{{ r.launch_pct != null ? Number(r.launch_pct).toFixed(2) + '%' : '—' }}</b></span>
+              <span>缩量比 <b class="text-gray-300">{{ r.vol_ratio != null ? Number(r.vol_ratio).toFixed(2) : '—' }}</b></span>
+              <span>评分 <b class="text-gray-300">{{ r.score ?? '—' }}</b></span>
+              <span v-if="r.board" class="truncate max-w-[80px]">{{ r.board }}</span>
+            </div>
+            <div class="flex items-center gap-2 text-[11px] mb-2 flex-wrap">
+              <span class="text-muted">阻力
+                <b class="font-mono text-rise">{{ r.resistance != null ? fmtP(r.resistance) : '—' }}</b>
+                <span v-if="snapOf(r.code) && Number(r.resistance) > 0 && snapOf(r.code).price > Number(r.resistance)"
+                  class="text-[10px] text-rise font-semibold">已突破</span>
+              </span>
+              <span class="text-muted">支撑
+                <b class="font-mono text-fall">{{ r.support != null ? fmtP(r.support) : '—' }}</b>
+                <span v-if="snapOf(r.code) && Number(r.support) > 0 && snapOf(r.code).price < Number(r.support)"
+                  class="text-[10px] text-fall font-semibold">已跌破</span>
+              </span>
+            </div>
+            <WatchChartPane v-if="monitorActive && patternOpen[r.code] !== false"
+              :code="r.code" :resistance="toNum(r.resistance)" :support="toNum(r.support)"
+              :snap="snapOf(r.code)" :interval-ms="chartIntervalMs"
+              :delay-ms="chartDelayBy(patternTargets.length, ri)" :regime="tbRegimeLabel" @qt="onQt" />
+            <p v-else-if="!monitorActive" class="text-[10px] text-muted/70 mt-2">点右上角「▶ 开始盯盘」加载分时与盘口</p>
+            <div v-if="sigOf(r.code).length" class="mt-3 pt-2 border-t border-border/30 space-y-1">
+              <div v-for="(s, i) in sigOf(r.code)" :key="i" class="text-[11px] text-gray-300">
+                <span class="font-mono text-muted mr-2">{{ (s.pushed_at || '').slice(11, 16) }}</span>
+                <span class="px-1 py-0.5 rounded text-[10px] mr-1"
+                  :class="s.kind === 'breakout' ? 'bg-rise/15 text-rise'
+                        : s.kind === 'breakdown' ? 'bg-fall/15 text-fall'
+                        : 'bg-amber-500/15 text-amber-300'">{{ KIND_CN[s.kind] || s.kind }}</span>
+                {{ s.detail }}
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="text-[10px] text-muted/70 mt-2 leading-relaxed">
+          形态研究结论：正边际但不赚钱（胜率 43~45%、T+5 全负），**预登记中**、非买入信号。
+          无到期：只由你手动移除；要长期跟踪请点「移入手动」（占手动清单名额）。
         </p>
       </template>
     </div>
@@ -760,6 +878,9 @@ import {
   // ★ 2026-12-20：消息映射候选池（带标记、T+3 到期）
   syncWatchNews,
   removeWatchNews,
+  // ★ 2026-12-22：日报缩量启动形态候选池（无到期，只手动移除）
+  syncWatchPattern,
+  removeWatchPattern,
   } from '../api/modules/market'
 import { searchStock } from '../api/modules/stock'
 // ★ 2026-12-06（M3）：空态"从自选股导入"需要读自选清单
@@ -795,7 +916,7 @@ const scanMsg = ref('')
 // ★★ 2026-12-13（用户："高置信候选自动加入盯盘，跟现在的区分开，切换 tab 查看"）：
 //   候选池是**独立通道** —— 名额独立（不挤占手动/持仓）、T+3 到期自动移出。
 //   ⚠️ 观察通道：回测仅 9 笔样本，不是买入推荐。
-const viewTab = ref('main')                 // 'main' | 'rotation' | 'news'
+const viewTab = ref('main')                 // 'main' | 'rotation' | 'news' | 'pattern'
 // ★ 2026-12-20：消息映射候选池（服务端 status.news 下发；带「消息映射+方向+主线」标记）
 const newsTargets = computed(() => (status.value.news && status.value.news.targets) || [])
 const newsMax = computed(() => (status.value.news && status.value.news.max) || 15)
@@ -868,6 +989,71 @@ async function promoteNews(r) {
   } finally {
     promotingNews.value = ''
     setTimeout(() => { newsMsg.value = '' }, 5000)
+  }
+}
+// ★ 2026-12-22：日报缩量启动形态候选池（无到期，只手动移除，最多 15 只）
+const patternTargets = computed(() => (status.value.pattern && status.value.pattern.targets) || [])
+const patternMax = computed(() => (status.value.pattern && status.value.pattern.max) || 15)
+const patternDay = computed(() => {
+  const ds = patternTargets.value.map(r => r.signal_date || '').filter(Boolean)
+  return ds.length ? ds.sort().slice(-1)[0] : ''
+})
+const patternCap = computed(() => {
+  const c = status.value.pattern && status.value.pattern.capacity
+  if (c) return c
+  const n = patternTargets.value.length
+  return { active: n, shown: n, hidden: 0, max: patternMax.value }
+})
+const patternOpen = ref({})
+function togglePattern(code) {
+  patternOpen.value = { ...patternOpen.value, [code]: patternOpen.value[code] === false }
+}
+const syncingPattern = ref(false)
+const patternMsg = ref('')
+const removingPattern = ref('')
+const promotingPattern = ref('')
+async function syncPattern() {
+  if (syncingPattern.value) return
+  syncingPattern.value = true
+  patternMsg.value = ''
+  try {
+    const { data } = await syncWatchPattern()
+    patternMsg.value = `已同步 ${(data && data.stored) || 0} 只（形态扫描日 ${(data && data.date) || '—'}）`
+      + ((data && data.note) ? `；${data.note}` : '')
+    await reload()
+  } catch (e) {
+    patternMsg.value = '同步失败：' + (e?.response?.data?.detail || e?.message || '未知')
+  } finally {
+    syncingPattern.value = false
+    setTimeout(() => { patternMsg.value = '' }, 6000)
+  }
+}
+async function removePattern(r) {
+  if (removingPattern.value) return
+  removingPattern.value = r.code
+  try {
+    await removeWatchPattern(r.code)
+    patternMsg.value = `${r.name || r.code} 已从形态候选池移除（不会再自动回池）`
+    await reload()
+  } catch (e) {
+    patternMsg.value = '移除失败：' + (e?.response?.data?.detail || e?.message || '未知')
+  } finally {
+    removingPattern.value = ''
+    setTimeout(() => { patternMsg.value = '' }, 5000)
+  }
+}
+async function promotePattern(r) {
+  if (promotingPattern.value) return
+  promotingPattern.value = r.code
+  try {
+    await addWatchTarget(r.code, r.name || '')
+    patternMsg.value = `${r.name || r.code} 已加入手动盯盘清单`
+    await reload()
+  } catch (e) {
+    patternMsg.value = '加入失败：' + (e?.response?.data?.detail || e?.message || '未知')
+  } finally {
+    promotingPattern.value = ''
+    setTimeout(() => { patternMsg.value = '' }, 5000)
   }
 }
 const rotOpen = ref({})                     // 候选卡**收起**状态：key 不存在 = 默认展开（与个股卡一致）
@@ -1023,6 +1209,7 @@ const chartIntervalMs = computed(() => {
   let n = (status.value.targets || []).length
   if (viewTab.value === 'rotation') n = rotTargets.value.length
   else if (viewTab.value === 'news') n = newsTargets.value.length
+  else if (viewTab.value === 'pattern') n = patternTargets.value.length
   n = Math.max(1, n)
   return Math.max(30000, Math.min(60000, Math.round(n * 3000)))
 })
@@ -1035,7 +1222,8 @@ function monitorCodes() {
   const out = []
   for (const arr of [status.value.targets || [],
                      (status.value.rotation && status.value.rotation.targets) || [],
-                     (status.value.news && status.value.news.targets) || []]) {
+                     (status.value.news && status.value.news.targets) || [],
+                     (status.value.pattern && status.value.pattern.targets) || []]) {
     for (const x of arr) {
       const c = String((x && x.code) || '')
       if (c && !seen.has(c)) { seen.add(c); out.push(c) }
@@ -1571,7 +1759,7 @@ async function reload(quiet = false) {
 async function scan(silent = false) {
   // ★ 2026-12-20：三套通道都算（手动/持仓 ∪ 题材候选池 ∪ 消息映射池）；不再只看 targets
   if (!monitorCodes().length) {
-    if (!silent) scanMsg.value = '盯盘/候选池/消息映射均为空，先添加标的或同步候选'
+    if (!silent) scanMsg.value = '盯盘/候选池/消息映射/形态池均为空，先添加标的或同步候选'
     return
   }
   scanning.value = true
@@ -1687,7 +1875,7 @@ function inMarketWindow() {
 //   只启动一次（repeat 点击等同手动刷新），不自动在 onMounted 里调用。
 async function startMonitor() {
   if (!monitorCodes().length) {
-    scanMsg.value = '盯盘/候选池/消息映射均为空，先添加标的或同步候选'
+    scanMsg.value = '盯盘/候选池/消息映射/形态池均为空，先添加标的或同步候选'
     return
   }
   monitorActive.value = true
