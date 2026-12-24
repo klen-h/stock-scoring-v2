@@ -28,7 +28,7 @@
                   :class="levelSourceCls('radar')" :title="LEVEL_SOURCE.radar.desc">{{ LEVEL_SOURCE.radar.short }}</span>
             最多 <b class="text-gray-300">{{ status.max_codes || 30 }}</b> 只 ·
             阻力=昨收 · 支撑=min(昨收, 近5日最低) ·
-            <b class="text-gray-300">手动点「开始盯盘」加载</b> ·
+            <b class="text-gray-300">手动点「开始盯盘」加载当前 tab</b> · 切 tab 自动停旧盯盘 ·
             仅关键位突破/跌破与涨跌停推提醒（压单/托单只展示盘口）
           </p>
           <p v-if="status.mode === 'portfolio' || status.mode === 'mixed'" class="text-[10px] text-muted mt-0.5">
@@ -211,7 +211,7 @@
       </div>
       <template v-else>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
-          <div v-for="(r, ri) in newsTargets" :key="r.code"
+          <div v-for="(r, ri) in newsSorted" :key="r.code"
             class="bg-card border rounded-lg p-3 min-w-0 transition-all"
             :class="newsOpen[r.code] === false ? 'border-border' : 'border-sky-500/25'">
             <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
@@ -356,7 +356,7 @@
       </div>
       <template v-else>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
-          <div v-for="(r, ri) in patternTargets" :key="r.code"
+          <div v-for="(r, ri) in patternSorted" :key="r.code"
             class="bg-card border rounded-lg p-3 min-w-0 transition-all"
             :class="patternOpen[r.code] === false ? 'border-border' : 'border-fuchsia-500/25'">
             <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
@@ -471,10 +471,16 @@
       </div>
       <template v-else>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
-          <div v-for="(r, i) in gateTargets" :key="r.code"
-            class="bg-card border border-amber-500/25 rounded-lg p-3 min-w-0">
+          <div v-for="(r, ri) in gateSorted" :key="r.code"
+            class="bg-card border rounded-lg p-3 min-w-0 transition-all"
+            :class="gateOpen[r.code] === false ? 'border-border' : 'border-amber-500/25'">
             <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
               <div class="flex items-center gap-2 flex-wrap">
+                <button @click="toggleGate(r.code)"
+                  :title="gateOpen[r.code] === false ? '盯盘：展开分时并挂盘口' : '收起：不再拉分时（省额度）'"
+                  class="text-[10px] px-1.5 py-0.5 rounded border border-border text-muted hover:text-accent hover:border-accent/40 transition-colors">
+                  {{ gateOpen[r.code] === false ? '▸ 盯盘' : '▾ 收起' }}
+                </button>
                 <span class="text-sm font-bold"><StockName :code="r.code" :name="r.name" /></span>
                 <span class="px-1.5 py-0.5 rounded text-[10px] border shrink-0 font-semibold bg-amber-500/15 text-amber-300 border-amber-500/30">
                   三条件就绪
@@ -485,8 +491,18 @@
                   :title="'当日开盘相对昨收高开幅度（回测高开>3%放弃口径）'">
                   高开 {{ r.gap_pct > 0 ? '+' : '' }}{{ r.gap_pct }}%
                 </span>
-                <span v-if="r.position_label" class="text-[10px] text-muted">{{ r.position_label }}
-                  <b class="text-gray-300">{{ r.position_pct ?? '—' }}%</b></span>
+                <template v-if="snapOf(r.code)">
+                  <span class="text-sm font-mono text-gray-100">{{ fmtP(snapOf(r.code).price) }}</span>
+                  <span class="text-xs font-mono" :class="pctCls(chgOf(r.code))">{{ fmtPct(chgOf(r.code)) }}</span>
+                </template>
+                <span v-else class="text-[11px] text-muted">（点「开始盯盘」取实时）</span>
+                <span v-for="k in hitKinds(r.code)" :key="k"
+                  class="px-1.5 py-0.5 rounded text-[10px]"
+                  :class="k === 'breakout' ? 'bg-rise/15 text-rise'
+                        : k === 'breakdown' ? 'bg-fall/15 text-fall'
+                        : 'bg-amber-500/15 text-amber-300'">
+                  {{ KIND_CN[k] || k }}
+                </span>
               </div>
               <button type="button" @click="promoteGate(r)"
                 title="加入手动盯盘清单（会占手动名额）"
@@ -495,16 +511,47 @@
                 移入手动
               </button>
             </div>
+            <div v-if="r.position_label" class="text-[10px] text-muted mb-1">建议仓位 {{ r.position_label }}
+              <b class="text-gray-300">{{ r.position_pct ?? '—' }}%</b></div>
             <div class="flex items-center gap-x-2.5 gap-y-1 flex-wrap text-[10px] text-muted mb-1">
               <span>主力阶段 <b class="text-gray-300">{{ r.phase_cn || '—' }}</b></span>
               <span>5日主力占额 <b class="text-gray-300">{{ r.flow5_amt != null ? Number(r.flow5_amt).toFixed(2) + '%' : '—' }}</b></span>
               <span v-if="r.price_pos != null">筹码位置 <b class="text-gray-300">{{ (Number(r.price_pos) * 100).toFixed(0) }}%</b></span>
               <span v-if="r.winner_ratio != null">获利盘 <b class="text-gray-300">{{ (Number(r.winner_ratio) * 100).toFixed(0) }}%</b></span>
             </div>
-            <div v-if="(r.strategies || []).length" class="text-[10px] text-muted">
+            <!-- 关键位（与其余 tab 同口径） -->
+            <div class="flex items-center gap-2 text-[11px] mb-2 flex-wrap">
+              <span class="text-muted">阻力
+                <b class="font-mono text-rise">{{ r.resistance != null ? fmtP(r.resistance) : '—' }}</b>
+                <span v-if="snapOf(r.code) && Number(r.resistance) > 0 && snapOf(r.code).price > Number(r.resistance)"
+                  class="text-[10px] text-rise font-semibold">已突破</span>
+              </span>
+              <span class="text-muted">支撑
+                <b class="font-mono text-fall">{{ r.support != null ? fmtP(r.support) : '—' }}</b>
+                <span v-if="snapOf(r.code) && Number(r.support) > 0 && snapOf(r.code).price < Number(r.support)"
+                  class="text-[10px] text-fall font-semibold">已跌破</span>
+              </span>
+            </div>
+            <!-- 实时盯盘面板：分时 + 五档盘口（点「开始盯盘」后挂载） -->
+            <WatchChartPane v-if="monitorActive && gateOpen[r.code] !== false"
+              :code="r.code" :resistance="toNum(r.resistance)" :support="toNum(r.support)"
+              :snap="snapOf(r.code)" :interval-ms="chartIntervalMs"
+              :delay-ms="chartDelayBy(gateSorted.length, ri)" :regime="tbRegimeLabel" @qt="onQt" />
+            <p v-else-if="!monitorActive" class="text-[10px] text-muted/70 mt-2">点右上角「▶ 开始盯盘」加载分时与盘口</p>
+            <div v-if="(r.strategies || []).length" class="text-[10px] text-muted mt-1">
               战法附注：{{ (r.strategies || []).map(s => s.name || s).join('、') }}
             </div>
             <div v-if="r.hint" class="text-[10px] text-muted mt-1">{{ r.hint }}</div>
+            <div v-if="sigOf(r.code).length" class="mt-3 pt-2 border-t border-border/30 space-y-1">
+              <div v-for="(s, si) in sigOf(r.code)" :key="si" class="text-[11px] text-gray-300">
+                <span class="font-mono text-muted mr-2">{{ (s.pushed_at || '').slice(11, 16) }}</span>
+                <span class="px-1 py-0.5 rounded text-[10px] mr-1"
+                  :class="s.kind === 'breakout' ? 'bg-rise/15 text-rise'
+                        : s.kind === 'breakdown' ? 'bg-fall/15 text-fall'
+                        : 'bg-amber-500/15 text-amber-300'">{{ KIND_CN[s.kind] || s.kind }}</span>
+                {{ s.detail }}
+              </div>
+            </div>
           </div>
         </div>
         <p class="text-[10px] text-muted/70 mt-2 leading-relaxed">
@@ -564,7 +611,7 @@
              ★ 2026-12-15（用户："从左到右排序"）：`columns-2` 是**列优先**（左列填满再右列）；
                改成 `grid-cols-2` 才是**行优先**（左→右，再下一行）。 -->
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
-        <div v-for="(r, ri) in rotTargets" :key="r.code"
+        <div v-for="(r, ri) in rotSorted" :key="r.code"
           class="bg-card border rounded-lg p-3 min-w-0 transition-all"
           :class="rotOpen[r.code] === false ? 'border-border' : 'border-emerald-500/25'">
           <!-- 头部：与个股卡同样的字号/徽章口径；「收起」语义也一致（收起不挂分时，省额度） -->
@@ -943,7 +990,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import StockName from '../components/StockName.vue'
 // ★ 2026-12-13（方案 B）：分时图 + 五档盘口的公共面板，个股卡与候选卡共用
 import WatchChartPane from '../components/WatchChartPane.vue'
@@ -991,6 +1038,10 @@ const snaps = ref({})            // {code: snapshot}（含五档）
 // ★★ 2026-12-22（用户："个股盯盘不自动加载盯盘，手动加载"）：
 //   进入页面只加载清单/宏观/情报等静态信息，**不自动 scan、不自动 3 秒报价、
 //   不挂载分时图**；点「▶ 开始盯盘」才启动盯盘循环（scan + 分时 + 报价轮询）。
+// ★★ 2026-12-24（用户："开始盯盘是当前选中 tab 的，切换 tab 后停止非选中 tab 的盯盘"）：
+//   `monitorActive` 表示"已手动开启盯盘"；盯哪个 tab 由 `viewTab` 唯一决定：
+//   `monitorCodes()` 只取当前 tab，各 tab 内容外层本就有 `v-if="viewTab === 'xxx'"`
+//   ⇒ 切 tab 时旧 tab 分时卸载、报价/扫描只服务新 tab。
 const monitorActive = ref(false)
 const loading = ref(false)
 const scanning = ref(false)
@@ -1144,6 +1195,10 @@ async function promotePattern(r) {
 // ★ 2026-12-22：买入入口（闸门 ready==3）—— 应用回测最高胜率策略（高开>3%放弃 + TopN）过滤
 const gateData = ref({})
 const gateTargets = computed(() => gateData.value.items || [])
+const gateOpen = ref({})
+function toggleGate(code) {
+  gateOpen.value = { ...gateOpen.value, [code]: gateOpen.value[code] === false }
+}
 const gateLoading = ref(false)
 async function loadGate() {
   gateLoading.value = true
@@ -1318,32 +1373,48 @@ function toggleCard(code) {
 //   分时曲线   → 腾讯分时接口（**单只**，实测不支持批量）⇒ 降到 30s 基准
 //   分时是分钟粒度，刷到 10s 也不会多出一个点，之前 10s 纯属浪费额度。
 const chartIntervalMs = computed(() => {
-  // ★ 2026-12-20：按当前 tab 可见卡片数自适应（消息映射也直接盯盘）
+  // ★ 2026-12-24：按当前 tab 可见卡片数自适应（含买入入口）
   let n = (status.value.targets || []).length
   if (viewTab.value === 'rotation') n = rotTargets.value.length
   else if (viewTab.value === 'news') n = newsTargets.value.length
   else if (viewTab.value === 'pattern') n = patternTargets.value.length
+  else if (viewTab.value === 'gate') n = gateTargets.value.length
   n = Math.max(1, n)
   return Math.max(30000, Math.min(60000, Math.round(n * 3000)))
 })
 
-// 当前全部盯盘代码（我的盯盘 ∪ 题材候选池 ∪ 消息映射池；去重）
-// ★ 2026-12-20：修复「只有消息映射/候选池时 3 秒报价与扫描完全不跑」——
-//   原实现只看 status.targets（手动/持仓）。
+// ★★ 2026-12-24（用户："开始盯盘是当前选中 tab 的，切换 tab 后停止非选中 tab 的盯盘"）：
+//   只返回**当前选中 tab** 的盯盘代码 —— 报价轮询 / 扫描不再拉取非选中 tab 的票，
+//   配合各 tab 分时面板的 v-if 门控，切 tab 时旧 tab 分时卸载、报价停刷，
+//   盯盘目标随选中 tab 走。买入入口（gate）也纳入实时盯盘。
 function monitorCodes() {
+  const byTab = {
+    main: status.value.targets || [],
+    rotation: (status.value.rotation && status.value.rotation.targets) || [],
+    news: (status.value.news && status.value.news.targets) || [],
+    pattern: (status.value.pattern && status.value.pattern.targets) || [],
+    gate: gateTargets.value,
+  }
   const seen = new Set()
   const out = []
-  for (const arr of [status.value.targets || [],
-                     (status.value.rotation && status.value.rotation.targets) || [],
-                     (status.value.news && status.value.news.targets) || [],
-                     (status.value.pattern && status.value.pattern.targets) || []]) {
-    for (const x of arr) {
-      const c = String((x && x.code) || '')
-      if (c && !seen.has(c)) { seen.add(c); out.push(c) }
-    }
+  for (const x of (byTab[viewTab.value] || [])) {
+    const c = String((x && x.code) || '')
+    if (c && !seen.has(c)) { seen.add(c); out.push(c) }
   }
   return out
 }
+
+// ★★ 2026-12-24（用户："除了我的盯盘，其余 tab 按涨幅从大到小排序，左1右2"）：
+//   非 main 的卡片按实时涨幅（chgOf）降序排；grid-cols-2 行优先填充即左1右2。
+//   尚无报价（未盯盘）时 chgOf=None 排末尾、保持后端原序（稳定排序）。
+function sortByChg(list) {
+  return [...(list || [])].sort((a, b) =>
+    (chgOf(b.code) ?? -1e9) - (chgOf(a.code) ?? -1e9))
+}
+const rotSorted = computed(() => sortByChg(rotTargets.value))
+const newsSorted = computed(() => sortByChg(newsTargets.value))
+const patternSorted = computed(() => sortByChg(patternTargets.value))
+const gateSorted = computed(() => sortByChg(gateTargets.value))
 
 // ★★ 2026-11-29：3 秒轮询实时快照（仅盘中）。**merge 而不是替换** ——
 //   quotes 只回价格/五档/wall_thr，而 resistance/support/detail/kind 来自
@@ -1870,9 +1941,9 @@ async function reload(quiet = false) {
 }
 
 async function scan(silent = false) {
-  // ★ 2026-12-20：三套通道都算（手动/持仓 ∪ 题材候选池 ∪ 消息映射池）；不再只看 targets
+  // ★ 2026-12-24：只扫当前选中 tab 的标的（monitorCodes 按 viewTab 收敛）
   if (!monitorCodes().length) {
-    if (!silent) scanMsg.value = '盯盘/候选池/消息映射/形态池均为空，先添加标的或同步候选'
+    if (!silent) scanMsg.value = '当前 tab 无盯盘标的，先添加标的或同步候选'
     return
   }
   scanning.value = true
@@ -1988,7 +2059,7 @@ function inMarketWindow() {
 //   只启动一次（repeat 点击等同手动刷新），不自动在 onMounted 里调用。
 async function startMonitor() {
   if (!monitorCodes().length) {
-    scanMsg.value = '盯盘/候选池/消息映射/形态池均为空，先添加标的或同步候选'
+    scanMsg.value = '当前 tab 无盯盘标的，先添加标的或同步候选'
     return
   }
   monitorActive.value = true
@@ -1999,6 +2070,18 @@ async function startMonitor() {
     quoteTimer = setInterval(() => { if (inTrading()) pollQuotes() }, 3000)
   }
 }
+
+// ★★ 2026-12-24：切 tab ⇒ 盯盘目标跟随当前选中 tab（停掉旧 tab 的分时/报价、启动新 tab）。
+//   各 tab 分时面板由 v-if="viewTab === 'xxx'" 控制，切走即卸载 MinuteChart（停分时请求）；
+//   monitorCodes() 只取当前 tab ⇒ 3 秒报价与 60 秒扫描只服务当前 tab。
+//   若已开启盯盘，切进来立刻给新 tab 补一次即时扫描 + 报价（不等 3 秒/60 秒）。
+watch(viewTab, async (tab) => {
+  if (!monitorActive.value) return
+  if (monitorCodes().length) {
+    await scan(true)
+    pollQuotes()
+  }
+})
 
 onMounted(async () => {
   await reload()
