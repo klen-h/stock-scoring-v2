@@ -78,6 +78,7 @@
 - 同批日批内日期键不一致：`ranking_history`/`industry_mainline`/`sector_amount_daily` 用运行日；`plate_daily_zz`/`mainforce_state` 用交易日。
 - 节假日键清理 `scripts/cleanup_holiday_keys.py`（**`llm_usage_*`/`push_log` 按自然日统计属设计，跳过**）+ 日批 `data_hygiene`。
 - DB 默认 SQLite，`DATABASE_URL` 走 PG；`app/database.py` 自动转 `%s`。
+- **「评分排行榜 TopN」回测默认口径 = `ranking_live`（日批全量精算 ≈2000 只，= 前端本地榜 / `/api/score/batch/top`）**。`ranking_history` 是 `score_top` 在线两阶段「简化分(动量+换手+PE)排序→只精算头部 limit+margin=100」的 Top50 快照，会系统性漏掉基本面/质量型票（002452 案例），**两表 Top10 实测 12-22~24 交集为 0，绝不可混用**（2026-12-24 回测踩坑并更正）。
 
 ## 2. 时间 / 日期口径（铁律）
 - "数据所属日期"一律 `rules.latest_completed_trading_day()`（15:00 分界 + 跳周末/HOLIDAYS），**绝不用北京自然日**。

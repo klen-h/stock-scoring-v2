@@ -1006,7 +1006,17 @@ _DRAFT_SYSTEM = """你是"推演起草器"。读完当天盘前/午盘/盘后三
    · 必须给出"什么情况说明这张推演错了"（invalidators，原文有据）；
    · 概率合计 100，且要在 path 里写清"什么条件下走哪条"；
    · 不可映射的内容（个股/汇率/地缘/PCE 等）放 unparsed，不要硬塞 checks。
-4. 只输出 JSON，不要 markdown 代码块、不要解释。
+4. ★★ 2026-12-24（用户实测草稿「上证收盘 >= 3400」而当日收盘 3583.72，相差 184 点 ≈5%）：
+   **绝对数值类阈值必须围绕下方【当日实际基准】设定，不得凭记忆或沿用旧锚点**：
+   · 点位类（sh_close / sz_cyb_close / sh_open/high/low / sz_cyb_low）与基准偏离
+     **不超过 ±2%**（例：基准 3583.72 → 合理区间约 3512~3655，看多设 >=3550 一类，
+     看空设 <=3610 一类），**绝不可照抄旧点位**；
+   · 成交额 / 两融余额 / 布伦特与基准偏离不超过 ±15%；
+   · 一条验证项若在推演主情景下**几乎必然成立或几乎必然不成立**（如涨势中写
+     >=3400、成交额写 >=10000 而实际远高）⇒ **没有证伪力，等于无效项，不要写**；
+   · 涨跌幅 / 家数 / 占比类（sh_chg_pct / limit_up / down_ratio 等）按常见阈值设即可，
+     但也要落在当日实际水平附近、能区分情景。
+5. 只输出 JSON，不要 markdown 代码块、不要解释。
 
 【唯一允许的指标 key】
 sh_close / sh_chg_pct / sh_open / sh_high / sh_low / sh_open_gap_pct /
@@ -1014,17 +1024,71 @@ sz_cyb_close / sz_cyb_low / sz_cyb_chg_pct / bk_semi_chg_pct /
 amount_yi / limit_down / limit_up / down_ratio / breadth_gap /
 icbc_chg_pct / brent / margin_total_yi / margin_add_yi / margin_up_days
 
-【输出格式】
+【输出格式（value 仅为结构示意，**禁止照抄**，必须按【当日实际基准】填）】
 {
   "title": "M月D日：核心分歧一句话（疑问句）",
   "horizon_start": "YYYY-MM-DD",
   "horizon_end": "YYYY-MM-DD",
   "scenarios": [{"name": "情景名", "prob": 40, "path": "条件→路径"}],
-  "checks": [{"key": "sh_close", "label": "上证收盘", "op": "<=", "value": 3500}],
+  "checks": [{"key": "sh_close", "label": "上证收盘", "op": "<=", "value": "<围绕当日实际基准±2%设定>"}],
   "invalidators": ["什么情况说明这张推演错了"],
   "unparsed": ["原文提到但不可自动判定的内容 + 原因"]
 }
 """
+
+
+# ★★ 2026-12-24：绝对数值类验证项的基准偏离护栏（比例，超过即判"无检验力"）
+#   仅对"围绕当日实际值设阈值"的绝对量级指标生效；涨跌幅/家数/占比等有常识阈值，不在此列。
+_BASELINE_TOL = {
+    "sh_close": 0.02, "sh_open": 0.02, "sh_high": 0.02, "sh_low": 0.02,
+    "sz_cyb_close": 0.02, "sz_cyb_low": 0.02,
+    "amount_yi": 0.15, "margin_total_yi": 0.15, "brent": 0.15,
+}
+
+
+def _draft_baseline(day: str) -> Dict[str, float]:
+    """确定性取当日各指标实际值（复用 metric_value，零新数据源），供起草器围绕基准设阈值。"""
+    out: Dict[str, float] = {}
+    for key in METRIC_LABELS:
+        try:
+            v, _ = metric_value(key, day)
+        except Exception:
+            v = None
+        if v is not None:
+            out[key] = v
+    return out
+
+
+def _baseline_block(day: str, baseline: Dict[str, float]) -> str:
+    """把当日实际基准拼成 prompt 段，显式标注"服务次日、围绕此值设阈值"。"""
+    lines = [f"【当日实际基准（{day} 收盘，确定性取数；草案服务下一交易日）】",
+             "以下为各指标当日真实值，所有绝对数值类阈值必须围绕对应基准设定："]
+    for key, v in baseline.items():
+        lines.append(f"- {key}（{METRIC_LABELS[key]}）: {v}")
+    missing = [k for k in _BASELINE_TOL if k not in baseline]
+    if missing:
+        lines.append("（以下基准当日取不到，宁可不写对应验证项，也不要拍脑袋填数字："
+                     + ", ".join(missing) + "）")
+    return "\n".join(lines)
+
+
+def _baseline_warnings(checks: List[Dict], baseline: Dict[str, float]) -> List[str]:
+    """护栏：绝对数值类阈值偏离当日基准过远 ⇒ 无检验力，输出可见 warning。"""
+    warns: List[str] = []
+    for c in checks or []:
+        key, val = c.get("key"), _f(c.get("value"))
+        tol = _BASELINE_TOL.get(key)
+        base = baseline.get(key)
+        if tol is None or base is None or val is None or base <= 0:
+            continue
+        dev = abs(val - base) / base
+        if dev > tol:
+            warns.append(
+                f"验证项「{c.get('label') or METRIC_LABELS[key]}」阈值 {val:g} "
+                f"偏离当日基准 {base:g} 达 {dev*100:.1f}%（上限 ±{tol*100:.0f}%），"
+                f"可能恒真/恒假而失去证伪力，请确认或重新起草")
+    return warns
+
 
 
 def _collect_review_text(day: str) -> Tuple[str, List[Dict]]:
@@ -1075,31 +1139,44 @@ def generate_draft(day: str = None, force: bool = False) -> Dict:
     if not LLM_ENABLED:
         return {"ok": False, "error": "LLM 已关闭（THESIS_LLM=0）", "date": d}
 
-    try:
-        from app.flash import llm
-        txt = llm.call_llm(_DRAFT_SYSTEM, text, temperature=0.3,
-                           json_mode=True, tier="slow")
-    except Exception as e:
-        return {"ok": False, "error": f"LLM 调用失败: {str(e)[:80]}", "date": d}
+    # ★★ 2026-12-24：注入当日实际基准，杜绝 LLM 照抄旧锚点（如 sh_close>=3400 vs 收盘 3583.72）
+    baseline = _draft_baseline(d)
+    user_text = _baseline_block(d, baseline) + "\n\n" + text
+
+    def _call():
+        try:
+            from app.flash import llm
+            return llm.call_llm(_DRAFT_SYSTEM, user_text, temperature=0.3,
+                                json_mode=True, tier="slow")
+        except Exception as e:
+            return {"__error": f"LLM 调用失败: {str(e)[:80]}"}
+
+    txt = _call()
+    if isinstance(txt, dict) and txt.get("__error"):
+        return {"ok": False, "error": txt["__error"], "date": d}
     if not txt:
         return {"ok": False, "error": "LLM 返回空（provider 未配置/熔断）", "date": d}
 
-    s = txt.strip()
-    if s.startswith("```"):
-        s = s.strip("`")
-        s = s[s.find("{"):] if "{" in s else s
-    try:
-        obj = json.loads(s)
-    except ValueError:
-        i, j = s.find("{"), s.rfind("}")
-        if i < 0 or j <= i:
-            return {"ok": False, "error": "LLM 返回非法 JSON", "date": d}
+    def _parse(s):
+        s = s.strip()
+        if s.startswith("```"):
+            s = s.strip("`")
+            s = s[s.find("{"):] if "{" in s else s
         try:
-            obj = json.loads(s[i:j + 1])
+            obj = json.loads(s)
         except ValueError:
-            return {"ok": False, "error": "LLM 返回非法 JSON", "date": d}
-    if not isinstance(obj, dict):
-        return {"ok": False, "error": "LLM 返回不是对象", "date": d}
+            i, j = s.find("{"), s.rfind("}")
+            if i < 0 or j <= i:
+                return None
+            try:
+                obj = json.loads(s[i:j + 1])
+            except ValueError:
+                return None
+        return obj if isinstance(obj, dict) else None
+
+    obj = _parse(txt)
+    if obj is None:
+        return {"ok": False, "error": "LLM 返回非法 JSON", "date": d}
 
     # ★ 复用 parse_text 的同一套规整口径：把 LLM JSON 序列化成"用户推演文本"
     #   再走 parse_text —— 保证"自动起草"与"手工导入"产出的 draft 结构完全一致，
@@ -1110,7 +1187,19 @@ def generate_draft(day: str = None, force: bool = False) -> Dict:
         return {"ok": False, "error": f"草案校验失败: {parsed.get('error')}",
                 "date": d, "source": src}
 
-    warnings = list(parsed.get("warnings") or [])
+    # ★★ 2026-12-24 护栏：绝对阈值偏离当日基准过远 ⇒ 带具体越界项重试一次，仍越界则落 warning
+    dev_warns = _baseline_warnings(parsed["draft"].get("checks") or [], baseline)
+    if dev_warns:
+        retry_txt = _call()
+        if isinstance(retry_txt, str) and retry_txt.strip():
+            obj2 = _parse(retry_txt)
+            if obj2 is not None:
+                parsed2 = parse_text(_draft_obj_to_text(obj2))
+                if parsed2.get("ok") and not _baseline_warnings(
+                        parsed2["draft"].get("checks") or [], baseline):
+                    parsed, dev_warns = parsed2, []
+
+    warnings = list(parsed.get("warnings") or []) + dev_warns
     for x in src:
         if x.get("chars", 0) == 0 or x.get("error"):
             warnings.append(f"{x['phase']}复盘缺失，草案可能不完整")

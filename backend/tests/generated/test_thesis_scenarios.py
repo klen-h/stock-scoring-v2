@@ -126,3 +126,35 @@ def test_markdown_flags_missing_data():
     md = ts._markdown(thesis, "2026-11-20", ev, None)
     assert "无数据" in md and "—" in md
     assert "仅确定性对照" in md
+
+
+# ───────────────────── 2026-12-24：起草阈值围绕当日基准 ─────────────────────
+def test_draft_system_no_hardcoded_3500():
+    """示例不得再写死 3500（会诱使 LLM 照抄旧锚点，与当前 3583 脱节）。"""
+    assert '"value": 3500' not in ts._DRAFT_SYSTEM
+    assert "当日实际基准" in ts._DRAFT_SYSTEM
+
+
+def test_baseline_block_contains_actual_values():
+    blk = ts._baseline_block("2026-12-24", {"sh_close": 3583.72, "amount_yi": 15200.0})
+    assert "3583.72" in blk and "15200.0" in blk
+    assert "sh_close" in blk
+
+
+def test_baseline_warnings_catches_detached_threshold():
+    """上证收盘 >=3400 而基准 3583.72（偏离 5.1% > 2%）⇒ 必须报无检验力。"""
+    base = {"sh_close": 3583.72, "sz_cyb_close": 2238.04, "amount_yi": 15200.0}
+    checks = [
+        {"key": "sh_close", "label": "上证收盘", "op": ">=", "value": 3400},
+        {"key": "sz_cyb_close", "label": "创业板收盘", "op": ">=", "value": 2220},
+        {"key": "amount_yi", "label": "两市成交额(亿)", "op": ">=", "value": 10000},
+    ]
+    warns = ts._baseline_warnings(checks, base)
+    assert len(warns) == 2                      # sh_close 与 amount_yi 越界，创业板合理
+    assert any("3400" in w for w in warns)
+    assert not any("2220" in w for w in warns)
+
+
+def test_baseline_warnings_accepts_near_baseline():
+    checks = [{"key": "sh_close", "label": "上证收盘", "op": ">=", "value": 3550}]
+    assert ts._baseline_warnings(checks, {"sh_close": 3583.72}) == []
