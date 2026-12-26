@@ -188,16 +188,17 @@
       </div>
     </div>
 
-    <!-- ★ 2026-12-26：Top50×建仓计划「影子选票」（pick_signals 只记账不决策）——
-         买卖点一览：买点=支撑（回踩限价，t_build 语义）/ 目标=阻力 / 止损=支撑−0.5×ATR。
+    <!-- ★ 2026-12-26：影子选票「买卖点一览」（pick_signals 只记账不决策，两个影子信源）——
+         ① Top50×建仓计划：买点=支撑（回踩限价，t_build 语义）/ 目标=阻力 / 止损=支撑−0.5×ATR；
+         ② 战法定制（D3 三闸）：买点=信号日收盘 / 止损/目标=战法自带三元组。
          t1/t3/t5 = 信号日**次日开盘**口径，后端 update_shadow 自动回填（未到期显示 —）。
-         ⚠️ 影子纪律：不构成买卖建议；攒 ≥30 交易日再判该条件 GO/KILL。 -->
-    <div v-if="activeTab === 'top' && tbuildRows.length"
+         ⚠️ 影子纪律：不构成买卖建议；攒 ≥30 交易日再判各条件 GO/KILL。 -->
+    <div v-if="activeTab === 'top' && (tbuildRows.length || customRows.length)"
       class="bg-card border border-border rounded-lg overflow-hidden">
       <div class="px-3 py-2 text-xs text-muted border-b border-border bg-white/[0.02] flex items-center justify-between flex-wrap gap-2">
-        <span>影子选票 · Top50∩建仓计划（真实支撑 + 无警示形态 + 缩量）
+        <span>影子选票 · 买卖点一览（{{ tbuildRows.length }} 建仓影子 + {{ customRows.length }} 战法定制）
           <span class="text-[10px] opacity-70">· 只记账，不构成建议</span></span>
-        <span class="font-mono">近 {{ TBUILD_DAYS }} 天 {{ tbuildRows.length }} 条</span>
+        <span class="font-mono">近 {{ TBUILD_DAYS }} 天</span>
       </div>
       <div class="overflow-x-auto">
         <table class="w-full text-xs">
@@ -240,6 +241,59 @@
             </tr>
           </tbody>
         </table>
+      </div>
+
+      <!-- ② 战法定制影子（D3 三闸：回调中 + 紧止损 + 量能甜点；买点=信号日收盘） -->
+      <div v-if="customRows.length" class="border-t border-border">
+        <div class="px-3 py-2 text-xs text-muted bg-white/[0.02] flex items-center justify-between flex-wrap gap-2">
+          <span>② 战法定制 · D3 三闸（信号在回调中 ret5≤0 + 止损距&lt;8% + 量能 0.8~2）
+            <span class="text-[10px] opacity-70">· 均线粘合突破不适用已排除</span></span>
+          <span class="font-mono">{{ customRows.length }} 条</span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-xs">
+            <thead>
+              <tr class="text-left text-muted border-b border-border">
+                <th class="py-1.5 px-3 font-normal">日期</th>
+                <th class="py-1.5 px-3 font-normal">战法</th>
+                <th class="py-1.5 px-3 font-normal">代码</th>
+                <th class="py-1.5 px-3 font-normal">名称</th>
+                <th class="py-1.5 px-3 font-normal text-right">买点(收盘)</th>
+                <th class="py-1.5 px-3 font-normal text-right">止损</th>
+                <th class="py-1.5 px-3 font-normal text-right">目标</th>
+                <th class="py-1.5 px-3 font-normal text-right">止损距</th>
+                <th class="py-1.5 px-3 font-normal text-right">回调(ret5)</th>
+                <th class="py-1.5 px-3 font-normal text-right">量比</th>
+                <th class="py-1.5 px-3 font-normal">评级</th>
+                <th class="py-1.5 px-3 font-normal text-right">T+1</th>
+                <th class="py-1.5 px-3 font-normal text-right">T+3</th>
+                <th class="py-1.5 px-3 font-normal text-right">T+5</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in customRows" :key="r.date + r.code"
+                class="border-b border-border/50 hover:bg-white/3 cursor-pointer transition-colors"
+                @click="goDetail(r.code)">
+                <td class="py-1.5 px-3 text-muted font-mono">{{ r.date }}</td>
+                <td class="py-1.5 px-3 text-gray-300">{{ r.detail?.strategy || '—' }}</td>
+                <td class="py-1.5 px-3 font-mono text-accent">
+                  <a :href="xqUrl(r.code)" target="_blank" rel="noopener" @click.stop>{{ r.code }}</a>
+                </td>
+                <td class="py-1.5 px-3 text-gray-300">{{ r.name }}</td>
+                <td class="py-1.5 px-3 text-right font-mono text-accent">{{ r.detail?.entry ?? '—' }}</td>
+                <td class="py-1.5 px-3 text-right font-mono text-fall">{{ r.detail?.stop ?? '—' }}</td>
+                <td class="py-1.5 px-3 text-right font-mono">{{ r.detail?.target ?? '—' }}</td>
+                <td class="py-1.5 px-3 text-right font-mono text-muted">{{ r.detail?.stop_dist != null ? r.detail.stop_dist.toFixed(1) + '%' : '—' }}</td>
+                <td class="py-1.5 px-3 text-right font-mono" :class="pctCls(r.detail?.ret5)">{{ fmtPct(r.detail?.ret5) }}</td>
+                <td class="py-1.5 px-3 text-right font-mono text-muted">{{ r.detail?.vol_ratio ?? '—' }}</td>
+                <td class="py-1.5 px-3 text-muted">{{ r.detail?.grade || '—' }}</td>
+                <td class="py-1.5 px-3 text-right font-mono" :class="pctCls(r.t1_pct)">{{ fmtPct(r.t1_pct) }}</td>
+                <td class="py-1.5 px-3 text-right font-mono" :class="pctCls(r.t3_pct)">{{ fmtPct(r.t3_pct) }}</td>
+                <td class="py-1.5 px-3 text-right font-mono" :class="pctCls(r.t5_pct)">{{ fmtPct(r.t5_pct) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
 
@@ -1659,16 +1713,20 @@ async function loadPatternConfig() {
   try { patternConfig.value = (await getPatternConfig()) || {} } catch (e) {}
 }
 
-// ── Top50×建仓计划「影子选票」（2026-12-26，pick_signals 只记账不决策）──
-//   detail：买点=support（回踩限价，t_build 语义）/ 目标=resistance / 止损=support−0.5×ATR；
-//   t1/t3/t5 = 信号日次日开盘口径，由后端 update_shadow 自动回填（未到期显示 —）。
+// ── 影子选票（2026-12-26，pick_signals 只记账不决策）──
+//   ① Top50×建仓计划：detail 买点=support（回踩限价，t_build 语义）/ 目标=resistance /
+//      止损=support−0.5×ATR；② 战法定制（D3 三闸）：买点=entry（信号日收盘）/ 止损=stop /
+//      目标=target。t1/t3/t5 = 信号日次日开盘口径，由后端 update_shadow 自动回填（未到期 —）。
 const tbuildRows = ref([])
+const customRows = ref([])
 const TBUILD_DAYS = 10
 async function loadTbuildShadow() {
   try {
-    const r = await getPickSignalsList({ source: 'top50_tbuild', days: TBUILD_DAYS })
-    tbuildRows.value = r?.rows || []
-  } catch (e) { tbuildRows.value = [] }
+    const r = await getPickSignalsList({ days: TBUILD_DAYS })
+    const rows = r?.rows || []
+    tbuildRows.value = rows.filter(x => x.source === 'top50_tbuild')
+    customRows.value = rows.filter(x => x.source === 'strategy_custom')
+  } catch (e) { tbuildRows.value = []; customRows.value = [] }
 }
 function pctCls(v) { return v == null ? 'text-muted' : (v > 0 ? 'text-rise' : (v < 0 ? 'text-fall' : 'text-muted')) }
 function fmtPct(v) { return v == null ? '—' : (v > 0 ? '+' : '') + v.toFixed(2) + '%' }
