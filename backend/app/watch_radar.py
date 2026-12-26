@@ -99,6 +99,12 @@ NEWS_MAX = max(1, min(20, int(os.environ.get("WATCH_NEWS_MAX") or 15)))
 NEWS_HOLD_DAYS = max(1, min(10, int(os.environ.get("WATCH_NEWS_HOLD") or 3)))
 # ★ 2026-12-22：日报「缩量启动形态」候选池上限（无到期，只手动移除）
 PATTERN_MAX = max(1, min(20, int(os.environ.get("WATCH_PATTERN_MAX") or 15)))
+# ★★ 2026-12-26（用户："交易总览的做对了没有模块…不知道建仓的各个个股的买点与当前涨跌情况，
+#   同时加入到个股盯盘，位置放在首 tab，功能跟我的盯盘一样，分时图加多一个该股的已经发生的
+#   买卖做t点位标识"）：**建仓个股独立通道** —— 数据源 = t_trade_exec 的模拟底仓
+#   `t_sim_positions`（status='holding'），带建仓买点 open_price / 建仓日 / 股数；
+#   与手动/持仓、候选池名额独立，不挤占 watch_target。首 tab 展示，卡片功能同「我的盯盘」。
+BUILT_MAX = max(1, min(40, int(os.environ.get("WATCH_BUILT_MAX") or 30)))
 PUSH_ENABLED = (os.environ.get("WATCH_RADAR_PUSH") or "1").strip() != "0"
 CHECK_INTERVAL = max(30, int(os.environ.get("WATCH_RADAR_INTERVAL_SEC") or 60))
 # ★★ 2026-12-22（用户："个股盯盘的信息提醒有点频繁了，只需要提醒比较重要的即可"）：
@@ -807,6 +813,82 @@ def pattern_targets() -> List[Dict]:
     return _pattern_rows()[:PATTERN_MAX]
 
 
+# ★★ 2026-12-26：建仓个股通道（首 tab「建仓盯盘」；数据源 = t_sim_positions 模拟底仓）
+def built_targets(limit: int = None) -> List[Dict]:
+    """当前模拟建仓底仓 `status='holding'`（按建仓日新→旧，最多 BUILT_MAX 只）。
+
+    与 `list_targets()`（手动∪真实持仓）、rotation/news/pattern 名额**完全独立** ——
+    它是"做对了没有"里建仓个股的盯盘视图，带买点 `buy_price`（= open_price / cost）、
+    `buy_date`、`shares`，供前端显示「买点 + 当前涨跌（现价 vs 买点）」。
+    纯读、失败静默返回空（不拖垮 status / scan）。
+    """
+    try:
+        rows = db.fetch(
+            "SELECT code, name, shares, open_price, cost, open_date, created_at "
+            "FROM t_sim_positions WHERE status='holding' "
+            "ORDER BY open_date DESC, code ASC") or []
+    except Exception as e:
+        print(f"[watch-radar] built read failed: {str(e)[:70]}")
+        return []
+    out: List[Dict] = []
+    seen = set()
+    for r in rows:
+        c = str(r.get("code") or "").strip()[:6]
+        if not c or c in seen:
+            continue
+        seen.add(c)
+        buy = r.get("open_price") or r.get("cost")
+        out.append({
+            "code": c, "name": r.get("name") or "",
+            "buy_price": float(buy) if buy else None,
+            "buy_date": str(r.get("open_date") or "")[:10],
+            "shares": float(r.get("shares") or 0),
+            "source": "built",
+        })
+        if len(out) >= (limit or BUILT_MAX):
+            break
+    return out
+
+
+def built_trade_points(codes: List[str], day_from: str = None, limit: int = 500) -> Dict[str, List[Dict]]:
+    """按 code 聚合**已发生的买卖/做T点位**（sim_open/sim_close/t_open/t_close）。
+
+    给分时图叠加「该股已经发生的买卖做T点位标识」用：每条含 `ts`（精确到秒）、
+    `price`、`kind`、`label`、`shares`、`pnl`。复用 `t_trade_exec.timeline()` 唯一口径，
+    不另写 SQL（避免两套口径漂移）。`day_from` 默认近 30 天，足够覆盖分时图当日 + 近期持仓。
+    """
+    try:
+        from app import t_trade_exec as te
+        want = set(str(c).strip()[:6] for c in (codes or []) if str(c).strip())
+        if not want:
+            return {}
+        tl = te.timeline(day_from=day_from, limit=limit) or {}
+        out: Dict[str, List[Dict]] = {}
+        for e in (tl.get("events") or []):
+            c = str(e.get("code") or "").strip()[:6]
+            if c not in want:
+                continue
+            k = str(e.get("kind") or "")
+            # 买卖方向：建仓=买 / 清仓=卖；做T 按开仓方向 ref（long_t/buy=正T 买开卖平）
+            if k == "sim_open":
+                side = "buy"
+            elif k == "sim_close":
+                side = "sell"
+            else:
+                _is_long = str(e.get("ref") or "") in ("long_t", "buy")
+                side = ("buy" if _is_long else "sell") if k == "t_open" \
+                    else ("sell" if _is_long else "buy")
+            out.setdefault(c, []).append({
+                "ts": e.get("ts"), "price": e.get("price"),
+                "kind": k, "label": e.get("label"), "side": side,
+                "shares": e.get("shares"), "pnl": e.get("pnl"),
+            })
+        return out
+    except Exception as e:
+        print(f"[watch-radar] built_trade_points failed: {str(e)[:70]}")
+        return {}
+
+
 def pattern_capacity() -> Dict:
     n = len(_pattern_rows())
     return {"active": n, "shown": min(n, PATTERN_MAX),
@@ -1076,7 +1158,9 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
     rot = rotation_targets(d)
     news = news_targets(d)
     patt = pattern_targets()
-    if not targets and not rot and not news and not patt:
+    # ★★ 2026-12-26：建仓个股也纳入扫描（首 tab「建仓盯盘」要实时价/关键位/信号）
+    built = built_targets()
+    if not targets and not rot and not news and not patt and not built:
         return {"ok": True, "n": 0, "signals": [], "note": "盯盘清单为空"}
     # 候选池里已在手动清单的票不重复扫（手动项优先，避免同票两条信号）
     _seen = {str(t.get("code")) for t in targets}
@@ -1085,18 +1169,23 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
     news_new = [n for n in news if str(n.get("code")) not in _seen]
     _seen.update(str(n.get("code")) for n in news_new)
     patt_new = [p for p in patt if str(p.get("code")) not in _seen]
+    _seen.update(str(p.get("code")) for p in patt_new)
+    built_new = [b for b in built if str(b.get("code")) not in _seen]
     codes = [str(t["code"]) for t in targets][:MAX_CODES]
     codes += [str(r["code"]) for r in rot_new][:ROTATION_MAX]
     codes += [str(n["code"]) for n in news_new][:NEWS_MAX]
     codes += [str(p["code"]) for p in patt_new][:PATTERN_MAX]
+    codes += [str(b["code"]) for b in built_new][:BUILT_MAX]
     # 来源标记：候选池的票在推送里要写明，否则用户会以为是自己加的
     _src = {str(t.get("code")): (t.get("source") or "manual") for t in targets}
     _src.update({str(r["code"]): "rotation" for r in rot_new})
     _src.update({str(n["code"]): "news" for n in news_new})
     _src.update({str(p["code"]): "pattern" for p in patt_new})
+    _src.update({str(b["code"]): "built" for b in built_new})
     _rot_map = {str(r["code"]): r for r in rot_new}
     _news_map = {str(n["code"]): n for n in news_new}
     _patt_map = {str(p["code"]): p for p in patt_new}
+    _built_map = {str(b["code"]): b for b in built_new}
 
     from app import tencent
     depth = tencent.get_depth_batch(codes)
@@ -1132,9 +1221,12 @@ def scan_once(day: str = None, push: bool = True) -> Dict:
         _rot = _rot_map.get(code) or {}
         _news = _news_map.get(code) or {}
         _patt = _patt_map.get(code) or {}
+        _built = _built_map.get(code) or {}
         base = {"code": code, "name": q.get("name") or "",
                 "price": price, "prev_close": prev,
                 "resistance": R, "support": S,
+                # ★ 2026-12-26：建仓个股买点（首 tab 快照直接带，前端算当前涨跌）
+                "buy_price": _built.get("buy_price"),
                 # ★ 2026-12-13：来源标记 —— 推送/前端必须能分清"我加的"与"候选池的"
                 "tag": _src.get(code) or "manual",
                 "plate": _rot.get("plate") or (_news.get("theme") or ""),
@@ -1822,14 +1914,19 @@ def status(day: str = None) -> Dict:
     _patt_all = [p for p in _pattern_rows() if str(p.get("code")) not in _seen_codes]
     patt = _patt_all[:PATTERN_MAX]
     _patt_cap = {"active": len(_patt_all), "shown": min(len(_patt_all), PATTERN_MAX),
-                 "hidden": max(0, len(_patt_all) - PATTERN_MAX), "max": PATTERN_MAX}
+                "hidden": max(0, len(_patt_all) - PATTERN_MAX), "max": PATTERN_MAX}
+    # ★★ 2026-12-26：建仓个股通道（首 tab「建仓盯盘」，名额独立、带买点）
+    #   不剔除已在手动清单的票 —— 建仓个股是"做对了没有"的盯盘视图，即使同一只票
+    #   也在手动清单，首 tab 仍要能看到它的买点与已发生买卖做T点位。
+    built = built_targets()
     # ★ 2026-11-29：关键位一次批量取（原每只 1 次往返，远程库上 N 只 = N×0.5s 纯等待）
     # ★ 2026-12-20：消息映射也进入「直接盯盘」⇒ 关键位批量必须带上 news 代码（否则卡片无撑/阻）
     lv_map = get_levels_batch(
         [str(t.get("code")) for t in targets]
         + [str(r.get("code")) for r in rot]
         + [str(n.get("code")) for n in news]
-        + [str(p.get("code")) for p in patt], d)
+        + [str(p.get("code")) for p in patt]
+        + [str(b.get("code")) for b in built], d)
     out = []
     for t in targets:
         code = str(t.get("code"))
@@ -1868,6 +1965,15 @@ def status(day: str = None) -> Dict:
                          "support": lv.get("support"),
                          "resistance": lv.get("resistance"),
                          "s_src": lv.get("s_src"), "r_src": lv.get("r_src")})
+    # ★★ 2026-12-26：建仓个股 targets（带买点 buy_price/buy_date/shares + 撑/阻）
+    built_out = []
+    for b in built:
+        code = str(b.get("code"))
+        lv = lv_map.get(code) or {}
+        built_out.append({**b,
+                          "support": lv.get("support"),
+                          "resistance": lv.get("resistance"),
+                          "s_src": lv.get("s_src"), "r_src": lv.get("r_src")})
     try:
         logs = [dict(r) for r in (db.fetch(
             f"SELECT * FROM {_T_LOG} WHERE date=%s ORDER BY pushed_at DESC", (d,)) or [])]
@@ -1906,6 +2012,8 @@ def status(day: str = None) -> Dict:
            # ★ 2026-12-22：日报缩量启动形态候选池（无到期；只手动移除；预登记中非买入信号）
            "pattern": {"max": PATTERN_MAX, "n": len(patt_out), "targets": patt_out,
                        "capacity": _patt_cap},
+           # ★★ 2026-12-26：建仓个股通道（首 tab「建仓盯盘」，模拟底仓 + 买点 + 已发生买卖做T点位）
+           "built": {"max": BUILT_MAX, "n": len(built_out), "targets": built_out},
            # ★ 仓位管理指导（A 主力根据 / B 不追高 / C 市况 → 档位）
            "position": _pos,
            "rules": {
@@ -1953,6 +2061,12 @@ def _cached_targets() -> List[Dict]:
         t = t + [r for r in news_targets() if str(r.get("code")) not in seen2]
     except Exception as e:
         print(f"[watch-radar] news merge for quotes failed: {str(e)[:60]}")
+    # ★★ 2026-12-26：建仓个股也纳入 3 秒报价轮询（首 tab 实时价）
+    try:
+        seen3 = {str(x.get("code")) for x in t}
+        t = t + [b for b in built_targets() if str(b.get("code")) not in seen3]
+    except Exception as e:
+        print(f"[watch-radar] built merge for quotes failed: {str(e)[:60]}")
     _TARGET_CACHE.update({"ts": now, "data": t})
     return t
 
@@ -1967,7 +2081,8 @@ def quotes(codes: List[str] = None) -> Dict:
     但**不含 resistance/support**（静态关键位在前端 `status.targets` 里，保留原值）。
     """
     # ★ 2026-12-13：上限 = 手动∪持仓 + 候选池（两套名额独立，不能被 MAX_CODES 截断）
-    _cap = MAX_CODES + ROTATION_MAX
+    # ★★ 2026-12-26：再加建仓个股通道 BUILT_MAX
+    _cap = MAX_CODES + ROTATION_MAX + BUILT_MAX
     cs = [str(c) for c in (codes or []) if str(c)][:_cap]
     if not cs:
         cs = [str(t.get("code")) for t in _cached_targets()][:_cap]
@@ -2196,10 +2311,18 @@ def extras(codes) -> Dict:
       + `news_sentiment.score_stock_news` 情绪汇总（分/等级/逐条明细）。
     """
     cs = [str(c).strip()[:6] for c in (codes or []) if str(c).strip()]
-    cs = list(dict.fromkeys(cs))[:MAX_CODES]
+    # ★★ 2026-12-26：首 tab 建仓个股 + 候选池名额独立 ⇒ extras 上限放宽，
+    #   否则建仓个股拿不到情报行/做T预案/已发生买卖点位
+    cs = list(dict.fromkeys(cs))[:MAX_CODES + BUILT_MAX + ROTATION_MAX + NEWS_MAX + PATTERN_MAX]
     if not cs:
         return {"ok": True, "extras": {}}
     out: Dict[str, Dict] = {c: {} for c in cs}
+
+    # ④ 已发生的买卖/做T点位（★★ 2026-12-26 用户："分时图加多一个该股的已经发生的
+    #   买卖做t点位标识"）—— 复用 t_trade_exec.timeline 唯一口径，纯读、失败静默。
+    tp_map = built_trade_points(cs)
+    for c, pts in tp_map.items():
+        out[c]["trade_points"] = pts
 
     # ① 主力行为
     try:

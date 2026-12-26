@@ -240,6 +240,29 @@
         <span class="text-[10px] text-muted/60">仅回放本卡片的成交，不影响上方当前态</span>
       </div>
 
+      <!-- ★★ 2026-12-26（用户："做对了没有模块…不知道建仓的各个个股的买点与当前涨跌情况"）：
+           建仓个股的**买点 + 当前涨跌**（现价 vs 建仓价）一眼可见；点进去是盯盘首 tab「建仓盯盘」，
+           分时图还会标出该股已发生的买卖做T点位。 -->
+      <div v-if="builtBuys.length" class="mb-3 pb-3 border-b border-border/40">
+        <div class="flex items-center justify-between mb-1.5">
+          <span class="text-[11px] font-semibold text-gray-200">建仓个股 · 买点与当前涨跌</span>
+          <router-link to="/watch-radar" class="text-[10px] text-accent hover:underline">去个股盯盘（建仓盯盘·分时买卖点）→</router-link>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
+          <div v-for="b in builtBuys" :key="b.code"
+            class="flex items-center gap-1.5 text-[11px] px-2 py-1 rounded border border-border bg-bg/40">
+            <StockName :code="b.code" :name="b.name" />
+            <span class="ml-auto font-mono text-muted">买 <b class="text-gray-200">{{ fmt(b.buy_price) }}</b></span>
+            <span v-if="b.now" class="font-mono text-gray-200">{{ fmt(b.now) }}</span>
+            <b v-if="b.chgPct != null" class="font-mono"
+              :class="b.chgPct >= 0 ? 'text-rise' : 'text-fall'">
+              {{ b.chgPct >= 0 ? '+' : '' }}{{ b.chgPct.toFixed(2) }}%
+            </b>
+            <span v-else class="text-[10px] text-muted/60">—</span>
+          </div>
+        </div>
+      </div>
+
       <!-- grouped 模式：按个股分组，展示该日全部标的；完整逐笔流水仍在 /trade-plans。 -->
       <TradeTimeline :events="events" mode="grouped" :limit="20" :empty-text="emptyEventsText" />
     </div>
@@ -352,12 +375,46 @@ async function loadEvents() {
     events.value = []
     err.value = e?.message || '成交回放加载失败'
   }
+  loadBuiltQuotes()
 }
 
 const emptyEventsText = computed(() =>
   selectedDate.value
     ? `${selectedDate.value} 暂无成交记录`
     : '最近交易日暂无成交')
+
+// ★★ 2026-12-26：「做对了没有」里建仓个股的买点（sim_open 价）+ 当前涨跌（现价 vs 买点）
+//   买点取回放日事件里每只票最近一次 sim_open；现价用 getBatchPricesCached 批量拉（只读缓存）。
+const builtQuotes = ref({})
+const builtBuys = computed(() => {
+  const map = new Map()
+  for (const e of events.value || []) {
+    if (e.kind !== 'sim_open' || !e.code) continue
+    const px = Number(e.price)
+    if (!Number.isFinite(px) || px <= 0) continue
+    const prev = map.get(e.code)
+    if (!prev || String(e.ts || '') > String(prev.ts || '')) {
+      map.set(e.code, { code: e.code, name: e.name || '', buy_price: px, ts: e.ts || '' })
+    }
+  }
+  return [...map.values()].sort((a, b) => String(b.ts).localeCompare(String(a.ts)))
+    .map(b => {
+      const q = builtQuotes.value[String(b.code).slice(-6)] || {}
+      const now = Number(q.price) || null
+      return { ...b, now, chgPct: (now && b.buy_price > 0) ? (now / b.buy_price - 1) * 100 : null }
+    })
+})
+async function loadBuiltQuotes() {
+  const codes = builtBuys.value.map(b => String(b.code).slice(-6))
+  if (!codes.length) { builtQuotes.value = {}; return }
+  try {
+    const { data } = await getBatchPricesCached(codes)
+    const arr = (data && data.rows) || (Array.isArray(data) ? data : [])
+    const m = {}
+    arr.forEach(x => { m[String(x.code).slice(-6)] = x })
+    builtQuotes.value = m
+  } catch { /* 行情失败保留空，涨跌显示 '—' */ }
+}
 
 async function loadAll() {
   loading.value = true

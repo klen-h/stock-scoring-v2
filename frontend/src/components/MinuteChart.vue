@@ -35,6 +35,11 @@ const props = defineProps({
   // ★ 做T 预案（t_plans 最新一批 feasible）：{support, resistance, atr, plan_date...}
   //   传入 ⇒ 图上画 T支撑/T阻力点线 + 分时线上的买/卖点标记；不传 ⇒ 纯盯盘口径
   tPlan: { type: Object, default: null },
+  // ★★ 2026-12-26（用户："分时图加多一个该股的已经发生的买卖做t点位标识"）：
+  //   该股**已真实发生**的建仓/清仓/做T成交 [{ts, price, kind, label, shares, pnl}]，
+  //   来自 t_trade_exec.timeline（extras.trade_points）。与 tPlan 的"预案推算买卖点"区分：
+  //   实点=已成交（菱形/方形 + 建/清/T买/T卖），预案=待触发（▲买/▼卖三角形）。
+  tradePoints: { type: Array, default: () => [] },
   // ★ 2026-11-29（用户接受"顺势过滤"建议）：市况偏置（进攻=只认向上信号 / 防御·偏空=只认向下 /
   //   震荡=双向）—— 数据来自 WatchRadarView 的 /strategies/market/regime
   regime: { type: String, default: '—' },
@@ -322,11 +327,17 @@ async function load() {
       vols.push(0); amounts.push(0)
       macd.dif.push(NaN); macd.dea.push(NaN); macd.hist.push(NaN)
     }
+    // ★★ 2026-12-26：已发生的买卖/做T点位 → 分时图实点标识（与预案 ▲买/▼卖 区分）
+    const dayStr = ts30.length >= 8
+      ? `${ts30.slice(0, 4)}-${ts30.slice(4, 6)}-${ts30.slice(6, 8)}` : ''
+    const tradeMarks = calcTradeMarks(props.tradePoints, times, dayStr)
+    const tradeIdx = {}
+    for (const m of tradeMarks) (tradeIdx[m.i] = tradeIdx[m.i] || []).push(m)
+    const optsMarks = { crossUps, crossDowns, volOdd, volMean, rushMap, calib, tradeMarks }
     latest = { times, prices, avgs, vols, dif: macd.dif, dea: macd.dea, hist: macd.hist, tIdx,
-               volMean, volOdd, rushMap, tPtsWeak }
+               volMean, volOdd, rushMap, tPtsWeak, tradeIdx, dayStr, tPts, optsMarks }
     err.value = ''
-    chart?.setOption(buildOption(times, prices, avgs, vols, macd, tPts,
-      { crossUps, crossDowns, volOdd, volMean, rushMap, calib }), true)
+    chart?.setOption(buildOption(times, prices, avgs, vols, macd, tPts, optsMarks), true)
   } catch (e) {
     latest = null
     // ★ 真实错误直达 UI/console（2026-11-29 用户："接口是成功的，是不是没赋值成功"）
@@ -340,6 +351,36 @@ async function load() {
     loading = false
     chart?.hideLoading()
   }
+}
+
+// ★★ 2026-12-26：已发生的买卖/做T点位 → 分时图散点标记。
+//   仅标**当日**（与分时数据同一自然日）且落在分时时间轴上的成交；历史成交不混进当日分时。
+//   kind: sim_open 建仓 / sim_close 清仓 / t_open T开 / t_close T平；
+//   买侧（sim_open / 反T的 t_open / 正T的 t_close）绿色，卖侧红色。
+function calcTradeMarks(points, times, dayStr) {
+  if (!Array.isArray(points) || !points.length || !times?.length) return []
+  const idxOf = new Map(times.map((t, i) => [t, i]))
+  const out = []
+  for (const p of points) {
+    const ts = String(p.ts || '')
+    const px = Number(p.price)
+    const kind = String(p.kind || '')
+    if (!Number.isFinite(px) || px <= 0 || !ts) continue
+    // 只取当日（ts 前 10 位 YYYY-MM-DD == 分时数据日）
+    const d = ts.slice(0, 10)
+    if (dayStr && d !== dayStr) continue
+    const hhmm = ts.slice(11, 16).replace(':', '')
+    const i = idxOf.get(hhmm)
+    if (i == null) continue
+    const isBuy = p.side === 'buy' || kind === 'sim_open'
+    const isSell = p.side === 'sell' || kind === 'sim_close'
+    const short = kind === 'sim_open' ? '建'
+      : kind === 'sim_close' ? '清'
+      : isBuy ? 'T买' : 'T卖'
+    out.push({ i, price: px, kind, label: p.label || '', short,
+               isBuy: !!isBuy, isSell: !!isSell, shares: p.shares, pnl: p.pnl, ts })
+  }
+  return out
 }
 
 // 全天分钟槽位骨架（0930-1130 + 1300-1500 共 242 槽）—— 时间轴固定宽度的唯一来源。
@@ -376,6 +417,7 @@ function calcCrossings(prices, level, dir) {
 
 function buildOption(times, prices, avgs, vols, macd, tPts, marks) {
   marks = marks || {}
+  const tradeMarks = marks.tradeMarks || []
   const pc = prevClose.value
   // 主图 y 轴范围把关键位一起框进来 —— 阻力/支撑画出来了才有对照意义（含做T预案的 T支撑/T阻力）
   //
@@ -455,7 +497,8 @@ function buildOption(times, prices, avgs, vols, macd, tPts, marks) {
     //   ⚠ 原 graphic 文本（▲买/▼卖/时点）已删 —— 与 MACD 的 x 轴时间标签重叠（用户截图反馈）；
     //     数据时点仍在 load() 里解析（dataDate），如需展示可挂到卡片头部。
     legend: {
-      data: ['价格', '均价', 'DIF', 'DEA', 'MACD', '▲买/▼卖'],
+      data: ['价格', '均价', 'DIF', 'DEA', 'MACD', '▲买/▼卖',
+        ...(tradeMarks.length ? ['◆已成交'] : [])],
       bottom: 0, left: 46, itemWidth: 12, itemHeight: 6, itemGap: 8,
       textStyle: { color: C.muted, fontSize: 10 },
     },
@@ -515,6 +558,15 @@ function buildOption(times, prices, avgs, vols, macd, tPts, marks) {
           ? '▲ 买点：触及T支撑（正T低吸位）' : '▼ 卖点：触及T阻力（反T高抛位）'}</b>`)
         if (latest.tPtsWeak && latest.tPtsWeak.has(idx)) {
           out.push(`<span style="color:${C.muted}">（降权：逆VWAP偏置/逆市况）</span>`)
+        }
+        // ★★ 2026-12-26：已发生的买卖/做T成交（实点，与预案推算区分）
+        const tms = latest.tradeIdx && latest.tradeIdx[idx]
+        if (tms && tms.length) {
+          for (const m of tms) {
+            const col = m.isBuy ? C.fall : C.rise
+            const pnl = m.pnl != null ? ` 盈亏${m.pnl >= 0 ? '+' : ''}${Number(m.pnl).toFixed(0)}元` : ''
+            out.push(`<b style="color:${col}">◆ 已成交 ${m.short}（${m.label}）${Number(m.price).toFixed(2)} × ${m.shares || '—'}股${pnl}</b>`)
+          }
         }
         return out.join('<br/>')
       },
@@ -654,6 +706,24 @@ function buildOption(times, prices, avgs, vols, macd, tPts, marks) {
           },
         })),
       },
+      // ★★ 2026-12-26：已发生的买卖/做T成交（实心菱形 + 建/清/T买/T卖 字标，z 最高）——
+      //   与「预案推算 ▲买/▼卖」(三角形) 视觉区分：本系列是**真实已成交**的点位。
+      {
+        name: '◆已成交', type: 'scatter', xAxisIndex: 0, yAxisIndex: 0, z: 8,
+        symbol: 'diamond', symbolSize: 14,
+        data: (tradeMarks || []).map(m => {
+          const col = m.isBuy ? C.fall : C.rise
+          return {
+            value: [times[m.i], m.price],
+            symbol: 'diamond', symbolSize: 14,
+            itemStyle: { color: col, borderColor: '#fff', borderWidth: 1 },
+            label: {
+              show: true, formatter: m.short, position: 'top',
+              fontSize: 9, fontWeight: 'bold', color: col,
+            },
+          }
+        }),
+      },
       // ★ 盯盘口径 突破/跌破点（空心菱形）：红=向上突破阻力(昨收)、绿=向下跌破支撑(近5日低)
       //   —— 卡片上的突破/跌破信号（60s 扫描判定）"何时发生"落到图上，复盘信号与走势对齐
       {
@@ -707,6 +777,20 @@ watch(() => props.intervalMs, (v) => {
   if (!timer) return
   clearInterval(timer)
   timer = setInterval(() => { if (inTrading()) load() }, v)
+})
+// ★★ 2026-12-26：extras.trade_points 通常比分时晚到 ⇒ 到达后仅局部刷新「◆已成交」系列，
+//   不重新拉分时（省请求）。无分时数据（latest 为空）时等 load() 自然带上。
+watch(() => props.tradePoints, (pts) => {
+  if (!chart || !latest) return
+  const marks = calcTradeMarks(pts, latest.times, latest.dayStr || null)
+  const idx = {}
+  for (const m of marks) (idx[m.i] = idx[m.i] || []).push(m)
+  latest.tradeIdx = idx
+  const om = { ...(latest.optsMarks || {}), tradeMarks: marks }
+  latest.optsMarks = om
+  // 用完整 option 重建（零额外请求）—— 避免局部 setOption 按 series 下标覆盖价格线
+  chart.setOption(buildOption(latest.times, latest.prices, latest.avgs, latest.vols,
+    { dif: latest.dif, dea: latest.dea, hist: latest.hist }, latest.tPts, om), true)
 })
 onBeforeUnmount(() => {
   if (startTimer) clearTimeout(startTimer)

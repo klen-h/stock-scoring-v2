@@ -69,8 +69,17 @@
          我的盯盘 vs 候选池 —— **两套名额独立**，候选不挤占手动/持仓。 -->
     <div class="flex items-center gap-2 flex-wrap">
       <div class="inline-flex rounded-lg border border-border overflow-hidden">
-        <button type="button" @click="viewTab = 'main'"
+        <!-- ★★ 2026-12-26（用户："建仓的各个个股的买点与当前涨跌情况，同时加入到个股盯盘，
+             位置放在首 tab，功能跟我的盯盘一样，分时图加多一个该股的已经发生的买卖做t点位标识"）：
+             首 tab「建仓盯盘」= 模拟底仓建仓个股（t_sim_positions holding），带买点/相对买点涨跌，
+             复用「我的盯盘」整套卡片（关键位/情报行/分时+五档/信号/AI/做T点位）。 -->
+        <button type="button" @click="viewTab = 'built'"
           class="px-3 py-1.5 text-xs transition-colors"
+          :class="viewTab === 'built' ? 'bg-violet-500/20 text-violet-300 font-semibold' : 'text-muted hover:text-gray-200'">
+          建仓盯盘 {{ (status.built?.targets || []).length }}
+        </button>
+        <button type="button" @click="viewTab = 'main'"
+          class="px-3 py-1.5 text-xs transition-colors border-l border-border"
           :class="viewTab === 'main' ? 'bg-accent/20 text-accent font-semibold' : 'text-muted hover:text-gray-200'">
           我的盯盘 {{ (status.targets || []).length }}/{{ status.max_codes || 30 }}
         </button>
@@ -561,6 +570,15 @@
       </template>
     </div>
 
+    <!-- ★★ 2026-12-26：建仓盯盘空态（还没有模拟建仓底仓） -->
+    <div v-if="viewTab === 'built' && !loading && !builtTargets.length"
+      class="bg-card border border-border rounded-lg p-8 text-center text-xs text-muted">
+      暂无建仓个股<br />
+      <span class="text-[10px] mt-1 inline-block">
+        「交易总览 → 做对了没有」的模拟建仓底仓会自动出现在这里，带买点与已发生买卖做T点位
+      </span>
+    </div>
+
     <!-- ② 空态（仅「我的盯盘」） -->
     <div v-if="viewTab === 'main' && !loading && !(status.targets || []).length"
       class="bg-card border border-border rounded-lg p-8 text-center text-xs text-muted">
@@ -676,12 +694,21 @@
       <button class="text-[10px] text-muted hover:text-accent underline decoration-dotted"
               @click="resetOrder">恢复默认</button>
     </div>
-    <div v-if="viewTab === 'main'" class="md:columns-2 gap-3">
+    <!-- ★★ 2026-12-26：建仓个股说明条（首 tab，功能同「我的盯盘」+ 买点浮盈 + 已发生买卖点位） -->
+    <p v-if="viewTab === 'built' && builtTargets.length"
+       class="text-[10px] text-muted/80 mb-2 leading-relaxed">
+      <b class="text-violet-300">建仓盯盘</b> · 模拟底仓 {{ builtTargets.length }} 只 ·
+      按实时涨幅降序 · 每卡显示<b class="text-gray-300">买点与相对买点涨跌</b>，
+      分时图叠加<b class="text-gray-300">已发生的买卖做T点位</b>（与预案推算买卖点区分）·
+      ⚠️ 模拟盘记录，不进决策链
+    </p>
+    <!-- ★ 主 tab 与建仓盯盘共用同一套卡片（关键位/情报行/分时+五档/信号/AI/做T） -->
+    <div v-if="viewTab === 'main' || viewTab === 'built'" class="md:columns-2 gap-3">
     <!-- ★★ 2026-11-30（用户："个股卡片改为可随意互换位置"）：
          原生 HTML5 拖拽 —— 按住头部 ⠿ 手柄拖动即可换位，顺序存 localStorage。
          `draggable` 恒为 true，但 `dragstart` 里会校验"本次是否从手柄按下"，
          否则取消 ⇒ 卡片内的按钮、悬浮层、分时图手势全部不受影响。 -->
-    <div v-for="(t, ti) in displayTargets" :key="t.code"
+    <div v-for="(t, ti) in (viewTab === 'built' ? builtSorted : displayTargets)" :key="t.code"
       class="bg-card border rounded-lg p-3 min-w-0 mb-3 break-inside-avoid transition-all"
       :class="[
         hitKinds(t.code).length ? 'border-amber-500/50' : 'border-border',
@@ -698,11 +725,22 @@
       <!-- 头部：名称（代码）+ 现价 + 移除 -->
       <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
         <div class="flex items-center gap-2 flex-wrap">
-          <!-- 拖拽手柄：只有按住它才能拖动整卡 -->
-          <span data-drag-handle
+          <!-- 拖拽手柄：只有按住它才能拖动整卡（建仓盯盘按涨幅排序，不拖拽） -->
+          <span v-if="viewTab !== 'built'" data-drag-handle
             class="cursor-grab active:cursor-grabbing select-none text-muted/60 hover:text-accent -ml-1 px-0.5 text-sm leading-none"
             title="按住拖拽，调整卡片顺序">⠿</span>
           <span class="text-sm font-bold"><StockName :code="t.code" :name="t.name" /></span>
+          <!-- ★★ 2026-12-26：建仓盯盘专属「买点 + 相对买点涨跌」chip -->
+          <template v-if="viewTab === 'built' && t.buy_price">
+            <span class="px-1.5 py-0.5 rounded text-[10px] bg-violet-500/15 text-violet-300 border border-violet-500/30 font-mono"
+              :title="`模拟建仓买点 ${fmtP(t.buy_price)}（${t.buy_date || '—'}，${fmtVol(t.shares)}股）`">
+              买点 {{ fmtP(t.buy_price) }}
+            </span>
+            <span v-if="buyPctOf(t) != null" class="text-[11px] font-mono font-semibold"
+              :class="buyPctOf(t) >= 0 ? 'text-rise' : 'text-fall'">
+              {{ fmtSigned(buyPctOf(t)) }}%
+            </span>
+          </template>
           <!-- ★ 可做T 徽标：该代码在最新一批做T预案里 feasible，分时图上会出现买卖点 -->
           <span v-if="tPlanOf(t.code)" :title="tPlanTitle(t.code)"
             class="px-1.5 py-0.5 rounded text-[10px] bg-fuchsia-500/15 text-fuchsia-300 border border-fuchsia-500/30">
@@ -745,12 +783,17 @@
           </span>
         </div>
         <div class="flex items-center gap-1.5">
-          <!-- 跟随持仓的标的没有"移除"（移除的是持仓本身，不归这里管） -->
-          <button v-if="t.source === 'manual'" @click="remove(t.code)"
-            class="text-[10px] px-2 py-0.5 rounded border border-border text-muted hover:text-fall hover:border-fall/40 transition-colors">
-            移除
-          </button>
-          <span v-else class="text-[10px] text-muted">来自持仓</span>
+          <!-- 跟随持仓/建仓的标的没有"移除"（移除的是持仓本身，不归这里管） -->
+          <template v-if="viewTab === 'built'">
+            <span class="text-[10px] text-violet-300/80">建仓 {{ t.buy_date || '' }}</span>
+          </template>
+          <template v-else>
+            <button v-if="t.source === 'manual'" @click="remove(t.code)"
+              class="text-[10px] px-2 py-0.5 rounded border border-border text-muted hover:text-fall hover:border-fall/40 transition-colors">
+              移除
+            </button>
+            <span v-else class="text-[10px] text-muted">来自持仓</span>
+          </template>
           <!-- ★ AI 解析上移到头部（2026-11-29 用户："为了节省高度，AI解析按钮放在顶部"）：
                点击生成/重新解析（结果缓存于页面对象 reviews，重新解析即替换）；hover 看已有结果 -->
           <div class="relative group flex items-center gap-1">
@@ -942,6 +985,21 @@
           📐 距阻力 <b class="font-mono text-rise">{{ fmtSigned(distPct(t.resistance, snapOf(t.code).price)) }}%</b>
           · 距支撑 <b class="font-mono text-fall">{{ fmtSigned(distPct(t.support, snapOf(t.code).price)) }}%</b>
         </span>
+        <!-- ★★ 2026-12-26：已发生的买卖/做T点位（分时图上叠加实点标识），hover 看逐笔 -->
+        <div v-if="tradePointsOf(t.code).length" class="relative group">
+          <span class="inline-block cursor-default px-1.5 py-0.5 rounded border border-violet-500/30 bg-violet-500/10 text-violet-300">
+            ✅ 已成交 {{ tradePointsOf(t.code).length }} 笔
+          </span>
+          <div class="hidden group-hover:block absolute left-0 top-full mt-1 z-30 w-72 bg-card border border-border rounded-lg shadow-xl p-2">
+            <div class="text-[10px] text-muted mb-1">已发生的建仓/清仓/做T点位（分时图实点，模拟盘口径）</div>
+            <div v-for="(p, i) in tradePointsOf(t.code).slice(-8)" :key="i"
+              class="flex items-center justify-between text-[10px] text-gray-300 py-0.5">
+              <span class="font-mono text-muted">{{ String(p.ts || '').slice(5, 16) }}</span>
+              <span>{{ p.label || p.kind }}</span>
+              <span class="font-mono">{{ fmtP(p.price) }} <span class="text-muted">×{{ fmtVol(p.shares) }}</span></span>
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- ★ 2026-12-13（方案 B）：分时图 + 五档盘口抽成公共面板，与候选池卡共用同一套视觉/交互。
@@ -949,6 +1007,7 @@
       <WatchChartPane v-if="monitorActive" :code="t.code"
         :resistance="toNum(t.resistance)" :support="toNum(t.support)"
         :t-plan="tPlanOf(t.code)" :snap="snapOf(t.code)"
+        :trade-points="tradePointsOf(t.code)"
         :interval-ms="chartIntervalMs" :delay-ms="chartDelay(ti)"
         :regime="tbRegimeLabel" @qt="onQt" />
       <p v-else class="text-[10px] text-muted/70 mt-2">点右上角「▶ 开始盯盘」加载分时、盘口与实时提醒</p>
@@ -1052,7 +1111,22 @@ const scanMsg = ref('')
 // ★★ 2026-12-13（用户："高置信候选自动加入盯盘，跟现在的区分开，切换 tab 查看"）：
 //   候选池是**独立通道** —— 名额独立（不挤占手动/持仓）、T+3 到期自动移出。
 //   ⚠️ 观察通道：回测仅 9 笔样本，不是买入推荐。
-const viewTab = ref('main')                 // 'main' | 'rotation' | 'news' | 'pattern' | 'gate'
+const viewTab = ref('built')                // 'built' | 'main' | 'rotation' | 'news' | 'pattern' | 'gate'
+// ★★ 2026-12-26：建仓个股通道（首 tab「建仓盯盘」，服务端 status.built 下发；
+//   带买点 buy_price / 建仓日 buy_date / shares，复用「我的盯盘」整套卡片功能）
+const builtTargets = computed(() => (status.value.built && status.value.built.targets) || [])
+const builtSorted = computed(() => sortByChg(builtTargets.value))
+// 相对买点涨跌%（现价 vs 建仓买点）；无报价/无买点返回 null
+function buyPctOf(t) {
+  const bp = Number(t.buy_price)
+  const px = snapOf(String(t.code))?.price
+  return (bp > 0 && px > 0) ? (px / bp - 1) * 100 : null
+}
+// ★★ 2026-12-26：该股**已发生的买卖做T点位**（extras.trade_points，来自 t_trade_exec.timeline）
+//   传给分时图叠加标识，与「预案推算的 ▲买/▼卖」区分（实点=真实成交，预案=待触发）。
+function tradePointsOf(code) {
+  return extraOf(code)?.trade_points || []
+}
 // ★ 2026-12-20：消息映射候选池（服务端 status.news 下发；带「消息映射+方向+主线」标记）
 const newsTargets = computed(() => (status.value.news && status.value.news.targets) || [])
 const newsMax = computed(() => (status.value.news && status.value.news.max) || 15)
@@ -1389,6 +1463,7 @@ const chartIntervalMs = computed(() => {
 //   盯盘目标随选中 tab 走。买入入口（gate）也纳入实时盯盘。
 function monitorCodes() {
   const byTab = {
+    built: builtTargets.value,
     main: status.value.targets || [],
     rotation: (status.value.rotation && status.value.rotation.targets) || [],
     news: (status.value.news && status.value.news.targets) || [],
@@ -1583,7 +1658,15 @@ async function review(code) {
 const extras = ref({})
 const extrasError = ref(false)   // 情报行整块拉取失败（连接池打满/网络）→ 卡上显式提示，不再静默消失
 async function loadExtras() {
-  const cs = (status.value.targets || []).map(t => t.code)
+  // ★★ 2026-12-26：覆盖所有 tab 的代码（含建仓个股），否则切到「建仓盯盘」时
+  //   该股的情报行/做T预案/已发生买卖点位（extras.trade_points）全部缺失。
+  const cs = [...new Set([
+    ...builtTargets.value.map(t => t.code),
+    ...(status.value.targets || []).map(t => t.code),
+    ...(status.value.rotation && status.value.rotation.targets || []).map(t => t.code),
+    ...(status.value.news && status.value.news.targets || []).map(t => t.code),
+    ...(status.value.pattern && status.value.pattern.targets || []).map(t => t.code),
+  ])]
   if (!cs.length) return
   try {
     const { data: d } = await getWatchRadarExtras(cs)

@@ -16,6 +16,8 @@ const props = defineProps({
   resistance: { type: Number, default: null },
   support: { type: Number, default: null },
   tPlan: { type: Object, default: null },
+  // ★★ 2026-12-26：该股已发生的买卖/做T点位（t_trade_exec.timeline），分时图叠加实点标识
+  tradePoints: { type: Array, default: () => [] },
   snap: { type: Object, default: null },
   intervalMs: { type: Number, default: 60000 },
   delayMs: { type: Number, default: 0 },
@@ -72,7 +74,7 @@ function levelTag(price) {
     <div class="min-w-0">
       <MinuteChart :code="code"
         :resistance="resistance" :support="support"
-        :t-plan="tPlan" :interval-ms="intervalMs"
+        :t-plan="tPlan" :trade-points="tradePoints" :interval-ms="intervalMs"
         :delay-ms="delayMs" :regime="regime"
         @qt="v => emit('qt', v)" />
     </div>
