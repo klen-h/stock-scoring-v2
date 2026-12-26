@@ -94,6 +94,62 @@
       </div>
     </div>
 
+    <!-- ★★ 2026-12-26（用户：「把模拟底仓这套绩效统计（胜率/盈亏比/持有期/target vs stop）做成页面卡片」） -->
+    <div v-if="simPerf && simPerf.closed && simPerf.closed.n" class="bg-card border border-border rounded-lg p-3 space-y-2">
+      <div class="flex items-center gap-2 flex-wrap">
+        <span class="text-xs font-semibold">模拟底仓绩效</span>
+        <span class="text-[10px] text-muted">建仓计划自动建 · 已平 {{ simPerf.closed.n }} 笔</span>
+        <span v-if="simPerf.holding && simPerf.holding.n" class="text-[10px] text-muted">
+          · 持有中 {{ simPerf.holding.n }} 只（成本 {{ Number(simPerf.holding.cost || 0).toFixed(0) }} 元<template v-if="simPerf.holding.float_pnl != null">，
+          浮盈 <b :class="Number(simPerf.holding.float_pnl) >= 0 ? 'text-rose-300' : 'text-emerald-300'">{{ Number(simPerf.holding.float_pnl) > 0 ? '+' : '' }}{{ simPerf.holding.float_pnl }} 元（{{ Number(simPerf.holding.float_pct) > 0 ? '+' : '' }}{{ simPerf.holding.float_pct }}%）</b></template>）</span>
+      </div>
+      <div class="grid grid-cols-2 md:grid-cols-5 gap-2 text-xs">
+        <div class="bg-white/5 rounded p-2">
+          <div class="text-[10px] text-muted">胜率</div>
+          <div class="font-semibold text-emerald-300">{{ simPerf.closed.win_rate }}%</div>
+          <div class="text-[10px] text-muted">{{ simPerf.closed.win }} / {{ simPerf.closed.n }} 胜</div>
+        </div>
+        <div class="bg-white/5 rounded p-2">
+          <div class="text-[10px] text-muted">总盈亏（扣费估算）</div>
+          <div class="font-semibold" :class="Number(simPerf.closed.pnl_net) >= 0 ? 'text-rose-300' : 'text-emerald-300'">
+            {{ Number(simPerf.closed.pnl_net) > 0 ? '+' : '' }}{{ simPerf.closed.pnl_net }}
+          </div>
+          <div class="text-[10px] text-muted">毛利 {{ Number(simPerf.closed.pnl) > 0 ? '+' : '' }}{{ simPerf.closed.pnl }} · 费 {{ simPerf.closed.fee }}</div>
+        </div>
+        <div class="bg-white/5 rounded p-2">
+          <div class="text-[10px] text-muted">均笔收益</div>
+          <div class="font-semibold" :class="Number(simPerf.closed.avg_pct) >= 0 ? 'text-rose-300' : 'text-emerald-300'">
+            {{ Number(simPerf.closed.avg_pct) > 0 ? '+' : '' }}{{ simPerf.closed.avg_pct }}%
+          </div>
+          <div class="text-[10px] text-muted">中位 {{ Number(simPerf.closed.median_pct) > 0 ? '+' : '' }}{{ simPerf.closed.median_pct }}% · 均 {{ simPerf.closed.avg_pnl }} 元</div>
+        </div>
+        <div class="bg-white/5 rounded p-2">
+          <div class="text-[10px] text-muted">盈亏比（均盈÷均亏）</div>
+          <div class="font-semibold">{{ simPerf.closed.pl_ratio }}</div>
+          <div class="text-[10px] text-muted">均盈 {{ simPerf.closed.avg_win > 0 ? '+' : '' }}{{ simPerf.closed.avg_win }} / 均亏 {{ simPerf.closed.avg_loss }}</div>
+        </div>
+        <div class="bg-white/5 rounded p-2">
+          <div class="text-[10px] text-muted">持有期</div>
+          <div class="font-semibold">{{ simPerf.closed.hold_days.avg }} 天</div>
+          <div class="text-[10px] text-muted">中位 {{ simPerf.closed.hold_days.median }} · {{ simPerf.closed.hold_days.min }}~{{ simPerf.closed.hold_days.max }} 天</div>
+        </div>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px]">
+        <div class="border border-emerald-500/25 rounded p-2">
+          <span class="text-emerald-300">达目标 target</span>
+          <span v-if="simPerfT" class="text-muted">· {{ simPerfT.n }} 笔 · 均 {{ Number(simPerfT.avg_pct) > 0 ? '+' : '' }}{{ simPerfT.avg_pct }}% · 合计 {{ Number(simPerfT.pnl) > 0 ? '+' : '' }}{{ simPerfT.pnl }} 元 · 均持 {{ simPerfT.avg_days }} 天</span>
+        </div>
+        <div class="border border-red-500/25 rounded p-2">
+          <span class="text-red-300">破止损 stop</span>
+          <span v-if="simPerfS" class="text-muted">· {{ simPerfS.n }} 笔 · 均 {{ simPerfS.avg_pct }}% · 合计 {{ simPerfS.pnl }} 元 · 均持 {{ simPerfS.avg_days }} 天</span>
+        </div>
+      </div>
+      <div class="text-[10px] text-muted">
+        持有天数：1 天 {{ simPerf.closed.hold_days.one_day }} 笔 · 2–3 天 {{ simPerf.closed.hold_days.two_three }} 笔 · 4 天+ {{ simPerf.closed.hold_days.four_plus }} 笔。
+        盈亏含费用估算（按现行 `calc_fee`）；持有中浮盈用最新 `t_plans.price_ref`{{ simPerf.holding && simPerf.holding.as_of ? '（' + simPerf.holding.as_of + '）' : '' }}近似。
+      </div>
+    </div>
+
     <!-- ★★★ 2026-12-05（用户："实现模拟持仓与做T记录的展示，整体呈现为线性时间流程，
          每笔成交需标注具体时和分；页面需提供筛选入口"）：**视图切换**
          原来只有「计划列表」，模拟仓和做T流水割裂在两个页面 ⇒ 看不到时间上的因果。 -->
@@ -400,7 +456,7 @@
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { getStockRealtime, searchStock, getTTradeSim, getTTradeTimeline,
-  getTTradeManualGate, setTTradeManualGate } from '../api'
+  getTTradeManualGate, setTTradeManualGate, getTTradeSimPerf } from '../api'
 import {
   useTradePlans, addPlan, removePlan, evaluatePlanStatus,
   calcRiskReward, calcDistanceToBuy, calcT1Performance,
@@ -464,6 +520,25 @@ async function toggleManualGate() {
     gateErr.value = (e && e.message) || '操作失败'
   } finally {
     gateBusy.value = false
+  }
+}
+
+// ── 模拟底仓绩效卡片（★ 2026-12-26 用户：「胜率/盈亏比/持有期/target vs stop 做成页面卡片」）──
+const simPerf = ref(null)
+const simPerfT = computed(() => {
+  const r = simPerf.value && simPerf.value.closed && simPerf.value.closed.by_reason
+  return (r && r.target) || null
+})
+const simPerfS = computed(() => {
+  const r = simPerf.value && simPerf.value.closed && simPerf.value.closed.by_reason
+  return (r && r.stop) || null
+})
+async function loadSimPerf() {
+  try {
+    const { data } = await getTTradeSimPerf()
+    if (data && data.closed) simPerf.value = data
+  } catch (e) {
+    // 绩效卡片加载失败不影响计划列表（静默保留上次值）
   }
 }
 
@@ -718,6 +793,7 @@ const tableRows = computed(() => {
 // ── 刷新：拉行情 + 状态机判定 + 通知检查 ──
 async function refresh() {
   loadGate()
+  loadSimPerf()
   if (!plans.value.length) return
   loading.value = true
   countdown.value = 0

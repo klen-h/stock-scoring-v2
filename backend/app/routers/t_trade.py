@@ -270,6 +270,17 @@ def get_sim(user: dict = Depends(get_current_user)):
             "note": "模拟仓：不涉及真实资金；做T 盈亏仅作参考"}
 
 
+@router.get("/sim-perf")
+def get_sim_perf(user: dict = Depends(get_current_user)):
+    """模拟底仓（建仓计划自动建）绩效：胜率 / 盈亏比 / 持有期 / target vs stop。
+
+    ★ 2026-12-26（用户：「把模拟底仓这套绩效统计…做成页面卡片」）：
+      口径 = `t_sim_positions` 已平仓（65 笔）+ 持有中浮盈（按最新 `t_plans.price_ref` 近似）。
+      盈亏同时给毛利（`pnl`，与历史一致）与扣费后（`pnl_net`，按现行 `calc_fee` 估算）。
+    """
+    return TX.sim_performance()
+
+
 @router.delete("/sim/{code}")
 def del_sim(code: str, user: dict = Depends(get_current_user)):
     """平掉/清除模拟底仓（只改 status，不删历史）。"""

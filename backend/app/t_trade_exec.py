@@ -1505,6 +1505,130 @@ def sim_positions() -> List[Dict]:
         return []
 
 
+# ══════════════════════════════════════════════════════════════════════════
+#  模拟底仓绩效统计（2026-12-26，用户：「把模拟底仓这套绩效统计（胜率/盈亏比/
+#  持有期/target vs stop）做成页面卡片」）
+# ══════════════════════════════════════════════════════════════════════════
+def _sim_perf_calc(rows: List[Dict]) -> Dict:
+    """模拟底仓绩效（纯计算，便于单测）：胜率 / 盈亏比 / 持有期 / target vs stop。"""
+    import statistics as _st
+    from datetime import date as _d
+
+    base = {"n": 0, "win": 0, "win_rate": 0.0, "pnl": 0.0, "fee": 0.0, "pnl_net": 0.0,
+            "avg_pnl": 0.0, "avg_pct": 0.0, "median_pct": 0.0,
+            "avg_win": 0.0, "avg_loss": 0.0, "pl_ratio": 0.0,
+            "hold_days": {"avg": 0.0, "median": 0, "min": 0, "max": 0,
+                          "one_day": 0, "two_three": 0, "four_plus": 0},
+            "by_reason": {}}
+    n = len(rows)
+    if not n:
+        return base
+    try:
+        from app import t_trade as TT
+        calc_fee = TT.calc_fee
+    except Exception as e:
+        print(f"[t-trade] perf import calc_fee failed: {str(e)[:60]}")
+        calc_fee = None
+    pnls, pcts, days, fee_tot = [], [], [], 0.0
+    for r in rows:
+        pnls.append(float(r.get("pnl") or 0))
+        pcts.append(float(r.get("pnl_pct") or 0))
+        if calc_fee:
+            try:
+                sh = float(r.get("shares") or 0)
+                c0 = float(r.get("cost") or 0)
+                cp = float(r.get("close_price") or 0)
+                if sh > 0 and c0 > 0 and cp > 0:
+                    fee_tot += float(calc_fee(sh * c0, sh * cp)["total"])
+            except Exception as e:
+                print(f"[t-trade] perf fee calc failed: {str(e)[:50]}")
+        try:
+            od = _d.fromisoformat(str(r.get("open_date") or "")[:10])
+            cd = _d.fromisoformat(str(r.get("close_date") or "")[:10])
+            days.append((cd - od).days)
+        except Exception:  # noqa: except_pass  日期缺失/异常 ⇒ 该行不计入持有期（其余指标照算）
+            pass
+    wins = [p for p in pnls if p > 0]
+    losses = [p for p in pnls if p < 0]
+    avg_win = round(_st.mean(wins), 2) if wins else 0.0
+    avg_loss = round(_st.mean(losses), 2) if losses else 0.0
+    out = dict(base)
+    out.update({
+        "n": n, "win": len(wins), "win_rate": round(len(wins) / n * 100, 1),
+        "pnl": round(sum(pnls), 2), "fee": round(fee_tot, 2),
+        "pnl_net": round(sum(pnls) - fee_tot, 2),
+        "avg_pnl": round(_st.mean(pnls), 2), "avg_pct": round(_st.mean(pcts), 2),
+        "median_pct": round(_st.median(pcts), 2),
+        "avg_win": avg_win, "avg_loss": avg_loss,
+        "pl_ratio": round(avg_win / abs(avg_loss), 2) if (avg_win and avg_loss) else 0.0,
+        "hold_days": {
+            "avg": round(_st.mean(days), 1) if days else 0.0,
+            "median": _st.median(days) if days else 0,
+            "min": min(days) if days else 0, "max": max(days) if days else 0,
+            "one_day": sum(1 for x in days if x <= 1),
+            "two_three": sum(1 for x in days if 2 <= x <= 3),
+            "four_plus": sum(1 for x in days if x >= 4),
+        },
+    })
+    by_r: Dict[str, Dict] = {}
+    for reason in ("target", "stop"):
+        arr = [r for r in rows if str(r.get("close_reason") or "") == reason]
+        if not arr:
+            continue
+        r_pcts = [float(x.get("pnl_pct") or 0) for x in arr]
+        r_days = []
+        for x in arr:
+            try:
+                r_days.append((_d.fromisoformat(str(x.get("close_date"))[:10])
+                               - _d.fromisoformat(str(x.get("open_date"))[:10])).days)
+            except Exception:  # noqa: except_pass  日期异常 ⇒ 该行不计入平均持有天数
+                pass
+        by_r[reason] = {"n": len(arr), "avg_pct": round(_st.mean(r_pcts), 2),
+                        "pnl": round(sum(float(x.get("pnl") or 0) for x in arr), 2),
+                        "avg_days": round(_st.mean(r_days), 1) if r_days else 0.0}
+    out["by_reason"] = by_r
+    return out
+
+
+def sim_performance() -> Dict:
+    """模拟底仓（建仓计划自动建）绩效：已平统计 + 持有中浮盈（尽力而为）。"""
+    ensure_tables()
+    try:
+        rows = db.fetch(
+            f"SELECT code, name, shares, cost, close_price, open_date, close_date, "
+            f"close_reason, pnl, pnl_pct FROM {_T_SIM_TABLE} WHERE status='closed'", None) or []
+        closed = _sim_perf_calc([dict(r) for r in rows])
+    except Exception as e:
+        print(f"[t-trade] sim_performance closed failed: {str(e)[:70]}")
+        closed = _sim_perf_calc([])
+    hold = {"n": 0, "cost": 0.0, "float_pnl": None, "float_pct": None, "as_of": ""}
+    try:
+        hs = sim_holdings()
+        tot_cost = tot_mv = 0.0
+        ok = 0
+        as_of = ""
+        for code, h in hs.items():
+            sh, cost = float(h.get("shares") or 0), float(h.get("cost") or 0)
+            if sh <= 0 or cost <= 0:
+                continue
+            tot_cost += sh * cost
+            p = db.fetch_one(
+                f"SELECT price_ref, plan_date FROM {_T_PLAN_TABLE} WHERE code=%s "
+                f"ORDER BY plan_date DESC LIMIT 1", (code,))
+            px = float((p or {}).get("price_ref") or 0)
+            if px > 0:
+                tot_mv += sh * px
+                ok += 1
+                as_of = max(as_of, str((p or {}).get("plan_date") or "")[:10])
+        hold = {"n": len(hs), "cost": round(tot_cost, 2),
+                "float_pnl": round(tot_mv - tot_cost, 2) if ok else None,
+                "float_pct": round((tot_mv / tot_cost - 1) * 100, 2) if (ok and tot_cost) else None,
+                "as_of": as_of}
+    except Exception as e:
+        print(f"[t-trade] sim_performance holding failed: {str(e)[:70]}")
+    return {"closed": closed, "holding": hold}
+
+
 def auto_build(code: str, name: str, price: float, shares: int,
                plan_id: str = "", note: str = "",
                day: str = None) -> Optional[Dict]:

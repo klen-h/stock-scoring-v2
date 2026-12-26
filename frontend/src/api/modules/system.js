@@ -139,6 +139,9 @@ export const getTTradeShadow = () => http.get('/t-trade/shadow', { timeout: 3000
 //   手动「今日禁止买入」按日闸 + 对照影子（被拦下的建仓按系统原逻辑记影子仓，后续 target/stop 照常平）
 export const getTTradeManualGate = (params = {}) => http.get('/t-trade/manual-gate', { params })
 export const setTTradeManualGate = (payload) => http.post('/t-trade/manual-gate', payload)
+// ★ 2026-12-26（用户：「把模拟底仓这套绩效统计…做成页面卡片」）：
+//   已平仓胜率/盈亏比/持有期/target vs stop + 持有中浮盈（按最新 t_plans.price_ref）
+export const getTTradeSimPerf = () => http.get('/t-trade/sim-perf', { timeout: 30000 })
 
 export const getCoachReviewSummary = (date = '', days = 20) =>
   http.get('/coach/review-summary', { params: { date, days } })
