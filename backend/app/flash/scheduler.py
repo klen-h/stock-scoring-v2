@@ -2193,29 +2193,37 @@ def _t_trade_tick(TT, TX, stocks: dict, now, t_min: int) -> None:
     from app.flash.wechat import notify
     day = now.strftime("%Y-%m-%d")
 
+    # ★★ 2026-12-26（用户「按你建议来」）：`T_HOLD_DAYS` 隔夜持有模式（默认 0 = 现行当天 14:50 强平）
+    hold = int(getattr(TT, "T_HOLD_DAYS", 0) or 0)
+
     # ★★ 2026-12-26（复核项 2）：跨日残留 `open` 清理 —— 正常应 14:50 强平，但若那一轮
     #   进程重启/异常没跑到，那笔 T 会永远停在 open（`open_trades` 只查当天 ⇒ 永不处理）。
     #   次日盘中第一轮用实时价补平 + 告警（status=closed，note 写明"跨日残留"）。
-    for tr in TX.stale_open_trades(day):
-        code = str(tr.get("code") or "")
-        price = _t_live_price(code)
-        if price <= 0:
-            continue
-        why = ("跨日残留自动平仓（原交易日 %s 未平，按现价 %.2f 补平）"
-               % (tr.get("trade_date") or "?", price))
-        r = TX.close_trade(tr["id"], price, status="closed", note=why)
-        if not r:
-            continue
-        print(f"[t-trade] stale open closed: {tr.get('id')} @ {price:.2f}")
-        try:
-            notify("coach", "做T 跨日残留平仓", (
-                f"**{tr.get('name')}({code})** 原交易日 {tr.get('trade_date')} 未平，"
-                f"已按现价 {price:.2f} 补平；盈亏 {r['pnl']:+.2f} 元"), force=True)
-        except Exception as e:
-            print(f"[t-trade] stale close push failed: {e}")
+    #   ⚠️ `T_HOLD_DAYS>0`（隔夜持有）时跨日 open 是**预期状态**，不走这段（否则隔夜就
+    #     被当残留立刻平掉）；到期/超期由下面 ① 的持有天数判断处理。
+    if hold <= 0:
+        for tr in TX.stale_open_trades(day):
+            code = str(tr.get("code") or "")
+            price = _t_live_price(code)
+            if price <= 0:
+                continue
+            why = ("跨日残留自动平仓（原交易日 %s 未平，按现价 %.2f 补平）"
+                   % (tr.get("trade_date") or "?", price))
+            r = TX.close_trade(tr["id"], price, status="closed", note=why)
+            if not r:
+                continue
+            print(f"[t-trade] stale open closed: {tr.get('id')} @ {price:.2f}")
+            try:
+                notify("coach", "做T 跨日残留平仓", (
+                    f"**{tr.get('name')}({code})** 原交易日 {tr.get('trade_date')} 未平，"
+                    f"已按现价 {price:.2f} 补平；盈亏 {r['pnl']:+.2f} 元"), force=True)
+            except Exception as e:
+                print(f"[t-trade] stale close push failed: {e}")
 
-    # ── ① 已开的T：盯平仓（含尾盘强制平） ──
-    for tr in TX.open_trades(day):
+    # ── ① 已开的T：盯平仓（含尾盘强制平 / 持有到期平） ──
+    open_list = TX.open_trades(day) if hold <= 0 else TX.all_open_trades()
+    _open_codes = ({str(x.get("code") or "") for x in open_list} if hold > 0 else set())
+    for tr in open_list:
         code = str(tr.get("code") or "")
         # ★★ 2026-11-29：平仓价必须用**实时价** —— `stocks` 快照可能停在几小时前
         #   （实测亏单即此根因，见 _t_live_price docstring）；每笔在手的 T 只 1 次请求。
@@ -2226,13 +2234,25 @@ def _t_trade_tick(TT, TX, stocks: dict, now, t_min: int) -> None:
             continue
         plan = TX.plan_for_trading(tr["code"], day) or {}
         sig = TT.check_trigger(plan, price, open_side=tr["direction"])
-        force = t_min >= _T_TRADE_CLOSE_MIN
+        if hold <= 0:
+            held = 0
+            force = t_min >= _T_TRADE_CLOSE_MIN
+        else:
+            # ① 隔夜模式：到阻力/止损照常先平；否则持有到第 N 个交易日 14:50 平；
+            #   若进程错过那一轮（held > N）⇒ 任意时刻补平，不再等 14:50。
+            held = int(TX.trading_days_held(tr.get("trade_date"), day))
+            force = (held >= hold) and (t_min >= _T_TRADE_CLOSE_MIN or held > hold)
         if not sig and not force:
             continue
         kind = (sig or {}).get("kind") or "close"
         status = "stopped" if kind == "stop" else "closed"
-        why = (sig or {}).get("text_why") or (
-            "尾盘 %02d:%02d 强制平仓（不留隔夜）" % (t_min // 60, t_min % 60))
+        if (sig or {}).get("text_why"):
+            why = sig["text_why"]
+        elif hold > 0:
+            why = ("持有 %d 个交易日到期（T_HOLD_DAYS=%d）%02d:%02d 平仓"
+                   % (held, hold, t_min // 60, t_min % 60))
+        else:
+            why = "尾盘 %02d:%02d 强制平仓（不留隔夜）" % (t_min // 60, t_min % 60)
         r = TX.close_trade(tr["id"], price, status=status, note=why)
         if not r:
             continue
@@ -2285,6 +2305,8 @@ def _t_trade_tick(TT, TX, stocks: dict, now, t_min: int) -> None:
         p = plans.get(code)
         if not p:
             continue                    # 今天没有可行预案 ⇒ 不做
+        if hold > 0 and code in _open_codes:
+            continue                    # 隔夜持有模式：该票仍有未平 T ⇒ 不开新（避免叠仓）
         if TX.has_traded(code, day):
             continue                    # 每只每天最多 1 次
         q = stocks.get(code) or {}

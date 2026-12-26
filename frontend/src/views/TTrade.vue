@@ -610,7 +610,7 @@
       <div class="text-[11px] text-muted bg-card border border-border rounded-lg px-3 py-2 leading-relaxed">
         影子榜：<b class="text-gray-200">只读重算，不改任何历史数据</b>。
         新口径 = 单笔做T成交额 ≥ {{ shadowRules.min_trade_amount || 5000 }} 元、开新T 截止 {{ shadowRules.open_latest_label || '10:30' }}。
-        ① 建仓计划「旧建议 → 新建议」对照（刷新前快照）；② 历史已平做T 按新规则过滤的影子净值；③ 历史已平模拟底仓按新口径股数放大的影子盈亏。
+        ① 建仓计划「旧建议 → 新建议」对照（刷新前快照）；② 历史已平做T 按新规则过滤的影子净值；③ 历史已平模拟底仓按新口径股数放大的影子盈亏；④ 做T「改持 1~3 天」影子回测（只读）。
       </div>
       <div v-if="shadowBusy"
            class="bg-card border border-border rounded-lg p-6 text-center text-[11px] text-muted">
@@ -776,6 +776,29 @@
               </tbody>
             </table>
           </div>
+        </div>
+
+        <!-- ④ 做T 影子 · 改持 1~3 天（★ 2026-12-26 用户「按你建议来」：先在影子口径里跑） -->
+        <div v-if="shadowData.t_hold" class="bg-card border border-border rounded-lg p-3 space-y-2">
+          <div class="text-xs font-semibold">
+            ④ 做T 影子 · 改持 1~3 天（只读回测）
+            <span class="text-muted font-normal">
+              (实际当天平 {{ shadowData.t_hold.baseline.n }} 笔 / 胜 {{ shadowData.t_hold.baseline.win_rate }}% / 净 {{ fmtSigned(shadowData.t_hold.baseline.net) }} 元)
+            </span>
+          </div>
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
+            <div class="border border-border rounded p-2">
+              <div class="text-[10px] text-muted">实际（当天强平）· {{ shadowData.t_hold.baseline.n }} 笔</div>
+              <div class="text-base font-mono" :class="pnlCls(shadowData.t_hold.baseline.net)">{{ fmtSigned(shadowData.t_hold.baseline.net) }}</div>
+              <div class="text-[10px] text-muted">胜率 {{ shadowData.t_hold.baseline.win_rate }}%</div>
+            </div>
+            <div v-for="n in (shadowData.t_hold.hold_days || [1, 2, 3])" :key="n" class="border border-border rounded p-2">
+              <div class="text-[10px] text-muted">改持 {{ n }} 天（收盘卖）· {{ (shadowData.t_hold.stats[String(n)] || {}).n || 0 }} 笔</div>
+              <div class="text-base font-mono text-accent">{{ fmtSigned((shadowData.t_hold.stats[String(n)] || {}).net || 0) }}</div>
+              <div class="text-[10px] text-muted">胜率 {{ (shadowData.t_hold.stats[String(n)] || {}).win_rate || 0 }}%</div>
+            </div>
+          </div>
+          <div class="text-[10px] text-muted">{{ shadowData.t_hold.note }}</div>
         </div>
       </template>
       <div v-else class="bg-card border border-border rounded-lg p-6 text-center text-[11px] text-muted">

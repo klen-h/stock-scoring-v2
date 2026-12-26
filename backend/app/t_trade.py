@@ -311,6 +311,25 @@ def index_weak(chg_pct: Optional[float]) -> bool:
                 and float(chg_pct) <= -T_INDEX_DOWN_BLOCK)
 
 
+# ★★ 2026-12-26（用户：「按你建议来」→「把做 T 的 14:50 强平改成可配，并先在影子口径里跑」）：
+#   `T_HOLD_DAYS=0`（默认）= 现行逻辑：当日 14:50 强制平仓、不留隔夜；
+#   `T_HOLD_DAYS=N`（1~3）= 「改持 N 个交易日」：当日不再 14:50 强平，持有到第 N 个
+#     交易日 14:50 再平（中途触及阻力/止损仍照常先平；开新T 的时间窗/指数门照旧）。
+#   影子口径 = `t_trade_exec.t_hold_shadow()`（只读、不改实盘；影子榜页可见）
+#     —— 切实盘前先看影子：历史 57 笔当天 −141.73 → 持1/2/3天 +402.85/+563.42/+1,234.79。
+#   ⚠️ 隔夜持有会承担跳空风险（等于加 100 股敞口、不再是「净仓位不变」的 T）。
+def _parse_hold_days(raw: Optional[str]) -> int:
+    """`T_HOLD_DAYS` 解析：空/非法 → 0（当天强平）；0~10 允许，>10 封顶 10。"""
+    try:
+        v = int(float(str(raw if raw is not None else "").strip() or 0))
+    except ValueError:
+        return 0
+    return max(0, min(v, 10))
+
+
+T_HOLD_DAYS = _parse_hold_days(os.environ.get("T_HOLD_DAYS", "0"))
+
+
 # 高波动自动缩量：ATR% ≥ 此值时，仓位比例乘以 SCALE（为未来高波动股铺路）
 T_HIGH_VOL_ATR_PCT = float(os.environ.get("T_HIGH_VOL_ATR_PCT") or 4.0)
 T_HIGH_VOL_RATIO_SCALE = float(os.environ.get("T_HIGH_VOL_RATIO_SCALE") or 0.6)

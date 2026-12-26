@@ -1040,6 +1040,103 @@ def refresh_tbuild_plan_expected(dry_run: bool = False) -> Dict:
             "changed": changed, "items": items}
 
 
+def _t_hold_shadow_calc(trades: List[Dict], dates: List[str], bars: Dict,
+                        hold_days=(1, 2, 3)) -> Dict:
+    """「做T 单不平当天、改持 N 天」影子计算（纯函数便于单测）。
+
+    trades: t_trades closed/stopped 行；dates: 交易日升序；bars: {(code, date): close}。
+    """
+    from app import t_trade as TT
+    ms = list(hold_days)
+    didx = {d: i for i, d in enumerate(dates)}
+    agg = {n: {"n": 0, "win": 0, "net": 0.0} for n in ms}
+    items = []
+    for t in trades:
+        code = str(t.get("code") or "")
+        d = str(t.get("trade_date") or "")[:10]
+        op = float(t.get("open_price") or 0)
+        sh = float(t.get("open_shares") or 0)
+        actual = t.get("pnl_net")
+        row = {"trade_date": d, "code": code, "name": t.get("name") or "",
+               "direction": t.get("direction") or "long_t",
+               "open_price": op, "shares": int(sh),
+               "actual_net": round(float(actual), 2) if actual is not None else None,
+               "hold": {}}
+        i = didx.get(d)
+        if not code or op <= 0 or sh <= 0 or i is None:
+            continue
+        for n in ms:
+            if i + n >= len(dates):
+                continue
+            exd = dates[i + n]
+            ex = float(bars.get((code, exd)) or 0)
+            if ex <= 0:
+                continue
+            if str(row["direction"]) == "short_t":
+                gross = (op - ex) * sh
+                fee = TT.calc_fee(ex * sh, op * sh)["total"]
+            else:
+                gross = (ex - op) * sh
+                fee = TT.calc_fee(op * sh, ex * sh)["total"]
+            net = round(gross - fee, 2)
+            row["hold"][str(n)] = {"exit_date": exd, "exit_price": round(ex, 3), "net": net}
+            agg[n]["n"] += 1
+            agg[n]["net"] += net
+            if net > 0:
+                agg[n]["win"] += 1
+        if row["hold"]:
+            items.append(row)
+    stats = {}
+    for n in ms:
+        a = agg[n]
+        stats[str(n)] = {
+            "n": a["n"], "win": a["win"],
+            "win_rate": round(a["win"] / a["n"] * 100, 1) if a["n"] else 0.0,
+            "net": round(a["net"], 2),
+            "avg": round(a["net"] / a["n"], 2) if a["n"] else 0.0,
+        }
+    bn = len(trades)
+    bwin = sum(1 for t in trades if float(t.get("pnl_net") or 0) > 0)
+    return {"hold_days": ms, "stats": stats,
+            "baseline": {"n": bn, "win": bwin,
+                         "win_rate": round(bwin / bn * 100, 1) if bn else 0.0,
+                         "net": round(sum(float(t.get("pnl_net") or 0) for t in trades), 2)},
+            "items": items,
+            "note": ("影子口径（只读）：假设 T 单不平当天、持有 N 个交易日后按收盘价卖出，"
+                     "扣同一 calc_fee 费用；最近 N 天数据未到期的笔自动缺省；不改历史。")}
+
+
+def t_hold_shadow(hold_days=(1, 2, 3)) -> Dict:
+    """读取历史已平 T 单 + 日线，产出「改持 N 天」影子（给影子榜展示）。"""
+    ensure_tables()
+    try:
+        rows = db.fetch(
+            f"SELECT id, trade_date, code, name, direction, open_price, open_shares, "
+            f"open_time, pnl_net, status FROM {_T_TRADE_TABLE} "
+            f"WHERE status IN ('closed','stopped') ORDER BY trade_date, open_time", None) or []
+        trades = [dict(r) for r in rows]
+    except Exception as e:
+        print(f"[t-trade] t_hold_shadow trades failed: {str(e)[:70]}")
+        trades = []
+    if not trades:
+        return _t_hold_shadow_calc([], [], {}, hold_days)
+    dates, bars = [], {}
+    try:
+        dates = [str(x["date"])[:10] for x in (db.fetch(
+            "SELECT DISTINCT date FROM backtest_prices ORDER BY date", None) or [])]
+        codes = sorted({str(t.get("code")) for t in trades if t.get("code")})
+        min_d = min(str(t.get("trade_date"))[:10] for t in trades if t.get("trade_date"))
+        if codes:
+            ph = ",".join(["%s"] * len(codes))
+            for b in db.fetch(
+                    f"SELECT code, date, close FROM backtest_prices WHERE code IN ({ph}) "
+                    f"AND date >= %s", tuple(codes) + (min_d,)) or []:
+                bars[(str(b["code"]), str(b["date"])[:10])] = float(b.get("close") or 0)
+    except Exception as e:
+        print(f"[t-trade] t_hold_shadow data failed: {str(e)[:70]}")
+    return _t_hold_shadow_calc(trades, dates, bars, hold_days)
+
+
 def shadow_board() -> Dict:
     """底仓口径影子榜（只读）：
 
@@ -1169,6 +1266,8 @@ def shadow_board() -> Dict:
                 "items": t_items,
             },
         },
+        # ★★ 2026-12-26（用户「按你建议来」）：做T「改持 1~3 天」影子 —— 只读，见 `t_hold_shadow`
+        "t_hold": t_hold_shadow(),
         "note": ("影子榜只读重算，不改任何历史数据（t_sim_positions / t_trades 原样保留）。"
                  "底仓影子 = 假设当时按新口径股数建仓（盈亏同比例放大）；"
                  "做T 影子 = 按新规则（单笔≥5000 元 + 开新T 截止时间）过滤后的结果。"
@@ -2033,6 +2132,39 @@ def open_trades(day: str = None) -> List[Dict]:
         f"SELECT * FROM {_T_TRADE_TABLE} WHERE trade_date=%s AND status='open' "
         f"ORDER BY open_time", (day or _today(),)) or []
     return [dict(r) for r in rows]
+
+
+def all_open_trades() -> List[Dict]:
+    """**所有未平**做T（跨日；`T_HOLD_DAYS>0` 隔夜持有模式用，见 t_trade.T_HOLD_DAYS）。"""
+    ensure_tables()
+    rows = db.fetch(
+        f"SELECT * FROM {_T_TRADE_TABLE} WHERE status='open' "
+        f"ORDER BY trade_date, open_time", None) or []
+    return [dict(r) for r in rows]
+
+
+def trading_days_held(trade_date: str, day: str) -> int:
+    """`trade_date` → `day` 经过的交易日数（不含 trade_date、含 day）。
+
+    ★ 2026-12-26（`T_HOLD_DAYS` 隔夜持有模式）：用 `backtest_prices` 里已有的交易日计数；
+      当日盘中该日 K 线还没入库时补 1（今天本身是交易日，调度器只在盘中跑）。
+      失败返回 0（保守：视为当天 ⇒ 不会误触到期强平）。
+    """
+    d0, d1 = str(trade_date or "")[:10], str(day or "")[:10]
+    if not d0 or not d1 or d1 <= d0:
+        return 0
+    try:
+        rows = db.fetch(
+            "SELECT DISTINCT date FROM backtest_prices WHERE date > %s AND date <= %s",
+            (d0, d1)) or []
+        ds = {str(r.get("date"))[:10] for r in rows}
+        n = len(ds)
+        if d1 not in ds:
+            n += 1          # 盘中当日 K 线未入库 ⇒ 今天也算一个交易日
+        return n
+    except Exception as e:
+        print(f"[t-trade] trading_days_held failed: {str(e)[:60]}")
+        return 0
 
 
 def stale_open_trades(day: str = None) -> List[Dict]:
