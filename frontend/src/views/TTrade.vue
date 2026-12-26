@@ -79,18 +79,16 @@
         <div class="text-[10px] text-muted">当前市况能做T 的标的数</div>
       </div>
       <div class="bg-card border border-border rounded-lg p-3">
-        <!-- ★★ 2026-12-26（用户：「持仓不再自动做T」）：监控范围 = **做T池**（t_watchlist）。
-             持仓/模拟底仓不再自动并入做T范围；池表里仍会带出它们（in_pool=false）仅作管理与盈亏查看。 -->
-        <div class="text-[11px] text-muted">监控范围（做T池）</div>
-        <div class="text-xl font-semibold mt-0.5">{{ watchCount }}</div>
+        <!-- ★ 2026-11-16：这里原叫"做T 池"，现在口径是**完整监控范围**（持仓 + 池） -->
+        <div class="text-[11px] text-muted">监控范围</div>
+        <div class="text-xl font-semibold mt-0.5">{{ poolList.length }}</div>
         <div class="text-[10px] text-muted">
-          做T池 · 预案可行 <b class="text-accent">{{ poolPlans.length }}</b> 只
+          持仓 + 池 · 预案可行 <b class="text-accent">{{ poolPlans.length }}</b> 只
           <!-- ★ 可下单 ≠ 预案可行：无底仓一律不能做T，必须分开显示 -->
           <template v-if="canTradeCount !== poolPlans.length">
             · 可下单 <b class="text-emerald-300">{{ canTradeCount }}</b> 只
           </template>
         </div>
-        <div class="text-[10px] text-muted">持仓/模拟底仓不再自动做T（不在池 ⇒ 不做T）</div>
         <!-- ★ 2026-11-16：模拟底仓（自动建仓）—— 与真实持仓分开计数，
              否则"监控范围"会把模拟仓也算成你的持仓 -->
         <div v-if="(simInfo && simInfo.total) || (simInfo && simInfo.auto_build)"
@@ -98,7 +96,7 @@
           <span v-if="simInfo.total" :class="POSITION_KIND.tsim.cls" :title="POSITION_KIND.tsim.desc">
         {{ POSITION_KIND.tsim.mark }} {{ POSITION_KIND.tsim.short }} {{ simInfo.total }}</span>
           <span v-if="simInfo.auto_build" class="text-muted"
-                title="建仓点命中后自动建模拟底仓（不真实下单）；该票在做T池里才会做T">· 自动建仓 开</span>
+                title="建仓点命中后自动建模拟底仓（不真实下单），随即自动做T">· 自动建仓 开</span>
           <span v-else class="text-muted" title="T_AUTO_BUILD=0">· 自动建仓 关</span>
         </div>
       </div>
@@ -188,12 +186,12 @@
            ① 池子真空（`poolList` 为空）；② 有数据但筛选后为空。
            ⚠️ v-if / v-else-if 必须**紧邻**（注释放 div 内部），否则 Vue 编译报错。 -->
       <div v-if="!poolList.length" class="p-4 text-xs text-muted space-y-1.5">
-        <!-- ★★ 2026-12-26（用户：「持仓不再自动做T」）：监控范围 = 做T池；
-             持仓/模拟底仓不再自动并入 ⇒ 池空且无持仓时才是真无监控对象。 -->
-        <div>做T 池为空，也没有任何持仓/模拟底仓 —— 做T 目前**没有任何监控对象**。</div>
+        <!-- ★ 2026-11-15/16：空态必须说清"持仓不需要进池"，
+             且 `poolList` 含持仓 ⇒ 只有"既无持仓又无池"才走到这里。 -->
+        <div>既没有持仓、也没有手动加入的标的 —— 做T 目前**没有任何监控对象**。</div>
         <div>
-          （2026-12-26 起）<b class="text-gray-300">持仓/模拟底仓不再自动做T</b>：
-          只有<b>做T池</b>里的票才做T。把票加入做T池（手动 / 盘后自动选池）才会进入监控范围。
+          <b class="text-gray-300">有持仓就会自动出现在这里</b>，不需要手动加池
+          （监控范围 = <b>持仓 + 池</b>）。
         </div>
         <div>
           池子放的是「还没建仓、先观察」的票 ——
@@ -210,8 +208,9 @@
           <tr>
             <th class="text-left px-3 py-1.5">代码</th>
             <th class="text-left px-3 py-1.5">名称</th>
-            <!-- ★★ 2026-12-26（用户：「持仓不再自动做T」）：池里的票标「自动挑/手动」，
-                 持仓/模拟底仓不在池 ⇒ 标「未进池」（不在池 = 不做T）。 -->
+            <!-- ★ 2026-11-16（用户："池子不会自动加入吗？"）：
+                 持仓**本来就在监控范围内**（`watch_codes = 持仓 + 池`），
+                 只是原先表格不显示 ⇒ 池空时看起来像"什么都没盯"。 -->
             <th class="text-left px-3 py-1.5">来源</th>
             <th class="text-right px-3 py-1.5">现价</th>
             <th class="text-right px-3 py-1.5">涨跌</th>
@@ -243,18 +242,18 @@
               <router-link :to="'/stock/' + r.code" class="hover:text-accent hover:underline"
                            :title="`查看 ${r.name || r.code} 详情`">{{ r.name || '—' }}</router-link>
             </td>
-            <!-- 来源：做T池（自动挑/手动 + 持仓/模拟仓标记）；不在池 ⇒ 不做T -->
+            <!-- 来源：持仓自动监控 / 手动加池 / 两者都有 -->
             <td class="px-3 py-1.5">
-              <span v-if="r.source === 'holding'" class="text-[10px] text-muted"
-                    title="仅真实持仓、不在做T池 ⇒ 不做T；点行尾『加入做T池』才进入监控范围">持仓·未进池</span>
+              <span v-if="r.source === 'holding'" class="text-[10px] text-cyan-300"
+                    title="持仓自动纳入监控，不需要加进池">持仓</span>
               <span v-else-if="r.source === 'both'" class="text-[10px] text-cyan-300"
-                    title="既是真实持仓，也在做T池里（会做T）">持仓+池</span>
+                    title="既是持仓，也在观察池里">持仓+池</span>
               <!-- ★ 2026-11-16（用户："价格到位，系统自动处理"）：
                    建仓点命中后系统自动建的是**模拟底仓**（不真实下单）⇒
                    必须与真实持仓在视觉上分开，否则用户会以为已经买进了。 -->
               <span v-else-if="r.source === 'sim'" class="text-[10px]" :class="POSITION_KIND.tsim.cls"
-                    :title="POSITION_KIND.tsim.desc + (r.in_pool ? '（在做T池 ⇒ 会做T）' : '（不在做T池 ⇒ 不做T）')">
-                {{ POSITION_KIND.tsim.mark }} {{ POSITION_KIND.tsim.short }}<template v-if="!r.in_pool">·未进池</template></span>
+                    :title="POSITION_KIND.tsim.desc">
+                {{ POSITION_KIND.tsim.mark }} {{ POSITION_KIND.tsim.short }}</span>
               <!-- ★ 2026-11-19（用户："池子系统通过挑选自动加入池"）：
                    必须能看出"这只票是系统挑的还是我加的" ——
                    自动挑的每天盘后会被替换，手动加的永远不会被自动删掉。 -->
@@ -301,18 +300,15 @@
                       class="text-[11px] text-amber-300 hover:underline"
                       title="清除模拟底仓。若你已真实买入，请先在持仓里录入，再清掉这里"
                       @click="clearSim(r.code)">清模拟仓</button>
-              <!-- ★★ 2026-12-26（用户：「持仓不再自动做T」）：不在池的行给「加入做T池」，
-                   只有在池的行才给「移除」（持仓/模拟仓不再自动纳入监控）。 -->
-              <button v-if="!r.in_pool" type="button"
-                      class="text-[11px] text-accent hover:underline"
-                      title="加入做T池后才被盘中做T 循环监控（持仓/模拟底仓不再自动做T）"
-                      @click="addRowToPool(r)">加入做T池</button>
-              <button v-else type="button"
+              <!-- 仅持仓的行不在池里，"移除"无意义（它由持仓自动纳入） -->
+              <button v-if="r.source !== 'holding'" type="button"
                       class="text-[11px] text-muted hover:text-rose-300"
                       :title="r.pool_source === 'auto'
                         ? '移除后本次不再显示；下次盘后自动选池若仍排在前 N 会重新加入'
                         : '移除你手动加的票（自动选池不会再加它）'"
                       @click="removeFromPool(r.code)">移除</button>
+              <span v-else class="text-[11px] text-muted"
+                    title="来自持仓，删掉持仓才会消失">自动</span>
             </td>
           </tr>
         </tbody>
@@ -970,9 +966,6 @@ const planDate = computed(() => {
   return (ps[0] && ps[0].plan_date) || ''
 })
 const poolCodes = computed(() => new Set(poolList.value.map((x) => x.code)))
-// ★★ 2026-12-26（用户：「持仓不再自动做T」）：监控范围 = 做T池（in_pool=true）；
-//   poolList 里还带出「不在池」的持仓/模拟底仓（in_pool=false，仅展示/管理，不做T）。
-const watchCount = computed(() => poolList.value.filter((x) => x.in_pool !== false).length)
 
 /** 池内每只：能做的用预案数据，不能做的标不可行；两者都并上实时行情 */
 const poolRows = computed(() => {
@@ -984,10 +977,9 @@ const poolRows = computed(() => {
     const base = p ? { ...p, name: p.name || x.name } : { ...x }
     return {
       ...base,
-      // ★ 2026-11-16：**保留来源**（`pool` / `holding` / `both` / `sim`）。
+      // ★ 2026-11-16：**保留来源**（`pool` / `holding` / `both`）。
       //   ⚠️ 必须显式写，否则被 `...p`（预案行，没有 source）覆盖掉。
       source: x.source || 'pool',
-      in_pool: x.in_pool !== false,
       shares: x.shares,
       // ★ 2026-12-05：成本 ⇒ 盈亏筛选（后端 get_pool 已带出）
       cost: x.cost,
@@ -995,9 +987,7 @@ const poolRows = computed(() => {
       // 现价优先用**实时价**（`price_ref` 是预案生成时的收盘价，盘中已过时）
       price: qq.price != null ? qq.price : (p ? p.price_ref : null),
       change_pct: qq.change_pct,
-      reason: p ? '' : (x.in_pool === false
-        ? '不在做T池（不做T；点「加入做T池」才监控）'
-        : '今日无可行预案（空间不足或数据缺失）'),
+      reason: p ? '' : '今日无可行预案（空间不足或数据缺失）',
     }
   })
 })
@@ -1173,16 +1163,6 @@ async function testPush() {
 async function addFromMarket(p) {
   try {
     await addTTradePool([p.code], '做T 台手动加入')
-    await loadAll()
-  } catch (e) {
-    err.value = (e && e.message) || '加入失败'
-  }
-}
-
-/** ★ 2026-12-26：把不在做T池的持仓/模拟仓加入做T池（加入后才被做T 循环监控）。 */
-async function addRowToPool(r) {
-  try {
-    await addTTradePool([r.code], '手动加入做T池（持仓不再自动做T）')
     await loadAll()
   } catch (e) {
     err.value = (e && e.message) || '加入失败'

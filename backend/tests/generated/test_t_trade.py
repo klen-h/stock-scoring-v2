@@ -926,35 +926,3 @@ def test_t_trade_tick_index_gate_blocks_open_only(monkeypatch):
         assert opened == [("000001", "long_t", 600)]
     finally:
         t_trade.T_INDEX_DOWN_BLOCK = old
-
-
-# ── 2026-12-26：持仓不再自动做T（watch_codes 只 = 做T池）──────────────────
-
-def test_watch_codes_only_pool_no_auto_holdings(monkeypatch):
-    """★ 2026-12-26（用户：「持仓不再自动做T」）：watch_codes 只 = 做T池（t_watchlist），
-    不再自动并入真实持仓 user_portfolio / 模拟底仓 sim_holdings。"""
-    from app import t_trade_exec as TX
-
-    monkeypatch.setattr(TX, "ensure_tables", lambda: None)
-
-    def fake_fetch(sql, params=None):
-        if "t_watchlist" in sql:
-            return [{"code": "000001"}, {"code": "000002"}]
-        return []
-
-    monkeypatch.setattr(TX.db, "fetch", fake_fetch)
-    # 即使有真实持仓 / 模拟底仓，也不并入监控范围
-    monkeypatch.setattr(TX, "holdings", lambda: {"600000": {"shares": 100}})
-    monkeypatch.setattr(TX, "sim_holdings", lambda: {"300001": {"shares": 100}})
-    assert TX.watch_codes() == {"000001", "000002"}
-
-
-def test_watch_codes_empty_pool_not_backed_by_holdings(monkeypatch):
-    """池为空 ⇒ 监控范围为空（持仓/模拟底仓不再兜底）。"""
-    from app import t_trade_exec as TX
-
-    monkeypatch.setattr(TX, "ensure_tables", lambda: None)
-    monkeypatch.setattr(TX.db, "fetch", lambda sql, params=None: [])
-    monkeypatch.setattr(TX, "holdings", lambda: {"600000": {"shares": 100}})
-    monkeypatch.setattr(TX, "sim_holdings", lambda: {"300001": {"shares": 100}})
-    assert TX.watch_codes() == set()

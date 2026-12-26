@@ -107,9 +107,8 @@ def get_plans(date: str = None, only_feasible: bool = True,
               user: dict = Depends(get_current_user)):
     """当日（或最近一批）做T 预案清单，按 `space_atr_mult` 降序（空间越足越靠前）。
 
-    `watch_only=1` ⇒ 只返回**做T池**里可做的（监控范围 = 做T池；工作台卡用这个，
+    `watch_only=1` ⇒ 只返回**自选+持仓**里可做的（工作台卡用这个，
       否则会给用户糊 300+ 只他根本不关心的票）。
-    ★ 2026-12-26（用户：「持仓不再自动做T」）：`watch_codes()` 不再并入持仓/模拟底仓。
     """
     rows = TX.list_plans(date, feasible_only=only_feasible)
     if watch_only:
@@ -155,28 +154,29 @@ def get_pool(include_holdings: bool = True,
              user: dict = Depends(get_current_user)):
     """做T 池（**独立于自选** —— 自选是"想盯的票"，这里是"能做T 的票"）。
 
-    ★★ 2026-12-26（用户：「持仓不再自动做T」）：
-      `watch_codes()` 现在**只 = 做T池**（不再自动并入 `user_portfolio` / 模拟底仓）。
-      返回每行带 `in_pool`：True = 在做T池（**会被盘中做T 循环监控**）；
-      False = 仅持仓/模拟仓（**不做T**，点「加入做T池」才进范围）。
-      `include_holdings=1`（默认）仍把持仓/模拟仓一并返回并标 `source`
-      （holding / sim / both）—— 只用于**展示与管理**（清模拟仓、盈亏筛选、把它加进池），
-      不再代表"在监控范围"。
-    ★ 2026-11-16 旧语义（已废）：当时 `watch_codes() = 持仓 + 池`，所以持仓会被自动监控。
+    ★ 2026-11-16（用户："做T 交易台的池子不会自动加入吗？"）：
+      **持仓本来就会被自动监控**（`watch_codes() = 持仓 + 池`），
+      但本接口原先**只返回 `t_watchlist`** ⇒ 池空时用户看到"池子是空的"，
+      会以为"没有任何票在被监控"，而实际上持仓一直在盯。
+      ⇒ 默认 `include_holdings=1`，把持仓一并返回并标 `source`。
+      **这不会让任何东西"自动进池"**（池仍是手动维护的观察列表），
+      只是把**真实的监控范围**如实展示出来。
     """
     rows = TX.pool_codes()
-    for r in rows:
-        # ★ 2026-11-19：保留"这只票是怎么进池的"（auto/manual）——
-        #   自动挑的每天盘后会被替换，手动加的永远不会被自动删掉。
-        r["pool_source"] = str(r.get("source") or "manual")
-        r["source"] = "pool"
-        r["in_pool"] = True
     if include_holdings:
         try:
-            # `holdings()` = 真实持仓 + **模拟底仓**（sim=True）。
-            # `source` 必须能区分三层（真实持仓要自己能卖，模拟仓随时可清）。
+            # ★ 2026-11-16：`holdings()` 现在 = 真实持仓 + **模拟底仓**（sim=True）。
+            #   `source` 必须能区分三层，否则用户分不清"这 300 股是真买的还是
+            #   系统自动建的模拟仓"（两者处置完全不同：真实持仓要自己能卖，
+            #   模拟仓随时可清）。
             held = TX.holdings()
             in_pool = {str(r.get("code") or "") for r in rows}
+            for r in rows:
+                # ★ 2026-11-19：保留"这只票是怎么进池的"（auto/manual），
+                #   另用一个字段表示"来自池"，否则前端分不清
+                #   哪些是系统自动挑的、哪些是自己加的。
+                r["pool_source"] = str(r.get("source") or "manual")
+                r["source"] = "pool"
             for code, h in held.items():
                 _sim = bool(h.get("sim"))
                 _src = "sim" if _sim else None
@@ -186,6 +186,7 @@ def get_pool(include_holdings: bool = True,
                             r["source"] = _src or "both"   # 模拟仓优先标注
                             r["shares"] = h.get("shares")
                             # ★ 2026-12-05：带出成本 ⇒ 前端可按「盈亏状态」筛选
+                            #   （现价来自实时行情，盈亏 = (现价 - cost) × shares）
                             r["cost"] = h.get("cost")
                             break
                 else:
@@ -196,11 +197,12 @@ def get_pool(include_holdings: bool = True,
                         "shares": h.get("shares"),
                         # ★ 2026-12-05：同上，盈亏筛选需要
                         "cost": h.get("cost"),
-                        "in_pool": False,                  # ★ 不在做T池 ⇒ 不做T
                     })
         except Exception as e:
             # 吞异常必须可见（GUARDRAILS #11）
             print(f"[t-trade] pool include_holdings failed: {str(e)[:80]}")
+            for r in rows:
+                r.setdefault("source", "pool")
     # 池里"今日不可做"的票没有预案行，也把量能补上 —— 否则那几行只有代码和名字
     rows, facts_date = _enrich_facts(rows)
     # ⚠️ 池清单的行**没有** `price_ref` / `ratio`（不是预案行）⇒ 只对有的算，
@@ -210,9 +212,7 @@ def get_pool(include_holdings: bool = True,
     #   **绝不能写成 `rows = _attach_buy_check([...])`** —— 那会把没有预案的行过滤掉，
     #   池子页就看不到"今日不可做"的票了。
     _attach_buy_check([r for r in rows if r.get("price_ref")])
-    return {"data": rows, "total": len(rows),
-            "watch_total": sum(1 for r in rows if r.get("in_pool")),
-            "facts_date": facts_date}
+    return {"data": rows, "total": len(rows), "facts_date": facts_date}
 
 
 @router.post("/pool")
@@ -239,8 +239,7 @@ def auto_pool(top: int = None, day: str = None,
     平时由盘后扫描自动触发（`scan_market` 末尾）；这个端点用于手动重跑。
 
     ⚠️ **只替换 `source='auto'` 的行** —— 你手动加的票永远不会被它清掉。
-    ⚠️ 排除已有持仓/模拟仓的票（★ 2026-12-26：持仓不再自动做T，自动选池也不选它们；
-       想对持仓做T 请手动加入做T池）。
+    ⚠️ 排除已有持仓/模拟仓的票（它们本来就在监控范围内，进池只是重复）。
     """
     return TX.auto_pick_pool(day, top)
 

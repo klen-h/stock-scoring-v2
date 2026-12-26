@@ -2078,7 +2078,7 @@ def _t_skip_note(code: str, reason: str, day: str) -> None:
 
 
 def _t_trade_watch_codes() -> set:
-    """做T 关注的票（**= 做T池 `t_watchlist`**；2026-12-26 起不再并入持仓/模拟底仓）。
+    """做T 关注的票（自选 + 持仓）。
 
     ⚠️ 实现只有一份：`t_trade_exec.watch_codes()`（API 的 `watch_only` 也用它）。
       两处各写一份会漂移 —— 本项目已多次踩这个坑。
