@@ -1630,6 +1630,69 @@ def _safe_overnight(panel: dict) -> dict:
         return {"base_time": None, "items": [], "note": "计算失败"}
 
 
+# ══════════════════════════════════════════════════════════════════════════
+#  ★★ 2026-12-26（用户："外围市场25日是休盘的，导致拿到的是旧数据静态数据"）
+#     美股/欧美休市日历 —— 判定「外盘静态旧数据」，绝不把上一交易日收盘涨跌
+#     当成"今日变化"喂给复盘/规则/草稿。
+#     · A股交易日 ∩ 欧美休市日（如 12-25 圣诞节）是最危险场景：A股照常复盘，
+#       行情源（新浪/腾讯/东财）返回的是 12-24 收盘价且 change_pct 是 12-24
+#       的涨跌幅，若不标注，LLM 会一边写"今日休市"、一边用旧涨跌推演"今日
+#       通胀降温/风险偏好回暖"（12-25 三段复盘实测自相矛盾）。
+#     · 纯函数、零 IO、手工表覆盖已录入年份；未录入年份只判周末（fail-open，
+#       与 A股 HOLIDAYS 同纪律，**不编造假日**）。
+#     · 只标注、不改数值、不填 0（0 会被读成"没涨跌"）—— 保留原始收盘数据。
+# ══════════════════════════════════════════════════════════════════════════
+_US_HOLIDAYS = {
+    # NYSE 全年休市日（含周末顺延观察日；不含半日市如圣诞前夜/感恩节次日）
+    2026: {
+        "01-01": "元旦", "01-19": "马丁·路德·金日", "02-16": "总统日",
+        "04-03": "耶稣受难日", "05-25": "阵亡将士纪念日", "06-19": "六月节",
+        "07-03": "独立日(观察)", "09-07": "劳动节", "11-26": "感恩节",
+        "12-25": "圣诞节",
+    },
+    2027: {
+        "01-01": "元旦", "01-18": "马丁·路德·金日", "02-15": "总统日",
+        "03-26": "耶稣受难日", "05-31": "阵亡将士纪念日", "06-18": "六月节(观察)",
+        "07-05": "独立日(观察)", "09-06": "劳动节", "11-25": "感恩节",
+        "12-24": "圣诞节(观察)",
+    },
+}
+
+
+def us_market_closed(day: str = None) -> dict:
+    """给定北京日期 `YYYY-MM-DD` 美股/欧美主要市场是否休市。
+
+    返回 `{"day": str, "closed": bool, "reason": str}`；
+    reason 为假日名 / "周末" / ""（开市）。**纯判定，不含任何数据修改**。
+    """
+    d = str(day or datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d"))[:10]
+    try:
+        dt = datetime.strptime(d, "%Y-%m-%d").date()
+    except ValueError:
+        return {"day": d, "closed": False, "reason": ""}
+    if dt.weekday() >= 5:
+        return {"day": d, "closed": True, "reason": "周末"}
+    md = dt.strftime("%m-%d")
+    reason = _US_HOLIDAYS.get(dt.year, {}).get(md, "")
+    return {"day": d, "closed": bool(reason), "reason": reason}
+
+
+def external_stale_note(day: str = None) -> str:
+    """外围休市时给下游（复盘 prompt / 宏观快照）的醒目静态数据声明；开市返回空串。"""
+    st = us_market_closed(day)
+    if not st["closed"]:
+        return ""
+    return (
+        f"⚠️【外围休市·静态旧数据】{st['day']} 欧美主要市场因「{st['reason']}」休市，"
+        "以下欧美盘品种（布伦特/WTI原油、伦敦金、白银、COMEX铜/伦铜、纳指期货、"
+        "VIX、美债收益率、美元指数、离岸人民币、美股现货）的**价格与涨跌幅均为上一"
+        "美股交易日收盘的静态数据，并非今日新发生的变化**。"
+        "严禁据此推演『今日油价回落/今日通胀预期降温/今日风险偏好回暖/今日美元走强』"
+        "等当日动态因果；涉及外盘的当日判断必须标注数据所属交易日，或降级为观察项。"
+        "A股/港股/国内债/A50 等照常按各自交易日解读。"
+    )
+
+
 def _safe_sentiment() -> Optional[dict]:
     """A股情绪温度计（金十，含巴菲特指标/日成交额等 12 子项）—— 失败静默。
 
@@ -1750,9 +1813,17 @@ def get_macro_snapshot() -> dict:
     except Exception as e:
         print(f"[macro] market clock failed: {e}")        # ASCII（铁律⑥）
 
+    # ★★ 2026-12-26：外围休市标注（纯观察，不改数值、不填 0）
+    _ext = us_market_closed()
+    _ext_note = external_stale_note()
+    if _ext_note:
+        notes.append(_ext_note)
+
     snapshot = {
         "generated_at": datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S"),
         "data_time": data_time,
+        "external_closed": _ext,          # {day, closed, reason} —— 顶栏/前端可标注"外围休市·静态数据"
+        "external_stale_note": _ext_note,  # 开市为空串；休市为醒目声明
         "rules_version": RULES_VERSION,
         # ★ 2026-11-14：机器可验的**规则指纹**（详见 `rules_fingerprint`）。
         #   与 `rules_version` 并存：前者给人看、靠人工维护；后者靠算，

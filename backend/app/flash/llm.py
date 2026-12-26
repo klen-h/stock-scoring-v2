@@ -1208,6 +1208,18 @@ def get_trend_context(symbol: str, item: dict, history: list) -> str:
 def format_macro_snapshot(panel: dict, history: list) -> str:
     """宏观面板 → 提示词文本（带趋势上下文）。panel 为 app/macro.get_macro_panel()。"""
     lines = []
+    # ★★ 2026-12-26（用户："外围市场25日是休盘的，导致拿到的是旧数据静态数据"）：
+    #   欧美休市日行情源返回上一交易日收盘静态数据，change_pct 也是上一交易日的。
+    #   必须先把「静态旧数据」声明放在最前面，杜绝 LLM 一边写"今日休市"、
+    #   一边用旧涨跌推演"今日通胀降温/风险偏好回暖"（12-25 复盘实测自相矛盾）。
+    try:
+        from app.macro import external_stale_note
+        _stale_note = external_stale_note()
+        if _stale_note:
+            lines.append(_stale_note)
+            lines.append("")
+    except Exception as e:
+        print(f"[macro] external_stale_note failed: {str(e)[:60]}")   # ASCII
 
     def add(label, symbol, key, dollar=True):
         item = panel.get(key)

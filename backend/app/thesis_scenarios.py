@@ -1069,6 +1069,16 @@ def _baseline_block(day: str, baseline: Dict[str, float]) -> str:
     if missing:
         lines.append("（以下基准当日取不到，宁可不写对应验证项，也不要拍脑袋填数字："
                      + ", ".join(missing) + "）")
+    # ★★ 2026-12-26：欧美休市日 brent/两融等取到的是上一交易日静态数据，
+    #   起草器不得把静态旧价当成"今日油价走强/回落"写进情景路径或证伪条件。
+    try:
+        from app.macro import us_market_closed
+        _ext = us_market_closed(day)
+        if _ext.get("closed"):
+            lines.append(f"⚠️ {day} 欧美因「{_ext['reason']}」休市：brent 等外盘基准为"
+                         "上一美股交易日收盘静态数据，非今日变化，不得据此写『今日外盘涨跌』的因果。")
+    except Exception as e:
+        print(f"[thesis] us_market_closed failed: {str(e)[:60]}")   # ASCII
     return "\n".join(lines)
 
 

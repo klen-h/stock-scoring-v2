@@ -160,16 +160,27 @@ def snapshot() -> Dict:
         summary = "面板暂无外围数据"
 
     us_times = {r["time"] for r in rows if r["group"] == "us" and r["time"]}
+    # ★★ 2026-12-26：欧美休市日外盘是上一交易日静态数据，标注供前端/消费方识别
+    try:
+        from app.macro import us_market_closed
+        ext = us_market_closed()
+    except Exception:
+        ext = {"day": "", "closed": False, "reason": ""}
+    note = ("观察器：只陈述涨跌幅与方向关系，不解释成因、不改分数、不进闸门。"
+            "背离只算**同日已收盘**的中国 vs 韩国；日经面板是期货（含夜盘）、"
+            "美股是 T-1 收盘，二者只展示、不进均值。")
+    if ext.get("closed"):
+        note += (f" ⚠️ {ext['day']} 欧美因「{ext['reason']}」休市，"
+                 "外盘涨跌幅为上一美股交易日收盘静态数据，非今日变化。")
     return {
         "ok": True,
         "as_of": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "external_closed": ext,
         "markets": rows,
         "divergence": divergence,
         "alerts": alerts,
         "summary": summary,
         "us_as_of": sorted(us_times)[-1] if us_times else "",
         "thresholds": {"extreme_pct": EXTREME_PCT, "diverge_pp": DIVERGE_PP},
-        "note": ("观察器：只陈述涨跌幅与方向关系，不解释成因、不改分数、不进闸门。"
-                 "背离只算**同日已收盘**的中国 vs 韩国；日经面板是期货（含夜盘）、"
-                 "美股是 T-1 收盘，二者只展示、不进均值。"),
+        "note": note,
     }
