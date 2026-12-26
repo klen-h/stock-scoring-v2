@@ -2344,6 +2344,26 @@ def task_contradiction():
     return f"{scan_txt} ｜ {rep}"
 
 
+def task_strategy_custom_shadow():
+    """战法定制影子选票（D3 三闸）→ pick_signals 只记账（2026-12-26 用户"接"）。
+
+    ★ 回测依据（当日 daily）：战法信号套建仓计划位置闸无效、缩量闸反向；**定制
+      三闸**（信号日在回调中 ret5≤0 ＋ 战法自带止损距 <8% ＋ 量能甜点 0.8~2）在
+      10-23~12-24 子样本 66.5%/+3.79（n=176，次日开盘口径），复刻建仓计划影子 64.6%。
+    ⚠️ in-sample ⇒ 只写台账、不建计划/不建仓/不改战法推送白名单；
+      收益由 `pick_signals.update_shadow`（次日开盘 T+1/3/5）自动跟踪。
+    ★ 适用战法 = 单阳不破/龙回头/均线回踩（回调确认型）；均线粘合突破排除
+      （D3 下仍 38.9%，横盘突破型与"回调中"矛盾）。排单紧随 top50_tbuild_shadow
+      （其前置 strategy_scan / stock_facts_wide 已全部就位）。
+    """
+    from app.strategy_custom_shadow import run
+    r = run()
+    drop = r.get("drop") or {}
+    drop_s = " ".join(f"{k}={v}" for k, v in drop.items() if v)
+    return (f"战法定制影子: 信号 {r.get('signals')} → 记账 {r.get('recorded')}"
+            + (f"（闸外 {drop_s}）" if drop_s else ""))
+
+
 def task_top50_tbuild_shadow():
     """评分 Top50 × 建仓计划「影子选票」→ pick_signals 只记账（2026-12-26 用户确认）。
 
@@ -2472,6 +2492,8 @@ TASKS = {
     "stock_facts_wide": (task_stock_facts_wide, "选股事实宽表（选股工作台底座）"),
     # ★ 2026-12-26：Top50×建仓计划影子选票（pick_signals 只记账；依赖 rank_live+facts 当日产物）
     "top50_tbuild_shadow": (task_top50_tbuild_shadow, "Top50建仓影子选票（只记账不决策）"),
+    # ★ 2026-12-26：战法定制影子选票（D3 三闸；依赖 strategy_scan+facts 当日产物）
+    "strategy_custom_shadow": (task_strategy_custom_shadow, "战法定制影子选票（只记账不决策）"),
     # ★ 2026-10-19 新增：过滤版 Top50 落平行表（ranking_history_sector）——
     #   必须紧跟 rank_live（才能从 ~1000 行里"排除后递补满员"）；原表一字不动。
     "sector_linkage": (task_sector_linkage_snapshot, "板块联动过滤榜（平行表，原榜不动）"),
@@ -2648,6 +2670,8 @@ DEFAULT_ORDER = ["backfill",
     "stock_facts_wide",
                  # ★ 2026-12-26：Top50×建仓计划影子选票（pick_signals 只记账；紧随 facts）
                  "top50_tbuild_shadow",
+                 # ★ 2026-12-26：战法定制影子选票（D3 三闸；前置 strategy_scan/facts 均已就位）
+                 "strategy_custom_shadow",
                 # ★★ 2026-12-15 修正：候选池盯盘同步**不能只排在 topic_rotation 之后** ——
                 #   `rotation_candidates.constituents(day)` 读 `stock_facts_wide` 当日的
                 #   chg_pct/phase。12-14 实测：watch_rotation 19:35 跑，stock_facts_wide

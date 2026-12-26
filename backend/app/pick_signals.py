@@ -27,6 +27,7 @@ from __future__ import annotations
   · `t_trade_exec.auto_build_plans` → source='build_plan'
   · `events.signal.record_event_snapshot` → source='e2_wide_base'（★ 2026-12-13，持 20 日）
   · `top50_tbuild_shadow.run`       → source='top50_tbuild'（★ 2026-12-26，Top50×建仓计划影子）
+  · `strategy_custom_shadow.run`    → source='strategy_custom'（★ 2026-12-26，战法定制影子）
   · 未来战法                       → source='strategy_<name>'
 
 ★ 预登记声明：本表**只记账、不参与任何决策**（不改评分/不进闸门/不碰模拟盘）。
@@ -46,7 +47,7 @@ _BJ = timezone(timedelta(hours=8))
 
 # 信源白名单（新增信源在此登记，避免拼写漂移导致统计分裂）
 SOURCES = ("rotation_high_conf", "build_plan", "manual", "e2_wide_base",
-           "top50_tbuild")
+           "top50_tbuild", "strategy_custom")
 _SOURCE_CN = {
     "rotation_high_conf": "题材候选(高置信)",
     "build_plan": "建仓计划",
@@ -58,6 +59,9 @@ _SOURCE_CN = {
     # ★ 2026-12-26（用户"确认"）：评分 Top50 × 建仓计划影子选票（回测 T+5 64.6%，
     #   in-sample；只记账不决策，收益口径同个股 T+1/3/5 次日开盘）。
     "top50_tbuild": "Top50建仓影子",
+    # ★ 2026-12-26（用户"接"）：战法定制影子选票（D3 三闸：回调中+紧止损+量能甜点，
+    #   回测 T+5 66.5%/+3.79；in-sample；只记账不决策，同个股口径）。
+    "strategy_custom": "战法定制影子",
 }
 
 # 影子跟踪持有期（交易日）
