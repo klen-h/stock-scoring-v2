@@ -1098,6 +1098,8 @@ def shadow_board() -> Dict:
             "min_trade_amount": TT.T_MIN_TRADE_AMOUNT,
             "open_latest_min": latest,
             "open_latest_label": ("%02d:%02d" % (latest // 60, latest % 60)) if latest else "不限",
+            # ★ 2026-12-26（用户："收费规则也显示在页面"）：费用规则原样下发
+            "fee_rule": TT.fee_rule(),
         },
         "plan_compare": {
             "n": len(plan_items),
@@ -1772,6 +1774,7 @@ def _net_pnl(t: Dict) -> float:
 
 def daily_summary(day: str = None) -> Dict:
     """当日做T 汇总：预案 + 未平 + 已平 + 统计（含模拟盈亏）。"""
+    from app import t_trade as TT
     ensure_tables()
     d = day or _today()
     rows = db.fetch(
@@ -1804,6 +1807,8 @@ def daily_summary(day: str = None) -> Dict:
         #   底仓（真实持仓 + 模拟底仓，真实优先）—— 个股盯盘页的持仓/浮盈行与做T 卡要用。
         #   同一份 holdings() 供 calc_shares 用 ⇒ 口径唯一，零新增外部请求。
         "holdings": holdings(),
+        # ★ 2026-12-26（用户："收费规则也显示在页面"）：费用规则（页面展示用，单一事实源）
+        "fee_rule": TT.fee_rule(),
     }
 
 

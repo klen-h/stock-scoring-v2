@@ -146,6 +146,7 @@ def test_shadow_board_recompute_readonly():
 
     assert b["plan_compare"]["n"] == 1
     assert b["plan_compare"]["new_amount_total"] == 15652.0
+    assert "佣金" in b["rules"]["fee_rule"]["text"]
 
     base = b["history"]["base"]
     assert base["n"] == 2

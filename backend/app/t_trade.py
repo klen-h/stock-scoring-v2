@@ -110,6 +110,27 @@ def calc_fee(buy_amount: float, sell_amount: float) -> Dict:
     }
 
 
+def fee_rule() -> Dict:
+    """★ 2026-12-26（用户："收费规则也显示在页面"）：做T 费用规则（页面展示用）。
+
+    单一事实源 = 上面的 T_COMMISSION_RATE / T_COMMISSION_MIN / T_STAMP_RATE /
+    T_TRANSFER_RATE；页面只展示 `text`，不在前端另写一份文案（避免漂移）。
+    """
+    return {
+        "commission_rate": T_COMMISSION_RATE,
+        "commission_min": T_COMMISSION_MIN,
+        "stamp_rate": T_STAMP_RATE,
+        "transfer_rate": T_TRANSFER_RATE,
+        "text": (
+            "佣金 %.3f%%（双边，每边最低 %.0f 元）+ 印花税 %.2f%%（卖出单边）"
+            "+ 过户费 %.3f%%（双边）；一次做T = 一买一卖，按成交价计（不含滑点）"
+            % (T_COMMISSION_RATE * 100, T_COMMISSION_MIN,
+               T_STAMP_RATE * 100, T_TRANSFER_RATE * 100)
+        ),
+        "example_5000": calc_fee(5000, 5000)["total"],
+    }
+
+
 def min_space_pct(amount: Optional[float] = None) -> float:
     """★ 2026-12-26（改善 2）：动态空间门槛（%）= max(固定下限, 费用率 × T_COST_MULT)。
 

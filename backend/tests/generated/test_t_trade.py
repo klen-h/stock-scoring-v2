@@ -744,6 +744,14 @@ def test_t_trade_tick_stale_open_cleanup(monkeypatch):
     assert "跨日残留" in note and "2026-12-25" in note
 
 
+def test_fee_rule_text_and_example():
+    """★ 2026-12-26（用户："收费规则也显示在页面"）：fee_rule 文案与示例来自同一套常量。"""
+    r = t_trade.fee_rule()
+    assert "佣金" in r["text"] and "印花税" in r["text"] and "过户费" in r["text"]
+    assert r["commission_min"] == t_trade.T_COMMISSION_MIN
+    assert r["example_5000"] == t_trade.calc_fee(5000, 5000)["total"]
+
+
 def test_history_stats_excludes_t0_invalid(monkeypatch):
     """复核项 5：`history().stats.trades` 不含 t0_invalid（单列 invalid 计数）。"""
     from unittest.mock import patch

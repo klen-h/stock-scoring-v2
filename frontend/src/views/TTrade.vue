@@ -119,6 +119,14 @@
       </div>
     </div>
 
+    <!-- ★ 2026-12-26（用户："收费规则也显示在页面"）：费用口径（后端 t_trade.fee_rule 单一事实源） -->
+    <div class="text-[11px] text-muted leading-relaxed">
+      费用规则：{{ feeRule.text || '—' }}
+      <span v-if="feeRule.example_5000 != null" class="opacity-80">
+        （例：5000 元一买一卖费用约 {{ Number(feeRule.example_5000).toFixed(2) }} 元）
+      </span>
+    </div>
+
     <!-- ── Tab ── -->
     <div class="flex items-center gap-1 border-b border-border pb-1">
       <button v-for="t in tabs" :key="t.key" type="button"
@@ -949,6 +957,8 @@ async function loadQuotes(codes) {
 }
 
 const stats = computed(() => (summary.value && summary.value.stats) || {})
+// ★ 2026-12-26（用户："收费规则也显示在页面"）：费用规则（单一事实源 = 后端 t_trade.fee_rule）
+const feeRule = computed(() => (summary.value && summary.value.fee_rule) || {})
 const planDate = computed(() => {
   const a = poolPlans.value[0] || marketPlans.value[0]
   if (a && a.plan_date) return a.plan_date
