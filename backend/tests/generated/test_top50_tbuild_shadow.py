@@ -68,7 +68,7 @@ def test_run_records_shadow_picks(monkeypatch):
 
     monkeypatch.setattr(S, "_latest_bar_day", lambda: day)
     monkeypatch.setattr(S, "_load_bars_batch",
-                        lambda codes: {c: _bars(c) for c in codes})
+                        lambda codes, per_code=120: {c: _bars(c) for c in codes})
 
     def fake_fetch(sql, params=None):
         if "FROM ranking_live" in sql:
@@ -128,7 +128,7 @@ def test_run_drops_on_missing_bars_or_facts(monkeypatch):
     monkeypatch.setattr(S, "_latest_bar_day", lambda: day)
     # 600001 只有 50 根（<80 ⇒ bars 分支）；600000 有 K 线但 facts 缺行 ⇒ facts 分支
     monkeypatch.setattr(S, "_load_bars_batch",
-                        lambda codes: {"600000": _bars("600000", n=100),
+                        lambda codes, per_code=120: {"600000": _bars("600000", n=100),
                                        "600001": _bars("600001", n=50)})
     monkeypatch.setattr(S.db, "fetch", lambda sql, params=None:
                         rows if "FROM ranking_live" in sql else
@@ -139,6 +139,31 @@ def test_run_drops_on_missing_bars_or_facts(monkeypatch):
     r = S.run(day=day)
     assert r["ok"] and r["drop"]["bars"] == 1 and r["drop"]["facts"] == 1
     assert r["recorded"] == 0
+
+
+def test_bars_fallback_merges_kline_cache(monkeypatch):
+    """backtest 只有 50 根 ⇒ kline_cache 兜底拼接（backtest 新根覆盖重叠日、脏行清洗）。"""
+    import json as _json
+    # backtest 只有 50 根（<80 ⇒ 触发兜底）
+    monkeypatch.setattr(S, "_load_bars_batch",
+                        lambda codes, per_code=120: {"600000": _bars("600000", n=50)})
+    # kline_cache 是更老的快照：日期必须早于 backtest 的新根（合并尾部以 backtest 为准）
+    kl = [{"date": "2025-%02d-%02d" % (1 + i // 28, 1 + i % 28),
+           "open": 10.0, "high": 10.2, "low": 9.8, "close": 10.0}
+          for i in range(100)]
+    kl.append({"date": "bad", "high": None, "low": 1, "close": 1})   # 脏行 ⇒ 清洗丢弃
+    monkeypatch.setattr(S.db, "fetch", lambda sql, params=None:
+                        [{"code": "600000", "kline_data": _json.dumps(kl)}]
+                        if "FROM kline_cache" in sql else [])
+    base, fixed = S._bars_with_fallback(["600000"])
+    assert fixed == ["600000"] and len(base["600000"]) >= 80
+    # 合并尾部 = backtest 的新根（回填数据为准）
+    assert base["600000"][-1]["date"] == _bars("600000", n=50)[-1]["date"]
+    assert all(isinstance(b["close"], float) and b["close"] > 0 for b in base["600000"])
+    # kline_cache 也救不回（返回空）⇒ 保持短 bars，由 run() 按 <80 剔除
+    monkeypatch.setattr(S.db, "fetch", lambda sql, params=None: [])
+    base2, fixed2 = S._bars_with_fallback(["600000"])
+    assert fixed2 == [] and len(base2.get("600000") or []) == 50
 
 
 def test_list_rows_parses_detail_and_tolerates_bad_json():

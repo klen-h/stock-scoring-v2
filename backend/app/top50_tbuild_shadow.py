@@ -28,7 +28,7 @@ from __future__ import annotations
 ================================================================================
 """
 import json
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from app.database import db
 from app import t_trade as TT
@@ -95,6 +95,67 @@ def _gate(plan: Dict, fact: Dict, rank: Optional[int] = None) -> Tuple[Optional[
     return item, ""
 
 
+def _bars_with_fallback(codes: List[str], per_code: int = 120,
+                        min_bars: int = 80) -> Tuple[Dict[str, List[Dict]], List[str]]:
+    """`_load_bars_batch` + **kline_cache 兜底拼接**（2026-12-26，用户指出项目已迁阿里云 2C2G）。
+
+    【为什么需要】`backtest_prices` 走"近 5 日必补"的回填池 —— **从未进过回填池的老票
+      只有零星几根**（12-25 实测 Top50 里 12 根不足：5 只 0 根、7 只 8~37 根，全是
+      12-15/12-16 才出现的增量），与服务器算力无关；而 `kline_cache` 是全量 750 根
+      OHLC 快照（2023-11 起，12/12 全命中），只是尾部可能落后信号日几天。
+    【拼接规则】kline_data 为底、`backtest_prices` 的行**按日期覆盖/追加**（回填的
+      新根为准，重叠日不重复），按日期升序取尾部 `per_code` 根 ⇒ ATR60/前低60
+      只对零星缺日不敏感。数值清洗：high/low/close 非 >0 数字 ⇒ 丢弃该行。
+    返回 (bars_map, 兜底成功的 code 清单)；kline_cache 也救不回的仍由调用方按
+      `< min_bars` 剔除（真次新股属物理限制，不是 bug）。
+    """
+    base = _load_bars_batch(codes, per_code=per_code)
+    short = [c for c in codes if len(base.get(c) or []) < min_bars]
+    if not short:
+        return base, []
+    fixed: List[str] = []
+    for i in range(0, len(short), 40):        # kline_data 较大（~130KB/只），分块防超时
+        part = short[i:i + 40]
+        ph = ",".join(["%s"] * len(part))
+        try:
+            krows = db.fetch(
+                f"SELECT code, kline_data FROM kline_cache WHERE code IN ({ph})",
+                tuple(part)) or []
+        except Exception as e:
+            print("[top50-shadow] kline_cache fallback failed: " + str(e)[:70])
+            continue
+        for kr in krows:
+            c = str(kr.get("code") or "")
+            try:
+                arr = json.loads(kr.get("kline_data") or "[]")
+                if isinstance(arr, dict):
+                    arr = arr.get("data") or arr.get("klines") or []
+            except Exception:
+                continue
+            if not isinstance(arr, list):
+                continue
+            kbars: Dict[str, Dict] = {}
+            for x in arr:
+                if not isinstance(x, dict):
+                    continue
+                d = str(x.get("date") or "")[:10]
+                try:
+                    h, l, cl = float(x.get("high")), float(x.get("low")), float(x.get("close"))
+                except (TypeError, ValueError):
+                    continue
+                if not (d and h > 0 and l > 0 and cl > 0):
+                    continue
+                kbars[d] = {"date": d, "high": h, "low": l, "close": cl}
+            for b in base.get(c) or []:       # 回填的新根覆盖（同日以 backtest 为准）
+                if b.get("date"):
+                    kbars[str(b["date"])] = b
+            merged = [kbars[k] for k in sorted(kbars)][-per_code:]
+            if len(merged) >= min_bars:
+                base[c] = merged
+                fixed.append(c)
+    return base, fixed
+
+
 def run(day: str = None) -> Dict:
     """日批入口：算当日 Top50 影子选票并写入 `pick_signals`（幂等）。
 
@@ -123,7 +184,7 @@ def run(day: str = None) -> Dict:
         "SELECT code, pattern_hit, vol_ratio FROM stock_facts_wide WHERE date=%s",
         (d,)) or [])}
     codes = [str(r["code"]) for r in rows]
-    bars_map = _load_bars_batch(codes)
+    bars_map, fb = _bars_with_fallback(codes)
 
     items: list = []
     drop = {"bars": 0, "facts": 0, "plan": 0, "not_feasible": 0,
@@ -159,4 +220,5 @@ def run(day: str = None) -> Dict:
             "recorded": int(res.get("stored") or 0),
             "skipped_rows": int(res.get("skipped") or 0),
             "drop": drop, "n_items": len(items),
+            "bars_fallback": fb,
             "note": "只记账不决策；收益由 pick_signals.update_shadow 按次日开盘 T+1/3/5 自动跟踪"}
