@@ -1658,20 +1658,20 @@ async function review(code) {
 const extras = ref({})
 const extrasError = ref(false)   // 情报行整块拉取失败（连接池打满/网络）→ 卡上显式提示，不再静默消失
 async function loadExtras() {
-  // ★★ 2026-12-26：覆盖所有 tab 的代码（含建仓个股），否则切到「建仓盯盘」时
-  //   该股的情报行/做T预案/已发生买卖点位（extras.trade_points）全部缺失。
+  // ★★ 2026-12-26：只拉「当前 tab + 我的盯盘」的代码 —— 首 tab「建仓盯盘」能拿到
+  //   情报行/做T预案/已发生买卖点位（extras.trade_points），又不至于一次把 5 个 tab
+  //   全部并集冷拉几十只东财新闻（1~2s/只）拖慢首屏；切 tab 时补拉（见 watch(viewTab)）。
+  //   extras 是 merge 而非替换，补拉只增不丢。
   const cs = [...new Set([
-    ...builtTargets.value.map(t => t.code),
+    ...monitorCodes(),
     ...(status.value.targets || []).map(t => t.code),
-    ...(status.value.rotation && status.value.rotation.targets || []).map(t => t.code),
-    ...(status.value.news && status.value.news.targets || []).map(t => t.code),
-    ...(status.value.pattern && status.value.pattern.targets || []).map(t => t.code),
   ])]
   if (!cs.length) return
   try {
     const { data: d } = await getWatchRadarExtras(cs)
     if (!d || !d.ok) throw new Error(d?.error || 'extras 返回异常')
-    extras.value = d.extras || {}
+    // merge：保留已加载的其它 tab 情报，避免切 tab 补拉把先前的清空
+    extras.value = { ...extras.value, ...(d.extras || {}) }
     extrasError.value = false
   } catch (e) {
     console.warn('[watch-radar] extras load failed:', e?.message || e)
@@ -2142,7 +2142,7 @@ function inMarketWindow() {
 //   只启动一次（repeat 点击等同手动刷新），不自动在 onMounted 里调用。
 async function startMonitor() {
   if (!monitorCodes().length) {
-    scanMsg.value = '当前 tab 无盯盘标的，先添加标的或同步候选'
+    scanMsg.value = '当前 tab 无盯盘标的（建仓个股/手动清单/候选池均为空），先建仓或添加标的'
     return
   }
   monitorActive.value = true
@@ -2159,6 +2159,8 @@ async function startMonitor() {
 //   monitorCodes() 只取当前 tab ⇒ 3 秒报价与 60 秒扫描只服务当前 tab。
 //   若已开启盯盘，切进来立刻给新 tab 补一次即时扫描 + 报价（不等 3 秒/60 秒）。
 watch(viewTab, async (tab) => {
+  // ★★ 2026-12-26：切 tab 先补拉该 tab 的情报/已成交点位（未开始盯盘也要，卡片头/情报行用）
+  loadExtras()
   if (!monitorActive.value) return
   if (monitorCodes().length) {
     await scan(true)
