@@ -575,30 +575,21 @@ def explain(code: str, day: str = None) -> Dict:
 # ══════════════════════════════════════════════════════════════════════════
 
 def watch_codes() -> set:
-    """做T **关注列表**：自选（`user_watchlist`）+ 持仓（`user_portfolio`）。
+    """做T **监控范围**：只 = 做T池（`t_watchlist`：手动加入 / 盘后自动选池）。
 
-    盘中触发只盯这些票 —— 全市场今天可能有 300+ 只 feasible，
-    全盯会变成推送灾难（用户只需要"我关心的那几只能不能做"）。
+    ★★ 2026-12-26（用户：「持仓不再自动做T」）：
+      原实现把 `user_portfolio`（真实持仓）与 `sim_holdings()`（模拟底仓）自动并入
+      ⇒ 等于**持仓的票一定被做T**。用户明确取消这条规则 ⇒ 现在**只有做T池里的票才做T**；
+      要给某只持仓做T ⇒ 手动把它加入做T池（`add_to_pool` / 页面「加入做T池」）。
+      · 池里的票仍按 `holdings()` 算可卖底仓/股数（无底仓 ⇒ `resolve_direction` 返回空 ⇒ 跳过）；
+      · `auto_pick_pool` 仍排除持仓 / 模拟仓 ⇒ 自动选池不会又把持仓变成"自动做T"。
+    ★ 2026-11-15：**不再包含 `user_watchlist`**（自选是"想盯的票"，做T 池是"能做T 的票"）。
     """
     ensure_tables()
     out = set()
     try:
-        from app.portfolio_scope import portfolio_where
-        w, p = portfolio_where()
-        rows = db.fetch(f"SELECT code FROM user_portfolio {w}", p) or []
-        out |= {str(r.get("code") or "").strip() for r in rows}
-        # ★★ 2026-11-15（用户："现有 4 只去掉"）：**不再包含 `user_watchlist`**。
-        #   【为什么】自选是"我想盯的票"，做T 池是"能做T 的票"，两个语义。
-        #     上一版把自选自动并进来 ⇒ 用户自选的 4 只（焦作万方/赞宇科技/
-        #     东方铁塔/冠农股份）会被做T 循环顺带监控，用户明确要去掉。
-        #   【怎么加票】想把某只票拿来做T ⇒ 加进 `t_watchlist`，**不要加自选**。
-        #   ⚠️ 只改"做T 关注范围"，**没有动 `user_watchlist` 的数据**。
         rows = db.fetch(f"SELECT code FROM {_T_POOL_TABLE}") or []
         out |= {str(r.get("code") or "").strip() for r in rows}
-        # ★ 2026-11-16：**模拟底仓必须继续被盯** ——
-        #   自动建仓的票若从池里被删，只看"持仓+池"就会漏掉，
-        #   等于建了仓却不做T（比不建更糟：白占一个仓位假设）。
-        out |= set(sim_holdings().keys())
     except Exception as e:
         print(f"[t-trade] watch_codes failed: {str(e)[:70]}")   # 吞异常必须可见
     return {c for c in out if c}
@@ -706,8 +697,9 @@ def auto_pick_pool(day: str = None, top: int = None) -> Dict:
           期望从 0.99% 一路掉到 **0.57%**，等于随机挑。
         【为什么不用裸 `space_pct`】那只是价格的函数，高价股天然空间大；
           而且高波动票的 `ratio` 会被自动压到 0.2，光看空间会挑到"看着大、实际下注小"的票。
-      · 排除**已持仓 / 已有模拟仓**的票 —— 它们本来就在 `watch_codes` 里，
-        再进池只是重复（而且持仓做T 走的是另一条判断）；
+      · 排除**已持仓 / 已有模拟仓**的票 —— ★★ 2026-12-26（用户：「持仓不再自动做T」）：
+        持仓 / 模拟底仓已不再自动并入 `watch_codes`，自动选池**也不选它们**
+        （否则等于又把持仓变成"自动做T"）；要给持仓做T 请**手动加入做T池**；
       · 排除**手动加的票**（`source='manual'`）—— 用户自己挑的永远不动。
       · **流动性下限**（★ 2026-11-19 补）：`t_plans` 没有成交额字段，
         改用 `stock_facts_wide` 的「流通市值 × 换手率 ÷ 100」估算日成交额，

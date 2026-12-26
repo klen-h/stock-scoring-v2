@@ -275,6 +275,42 @@ def open_window_ok(t_min: int) -> bool:
     """当前分钟数是否允许**开新T**（平仓/止损不受此限）。0 = 不限制。"""
     return (not T_OPEN_LATEST_MIN) or int(t_min) < T_OPEN_LATEST_MIN
 
+
+# ★★ 2026-12-26（用户：「加上」指数门 —— 胜率归因：12-04 大盘高开低走，9 笔全亏 −239.21）：
+#   开仓时刻「指数相对今开」跌幅 ≥ `T_INDEX_DOWN_BLOCK`% ⇒ **不开新T**（平仓/止损照常）。
+#   57 笔回测：拦 14 笔（13 亏 + 1 小赢 +6.22）→ 留 43 笔 12 胜 27.9%、净 +190.36（基准 22.8%/−141.73）；
+#   叠加现行口径（≥5000 且 <10:30 的 13 笔/7 胜/+372.62）→ 再拦 11-23 粤高速 −68.37、11-27 粤高速 −8.27
+#   ⇒ 11 笔 7 胜 63.6%、净 +449.26。阈值 0.2~0.4% 都为正（上证 −0.25% 也 +194）；样本仅 57 笔 ⇒
+#   env `T_INDEX_DOWN_BLOCK`（默认 0.3；"0"/"off"/负数 = 关闭）与 `T_INDEX_CODE`（默认 sh000300）可调。
+T_INDEX_CODE = str(os.environ.get("T_INDEX_CODE") or "sh000300")
+
+
+def _parse_index_block(raw: Optional[str]) -> float:
+    """`T_INDEX_DOWN_BLOCK`（%）解析：空/非法 → 默认 0.3；0/off/负数 → 0（关闭）。"""
+    s = str(raw if raw is not None else "").strip().lower()
+    if s == "":
+        return 0.3
+    if s in ("off", "none", "false"):
+        return 0.0
+    try:
+        v = float(s)
+    except ValueError:
+        return 0.3
+    return v if v > 0 else 0.0
+
+
+T_INDEX_DOWN_BLOCK = _parse_index_block(os.environ.get("T_INDEX_DOWN_BLOCK", "0.3"))
+
+
+def index_weak(chg_pct: Optional[float]) -> bool:
+    """开仓时刻指数相对今开涨跌幅 `chg_pct`（%，负=跌）是否达到「大盘走弱·不开新T」。
+
+    0 阈值 或 `chg_pct is None`（拿不到指数）⇒ False（fail-open，不拦）。
+    """
+    return bool(T_INDEX_DOWN_BLOCK > 0 and chg_pct is not None
+                and float(chg_pct) <= -T_INDEX_DOWN_BLOCK)
+
+
 # 高波动自动缩量：ATR% ≥ 此值时，仓位比例乘以 SCALE（为未来高波动股铺路）
 T_HIGH_VOL_ATR_PCT = float(os.environ.get("T_HIGH_VOL_ATR_PCT") or 4.0)
 T_HIGH_VOL_RATIO_SCALE = float(os.environ.get("T_HIGH_VOL_RATIO_SCALE") or 0.6)

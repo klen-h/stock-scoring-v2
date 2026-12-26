@@ -89,7 +89,7 @@ export const getCoachAttribution = (days = 60) => http.get('/coach/attribution',
 //   与 rule-stats（按规则）/ attribution（按类型）分工 —— 这里回答"这一天说了什么、对了几条"。
 
 // ★★ 2026-11-15（用户："新增股票量化做T功能…盘中获取实时行情"）：
-//   做T 读接口。`plans` 的 `watch_only=1` 只返回**自选+持仓**里可做的
+//   做T 读接口。`plans` 的 `watch_only=1` 只返回**做T池**里可做的（不再含持仓/自选）
 //   （全市场今天可能 300+ 只 feasible，全塞给用户等于噪音）。
 // ★★ 2026-11-22（用户："做T 看板 · 预案（加载失败），跟超时有关"）：
 //   后端 `daily_summary` 实测 15.9s（内部还调一次 list_plans），`list_plans` 8~16s，

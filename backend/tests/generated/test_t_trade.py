@@ -770,3 +770,191 @@ def test_history_stats_excludes_t0_invalid(monkeypatch):
     assert h["stats"]["invalid"] == 1
     assert h["stats"]["closed"] == 1
     assert h["stats"]["win"] == 1
+
+
+# ── 2026-12-26：指数门（大盘盘中走弱不开新T）────────────────────────────────
+
+def test_parse_index_block_env_formats():
+    assert t_trade._parse_index_block("0.3") == 0.3
+    assert t_trade._parse_index_block("0.5") == 0.5
+    assert t_trade._parse_index_block("0") == 0.0
+    assert t_trade._parse_index_block("off") == 0.0
+    assert t_trade._parse_index_block("-1") == 0.0
+    assert t_trade._parse_index_block("") == 0.3        # 空 ⇒ 默认
+    assert t_trade._parse_index_block("garbage") == 0.3
+
+
+def test_index_weak_threshold():
+    old = t_trade.T_INDEX_DOWN_BLOCK
+    try:
+        t_trade.T_INDEX_DOWN_BLOCK = 0.3
+        assert t_trade.index_weak(-0.29) is False
+        assert t_trade.index_weak(-0.30) is True
+        assert t_trade.index_weak(-1.2) is True
+        assert t_trade.index_weak(0.1) is False
+        assert t_trade.index_weak(None) is False       # 取不到 ⇒ fail-open
+        t_trade.T_INDEX_DOWN_BLOCK = 0.0
+        assert t_trade.index_weak(-2.0) is False       # 关闭
+    finally:
+        t_trade.T_INDEX_DOWN_BLOCK = old
+
+
+def test_t_index_chg_parse(monkeypatch):
+    """`_t_index_chg`：相对今开 = (现价/今开 − 1)%（[3]/[5]）；今开 0 返回 None。"""
+    from app import tencent
+    from app.flash import scheduler
+
+    class Resp:
+        def __init__(self, text):
+            self.text = text
+
+    class Sess:
+        def __init__(self, text):
+            self.text = text
+
+        def get(self, url, timeout=5):
+            return Resp(self.text)
+
+    # 实测 sh000300：现价 3902.84，今开 3918.15 ⇒ -0.39%
+    monkeypatch.setattr(tencent, "_session", Sess(
+        'v_sh000300="1~沪深300~000300~3902.84~3929.50~3918.15~1~2~3~4~5~6";'))
+    assert scheduler._t_index_chg("sh000300") == -0.39
+    # 今开缺失（0）⇒ None（调用方 fail-open）
+    monkeypatch.setattr(tencent, "_session", Sess(
+        'v_sh000300="1~沪深300~000300~3902.84~3929.50~0~";'))
+    assert scheduler._t_index_chg("sh000300") is None
+
+
+def test_t_trade_tick_index_gate_blocks_open_only(monkeypatch):
+    """指数门：开仓时 沪深300 相对今开 ≤ -阈值% ⇒ 不开新T；不弱/取不到指数 ⇒ 照常开。"""
+    from datetime import datetime
+    from app.flash import scheduler
+    from app.flash import wechat
+
+    monkeypatch.setattr(wechat, "notify", lambda *a, **k: None)
+    monkeypatch.setattr(scheduler, "_t_live_price", lambda code: 10.0)
+    monkeypatch.setattr(scheduler, "_t_trade_watch_codes", lambda: {"000001"})
+
+    opened = []
+    idx = {"chg": -0.5}
+    monkeypatch.setattr(scheduler, "_t_index_chg", lambda code="sh000300": idx["chg"])
+
+    class FakeTX:
+        @staticmethod
+        def stale_open_trades(day):
+            return []
+
+        @staticmethod
+        def open_trades(day):
+            return []
+
+        @staticmethod
+        def list_plans(feasible_only=True):
+            return [{"code": "000001", "name": "测试", "support": 10.0, "resistance": 11.0,
+                     "atr": 0.5, "space_pct": 2.0, "ratio": 0.33}]
+
+        @staticmethod
+        def holdings():
+            return {"000001": {"shares": 600}}
+
+        @staticmethod
+        def has_traded(code, day):
+            return False
+
+        @staticmethod
+        def sellable_shares(code, day, holds=None):
+            return 600
+
+        @staticmethod
+        def today_bought(code, day):
+            return 0
+
+        @staticmethod
+        def open_trade(code, name, direction, price, shares, ratio, note="", day=None):
+            opened.append((code, direction, shares))
+            return {"id": "t1", "pnl": 0.0, "pnl_pct": 0.0}
+
+    class FakeTT:
+        T_CASH_ASSUMED = 50000
+        T_INDEX_DOWN_BLOCK = 0.3
+        T_INDEX_CODE = "sh000300"
+        T_MIN_TRADE_AMOUNT = 0
+        T_RATIO_DEFAULT = 0.33
+
+        @staticmethod
+        def open_window_ok(t_min):
+            return True
+
+        @staticmethod
+        def index_weak(chg):
+            return t_trade.index_weak(chg)
+
+        @staticmethod
+        def check_trigger(plan, price, open_side=None):
+            return ({"direction": "long_t", "kind": "open", "text_why": "触及支撑"}
+                    if open_side is None else None)
+
+        @staticmethod
+        def resolve_direction(has_pos, has_cash):
+            return ["long_t"] if (has_pos and has_cash) else []
+
+        @staticmethod
+        def buy_check(avail, cash, price, ratio, today_bought=0):
+            return {"ok": True, "shares": 600, "reason": ""}
+
+        @staticmethod
+        def min_space_pct(amt):
+            return 1.0
+
+    stocks = {"000001": {"price": 10.0}}
+    now = datetime(2026, 12, 26, 9, 40)
+
+    old = t_trade.T_INDEX_DOWN_BLOCK
+    t_trade.T_INDEX_DOWN_BLOCK = 0.3
+    try:
+        # 指数 -0.5% ≤ -0.3% ⇒ 拦（不开仓）
+        scheduler._t_trade_tick(FakeTT, FakeTX, stocks, now, 580)
+        assert opened == []
+        # 指数 -0.1%（不弱）⇒ 放行
+        idx["chg"] = -0.1
+        scheduler._t_trade_tick(FakeTT, FakeTX, stocks, now, 580)
+        assert opened == [("000001", "long_t", 600)]
+        # 指数取不到（None）⇒ fail-open 放行
+        opened.clear()
+        idx["chg"] = None
+        scheduler._t_trade_tick(FakeTT, FakeTX, stocks, now, 580)
+        assert opened == [("000001", "long_t", 600)]
+    finally:
+        t_trade.T_INDEX_DOWN_BLOCK = old
+
+
+# ── 2026-12-26：持仓不再自动做T（watch_codes 只 = 做T池）──────────────────
+
+def test_watch_codes_only_pool_no_auto_holdings(monkeypatch):
+    """★ 2026-12-26（用户：「持仓不再自动做T」）：watch_codes 只 = 做T池（t_watchlist），
+    不再自动并入真实持仓 user_portfolio / 模拟底仓 sim_holdings。"""
+    from app import t_trade_exec as TX
+
+    monkeypatch.setattr(TX, "ensure_tables", lambda: None)
+
+    def fake_fetch(sql, params=None):
+        if "t_watchlist" in sql:
+            return [{"code": "000001"}, {"code": "000002"}]
+        return []
+
+    monkeypatch.setattr(TX.db, "fetch", fake_fetch)
+    # 即使有真实持仓 / 模拟底仓，也不并入监控范围
+    monkeypatch.setattr(TX, "holdings", lambda: {"600000": {"shares": 100}})
+    monkeypatch.setattr(TX, "sim_holdings", lambda: {"300001": {"shares": 100}})
+    assert TX.watch_codes() == {"000001", "000002"}
+
+
+def test_watch_codes_empty_pool_not_backed_by_holdings(monkeypatch):
+    """池为空 ⇒ 监控范围为空（持仓/模拟底仓不再兜底）。"""
+    from app import t_trade_exec as TX
+
+    monkeypatch.setattr(TX, "ensure_tables", lambda: None)
+    monkeypatch.setattr(TX.db, "fetch", lambda sql, params=None: [])
+    monkeypatch.setattr(TX, "holdings", lambda: {"600000": {"shares": 100}})
+    monkeypatch.setattr(TX, "sim_holdings", lambda: {"300001": {"shares": 100}})
+    assert TX.watch_codes() == set()

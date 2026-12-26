@@ -2078,7 +2078,7 @@ def _t_skip_note(code: str, reason: str, day: str) -> None:
 
 
 def _t_trade_watch_codes() -> set:
-    """做T 关注的票（自选 + 持仓）。
+    """做T 关注的票（**= 做T池 `t_watchlist`**；2026-12-26 起不再并入持仓/模拟底仓）。
 
     ⚠️ 实现只有一份：`t_trade_exec.watch_codes()`（API 的 `watch_only` 也用它）。
       两处各写一份会漂移 —— 本项目已多次踩这个坑。
@@ -2111,6 +2111,37 @@ def _t_live_price(code: str) -> float:
     except Exception as e:
         print(f"[t-trade] live price {code} failed: {str(e)[:70]}")
         return 0.0
+
+
+def _t_index_chg(code: str = "sh000300"):
+    """指数**相对今开**的涨跌幅（%，负=跌）；拿不到返回 None —— 做T「大盘盘中走弱闸」的决策值。
+
+    ★★ 2026-12-26（用户：「加上」指数门）：
+      12-04 沪深300 高开 +0.64% 后单边下杀，09:35 已较今开 −0.49%、全天 −1.3~−2%，系统仍连开 9 笔
+      接支撑 ⇒ 9 笔全亏 −239.21。57 笔回测：开仓时 沪深300 相对今开 ≤ −0.3% 的 14 笔仅 1 胜（+6.22），
+      其余 43 笔 27.9% 胜率、净 +190.36。
+    · 取「相对今开」而不是昨收：09:30 起就有值，高开/低开不会把开盘缺口当信号。
+    · 与 `_t_live_price` 同源同纪律：只对**单只指数**发 1 次请求（qt.gtimg.cn，字段 [3]=现价
+      [5]=今开，已实测 sh000300 88 字段）；失败/今开为 0 返回 None ⇒ 调用方 fail-open 不拦。
+    """
+    try:
+        from app import tencent as _t
+        c = str(code or "sh000300")
+        r = _t._session.get(f"https://qt.gtimg.cn/q={c}", timeout=5)
+        try:
+            r.encoding = "gbk"
+        except Exception:  # noqa: except_pass  编码设置失败不影响价格解析
+            pass
+        f = (r.text or "").split("~")
+        if len(f) <= 5:
+            return None
+        price, op = float(f[3] or 0), float(f[5] or 0)
+        if price <= 0 or op <= 0:
+            return None
+        return round((price / op - 1) * 100, 2)
+    except Exception as e:
+        print(f"[t-trade] index chg {code} failed: {str(e)[:70]}")
+        return None
 
 
 def _t_trade_tick(TT, TX, stocks: dict, now, t_min: int) -> None:
@@ -2186,6 +2217,16 @@ def _t_trade_tick(TT, TX, stocks: dict, now, t_min: int) -> None:
     #   ⚠️ **不读 regime / risk_frozen / cooldown** —— 那些是"加新仓"的闸门，
     #   做T 净仓位不变，不该被它们拦住（用户 2026-11-15 明确要求）。
     cash = TT.T_CASH_ASSUMED
+    # ★★ 2026-12-26（用户「加上」指数门）：大盘盘中走弱（指数相对今开跌幅 ≥ 阈值%）不开新T。
+    #   · 只拦「开新」—— ① 已开仓的平仓/止损在上面照常执行；
+    #   · 指数只在**第一个通过的信号**到来时取 1 次（本 tick 内复用），失败 None ⇒ fail-open 不拦。
+    _idx = {"done": False, "v": None}
+
+    def _idx_chg():
+        if not _idx["done"]:
+            _idx["done"] = True
+            _idx["v"] = _t_index_chg(getattr(TT, "T_INDEX_CODE", "sh000300"))
+        return _idx["v"]
 
     for code in sorted(watch):
         p = plans.get(code)
@@ -2209,6 +2250,15 @@ def _t_trade_tick(TT, TX, stocks: dict, now, t_min: int) -> None:
         sig = TT.check_trigger(p, fresh)
         if not sig:
             continue
+        # ★★ 2026-12-26（用户「加上」指数门）：大盘盘中走弱不开新T ——
+        #   指数相对今开跌幅 ≥ `T_INDEX_DOWN_BLOCK`%（默认 0.3）⇒ 跳过并留痕；
+        #   指数取不到（None）⇒ fail-open 不拦。阈值 0 = 关闭。
+        if getattr(TT, "T_INDEX_DOWN_BLOCK", 0) > 0:
+            _chg = _idx_chg()
+            if TT.index_weak(_chg):
+                _t_skip_note(code, ("沪深300 相对今开 %.2f%% ≤ -%.2f%%（大盘盘中走弱 ⇒ 不开新T）"
+                                    % (_chg, TT.T_INDEX_DOWN_BLOCK)), day)
+                continue
         price = fresh
         direction = sig["direction"]
         base = float((holds.get(code) or {}).get("shares") or 0)
