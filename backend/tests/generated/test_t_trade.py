@@ -626,6 +626,10 @@ def test_t_trade_tick_blocks_new_open_after_window_but_still_closes(monkeypatch)
 
     class FakeTX:
         @staticmethod
+        def stale_open_trades(day):
+            return []
+
+        @staticmethod
         def open_trades(day):
             return [{"id": "t1", "code": "000001", "name": "测试", "direction": "long_t"}]
 
@@ -671,3 +675,90 @@ def test_t_trade_tick_blocks_new_open_after_window_but_still_closes(monkeypatch)
         assert closed == [("t1", "closed"), ("t1", "closed")]
     finally:
         t_trade.T_OPEN_LATEST_MIN = old
+
+
+# ── 2026-12-26 复核项 1/2/6/5 ───────────────────────────────────────────────
+
+def test_check_trigger_blocks_open_below_stop_line():
+    """复核项 1：正T 开仓价已在止损线（支撑−0.5×ATR）下方 ⇒ 不开仓（破位不算触及支撑）。"""
+    # _p() 默认 sup=10.0/res=10.5/atr=0.2 ⇒ 止损线 9.9
+    assert t_trade.check_trigger(_p(), 9.89) is None          # 已在止损线下方 ⇒ 拦
+    assert t_trade.check_trigger(_p(), 9.91)["kind"] == "open"  # 止损线上方 ⇒ 正常开
+    # 反T 对称：阻力+0.5×ATR = 10.6
+    assert t_trade.check_trigger(_p(), 10.61) is None
+    assert t_trade.check_trigger(_p(), 10.49)["direction"] == "short_t"
+
+
+def test_min_base_shares_for_turnover_safety_mult():
+    """复核项 6：目标股数按 T_BASE_SAFETY_MULT 放大（默认 1.2 ⇒ 成交额≥6000）。"""
+    old = t_trade.T_BASE_SAFETY_MULT
+    try:
+        t_trade.T_BASE_SAFETY_MULT = 1.2
+        base = t_trade.min_base_shares_for_turnover(10.0, 1 / 3)
+        sh = t_trade.calc_shares("long_t", 10.0, base, base * 10.0, 1 / 3)
+        assert sh * 10.0 >= t_trade.T_MIN_TRADE_AMOUNT * 1.2 - 1e-6
+        t_trade.T_BASE_SAFETY_MULT = 1.0
+        base0 = t_trade.min_base_shares_for_turnover(10.0, 1 / 3)
+        assert base >= base0
+    finally:
+        t_trade.T_BASE_SAFETY_MULT = old
+
+
+def test_t_trade_tick_stale_open_cleanup(monkeypatch):
+    """复核项 2：跨日残留 open 单在盘中首轮用实时价补平（closed + note 标「跨日残留」）。"""
+    from datetime import datetime
+    from app.flash import scheduler
+    from app.flash import wechat
+
+    monkeypatch.setattr(wechat, "notify", lambda *a, **k: None)
+    monkeypatch.setattr(scheduler, "_t_live_price", lambda code: 11.0)
+
+    closed = []
+
+    class FakeTX:
+        @staticmethod
+        def stale_open_trades(day):
+            return [{"id": "old1", "code": "000001", "name": "测试",
+                     "trade_date": "2026-12-25", "direction": "long_t"}]
+
+        @staticmethod
+        def open_trades(day):
+            return []
+
+        @staticmethod
+        def close_trade(tid, price, status="closed", note=""):
+            closed.append((tid, price, status, note))
+            return {"pnl": 1.0, "pnl_pct": 0.1}
+
+    class FakeTT:
+        T_CASH_ASSUMED = 50000
+
+        @staticmethod
+        def open_window_ok(t_min):
+            return False
+
+    scheduler._t_trade_tick(FakeTT, FakeTX, {}, datetime(2026, 12, 26, 9, 31), 571)
+    assert len(closed) == 1
+    tid, px, st, note = closed[0]
+    assert tid == "old1" and px == 11.0 and st == "closed"
+    assert "跨日残留" in note and "2026-12-25" in note
+
+
+def test_history_stats_excludes_t0_invalid(monkeypatch):
+    """复核项 5：`history().stats.trades` 不含 t0_invalid（单列 invalid 计数）。"""
+    from unittest.mock import patch
+    from app import t_trade_exec as TX
+
+    rows = [
+        {"id": "a", "trade_date": "2026-12-01", "code": "000001", "status": "closed",
+         "pnl": 10.0, "pnl_net": 5.0},
+        {"id": "b", "trade_date": "2026-12-01", "code": "000002", "status": "t0_invalid",
+         "pnl": -3.0, "pnl_net": -3.0},
+    ]
+    with patch.object(TX, "ensure_tables"), \
+         patch.object(TX.db, "fetch", return_value=rows):
+        h = TX.history(limit=200)
+    assert h["stats"]["trades"] == 1
+    assert h["stats"]["invalid"] == 1
+    assert h["stats"]["closed"] == 1
+    assert h["stats"]["win"] == 1

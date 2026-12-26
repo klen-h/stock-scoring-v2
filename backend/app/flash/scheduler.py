@@ -2095,7 +2095,7 @@ def _t_live_price(code: str) -> float:
       实测 2026-11-27 尾盘强平：002568 按 15.65 平（真实 14:51 = 16.20，收 16.22）、
       002166 按 5.48 平（真实 5.66）—— 明明上涨的交易日被记成亏损。
       现在每笔开/平仓决策前对该**单只**发 1 次请求（一天几笔，开销可忽略）。
-      失败返回 0（调用方跳过本轮/退回缓存），绝不用过期价交易。
+      失败返回 0（调用方一律跳过本轮，**不复用缓存价**），绝不用过期价交易。
     """
     try:
         from app import tencent as _t
@@ -2118,13 +2118,35 @@ def _t_trade_tick(TT, TX, stocks: dict, now, t_min: int) -> None:
     from app.flash.wechat import notify
     day = now.strftime("%Y-%m-%d")
 
+    # ★★ 2026-12-26（复核项 2）：跨日残留 `open` 清理 —— 正常应 14:50 强平，但若那一轮
+    #   进程重启/异常没跑到，那笔 T 会永远停在 open（`open_trades` 只查当天 ⇒ 永不处理）。
+    #   次日盘中第一轮用实时价补平 + 告警（status=closed，note 写明"跨日残留"）。
+    for tr in TX.stale_open_trades(day):
+        code = str(tr.get("code") or "")
+        price = _t_live_price(code)
+        if price <= 0:
+            continue
+        why = ("跨日残留自动平仓（原交易日 %s 未平，按现价 %.2f 补平）"
+               % (tr.get("trade_date") or "?", price))
+        r = TX.close_trade(tr["id"], price, status="closed", note=why)
+        if not r:
+            continue
+        print(f"[t-trade] stale open closed: {tr.get('id')} @ {price:.2f}")
+        try:
+            notify("coach", "做T 跨日残留平仓", (
+                f"**{tr.get('name')}({code})** 原交易日 {tr.get('trade_date')} 未平，"
+                f"已按现价 {price:.2f} 补平；盈亏 {r['pnl']:+.2f} 元"), force=True)
+        except Exception as e:
+            print(f"[t-trade] stale close push failed: {e}")
+
     # ── ① 已开的T：盯平仓（含尾盘强制平） ──
     for tr in TX.open_trades(day):
         code = str(tr.get("code") or "")
-        q = stocks.get(code) or {}
         # ★★ 2026-11-29：平仓价必须用**实时价** —— `stocks` 快照可能停在几小时前
         #   （实测亏单即此根因，见 _t_live_price docstring）；每笔在手的 T 只 1 次请求。
-        price = _t_live_price(code) or float(q.get("price") or 0)
+        # ★★ 2026-12-26（复核项 3）：实时价拿不到就跳过本轮（60s 后重试），
+        #   **不再回退 stocks 缓存** —— 缓存可能是几小时前的价，与「绝不用过期价交易」矛盾。
+        price = _t_live_price(code)
         if price <= 0:
             continue
         plan = TX.plan_for_trading(tr["code"], day) or {}

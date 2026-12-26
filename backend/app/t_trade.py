@@ -139,12 +139,16 @@ def min_base_shares_for_turnover(price: float, ratio: float,
     amt = float(min_amount if min_amount is not None else T_MIN_TRADE_AMOUNT)
     if not price or price <= 0 or not ratio or ratio <= 0 or amt <= 0:
         return base
-    need_shares = int(math.ceil(amt / (float(price) * 100.0) - 1e-9)) * 100
+    # ★★ 2026-12-26（复核项 6）：目标金额加安全系数（默认 1.2）——
+    #   精确卡 5000 时只比门槛高 3~22%，价格再跌 2.5~4.9% 就重新被金额闸跳过；
+    #   ×1.2 ⇒ 对原门槛有 ~17% 的价格缓冲（T_BASE_SAFETY_MULT=1.0 可关闭）。
+    target = amt * max(1.0, float(T_BASE_SAFETY_MULT))
+    need_shares = int(math.ceil(target / (float(price) * 100.0) - 1e-9)) * 100
     need_base = int(math.ceil(need_shares / float(ratio) / 100.0 - 1e-9)) * 100
     b = max(base, need_base)
     for _ in range(100):        # 实算校验（比例存库精度/浮点取整会把股数少算一手）
         sh = calc_shares("long_t", float(price), b, b * float(price), float(ratio))
-        if sh * float(price) >= amt - 1e-6:
+        if sh * float(price) >= target - 1e-6:
             return b
         b += 100
     return b
@@ -210,12 +214,17 @@ T_MIN_SPACE_PCT = float(os.environ.get("T_MIN_SPACE_PCT") or 1.0)
 #          `底仓×ratio×price ≥ 5000`，否则建完仓也做不了划算的 T；
 #        · 开仓时若实际成交额仍低于下限 ⇒ 跳过（不开注定被佣金吃掉的 100 股小单）。
 #   ② 空间门槛动态化（min_space_pct）：不再固定 1%，改为
-#        `max(T_MIN_SPACE_PCT, 双边费用率 × T_COST_MULT)`（默认 ×3，覆盖成本+留 2 倍利润）。
+#        `max(T_MIN_SPACE_PCT, 双边费用率 × T_COST_MULT)`（默认 ×4，覆盖成本+留 3 倍利润）。
 #        小额单费用率自动把门槛抬高，单笔成交额越大门槛越接近 1%。
 T_MIN_TRADE_AMOUNT = float(os.environ.get("T_MIN_TRADE_AMOUNT") or 5000)
 # 费用率 × T_COST_MULT：5000 元单费用率 0.252% ×4 = 1.01%（与旧 1% 下限相当）；
 # 1390 元单 0.77% ×4 = 3.09%（小额单门槛抬到 3%+，从源头过滤掉「做了给券商打工」的 T）。
 T_COST_MULT = float(os.environ.get("T_COST_MULT") or 4.0)
+# ★★ 2026-12-26（复核项 6）：底仓目标安全系数（默认 1.2）。
+#   精确卡 5000 的目标只比门槛高 3~22%（002390 5130 / 600155 5159 / 002758 5166 /
+#   600199 5256），价格再跌 2.5~4.9% 就会重新被金额闸跳过 ⇒ 目标按 1.2 倍算
+#   （≈ 6000 元，对原门槛留 ~17% 价格缓冲）。设 `T_BASE_SAFETY_MULT=1.0` 关闭。
+T_BASE_SAFETY_MULT = float(os.environ.get("T_BASE_SAFETY_MULT") or 1.2)
 
 # ★★ 2026-12-26（用户：「限制开盘后开新T的时间窗（如仅 09:30-10:30），避开 10:30 后低胜率区间」）：
 #   实盘 57 笔已平：10:30 前 46 笔净 +182.85（净胜率 30.4%），10:30 后 11 笔净 −240.97（净胜率 9.1%）；
@@ -751,33 +760,38 @@ def check_trigger(plan: Dict, price: float, open_side: Optional[str] = None) -> 
 
     【两阶段语义】—— 这是做T 与"一次买入计划"最大的不同：
       · `open_side is None` ⇒ 找**开仓**机会：
-          - 正T：现价跌到支撑（≤ 支撑×1.002）
-          - 反T：现价涨到阻力（≥ 阻力×0.998）
+          - 正T：现价跌到支撑（≤ 支撑×1.002）**且未跌破止损线**（> 支撑−0.5×ATR）
+          - 反T：现价涨到阻力（≥ 阻力×0.998）**且未涨破止损线**（< 阻力+0.5×ATR）
       · `open_side` 已开仓 ⇒ 找**平仓**机会：
           - 正T（先买）⇒ 涨到阻力平掉 / 跌破止损
           - 反T（先卖）⇒ 回落到支撑接回 / 涨破止损（接不回来要认错）
 
     ⚠️ 容差 0.2% 是"贴价"判断：日K 回测里用 `low<=sup` 是理想化的，
       实盘不可能卖在最低点，所以触发用"接近"而非"等于"。
+
+    ★★ 2026-12-26（复核项 1）：开仓加「已在止损线外」下界 —— 原条件只有
+      `price <= sup*(1+tol)` 无下界 ⇒ 开盘破位甚至已在 sup−0.5×ATR 下方也当
+      「触及支撑」开多、随即 1 分钟止损（实测 stopped 有预案 14 笔里 9 笔开仓
+      低于支撑>0.2%、5 笔 ≤ 止损线；closed 23 笔里 0 笔在止损线下）。
     """
     sup, res = plan.get("support"), plan.get("resistance")
     a = plan.get("atr") or 0
     if not (sup and res and price > 0):
         return None
     tol = 0.002
+    stop_buf = a * 0.5      # 止损缓冲：半个 ATR（atr 缺失=0 ⇒ 不设界）
 
     if open_side is None:
-        if price <= sup * (1 + tol):
+        if price <= sup * (1 + tol) and not (stop_buf and price <= sup - stop_buf):
             return {"direction": "long_t", "kind": "open",
                     "text_why": "现价 %.2f 触及支撑 %.2f（%s）" % (
                         price, sup, plan.get("support_type") or "-")}
-        if price >= res * (1 - tol):
+        if price >= res * (1 - tol) and not (stop_buf and price >= res + stop_buf):
             return {"direction": "short_t", "kind": "open",
                     "text_why": "现价 %.2f 触及阻力 %.2f（%s）" % (
                         price, res, plan.get("resistance_type") or "-")}
         return None
 
-    stop_buf = a * 0.5      # 止损缓冲：半个 ATR
     if open_side == "long_t":
         if price >= res * (1 - tol):
             return {"direction": "long_t", "kind": "close",

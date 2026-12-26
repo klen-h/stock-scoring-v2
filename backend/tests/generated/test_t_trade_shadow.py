@@ -49,6 +49,7 @@ def test_refresh_tbuild_plan_expected_dry_run_and_apply():
         calls["upsert"].append((table, data))
         return True
 
+    exp_new = max(300, TT.min_base_shares_for_turnover(9.5, 0.33))
     with patch.object(TX, "ensure_tables"), \
          patch.object(TX.db, "fetch", return_value=plans), \
          patch.object(TX.db, "fetch_one", return_value=None), \
@@ -57,7 +58,7 @@ def test_refresh_tbuild_plan_expected_dry_run_and_apply():
         dry = TX.refresh_tbuild_plan_expected(dry_run=True)
         assert dry["candidates"] == 1 and dry["changed"] == 0
         assert dry["items"][0]["old_shares"] == 300
-        assert dry["items"][0]["new_shares"] == 1900
+        assert dry["items"][0]["new_shares"] == exp_new
         assert not calls["exec"] and not calls["upsert"]
 
         res = TX.refresh_tbuild_plan_expected()
@@ -65,13 +66,35 @@ def test_refresh_tbuild_plan_expected_dry_run_and_apply():
         assert calls["exec"][0][0].startswith("UPDATE user_trade_plans SET expected")
         assert calls["upsert"][0][0] == TX._T_SHADOW_TABLE
         sh = calls["upsert"][0][1]
-        assert sh["old_shares"] == 300 and sh["new_shares"] == 1900
+        assert sh["old_shares"] == 300 and sh["new_shares"] == exp_new
         assert sh["old_expected"] == OLD_TEXT
         assert "单笔 T" in sh["new_expected"]
         # 二次运行：已是新文案（含「单笔 T」且股数一致）⇒ 幂等跳过
         plans[0]["expected"] = sh["new_expected"]
         again = TX.refresh_tbuild_plan_expected()
         assert again["candidates"] == 0 and again["changed"] == 0
+
+
+def test_refresh_preserves_first_old_snapshot_on_reapply():
+    """复核项 6 后二次刷新：`t_base_shadow` 已有首刷记录 ⇒ 保留最初 old_*（300 股/旧文案）。"""
+    refreshed_old = TX._tbuild_expected_text(1900, 9.5, 0.33, 3.88, 0.98)
+    plans = [{"id": "tp_1_603511", "code": "603511", "name": "爱慕股份",
+              "buy_price": 9.5, "plan_type": "t_build", "status": "waiting",
+              "expected": refreshed_old}]
+    up = []
+    with patch.object(TX, "ensure_tables"), \
+         patch.object(TX.db, "fetch", return_value=plans), \
+         patch.object(TX.db, "fetch_one",
+                      return_value={"old_shares": 300, "old_amount": 2850.0,
+                                    "old_expected": OLD_TEXT}), \
+         patch.object(TX.db, "execute", return_value=1), \
+         patch.object(TX.db, "upsert",
+                      side_effect=lambda t, d, conflict_columns=None: up.append(d) or True):
+        r = TX.refresh_tbuild_plan_expected()
+    assert r["changed"] == 1
+    assert up[0]["old_shares"] == 300
+    assert up[0]["old_expected"] == OLD_TEXT
+    assert up[0]["new_shares"] == max(300, TT.min_base_shares_for_turnover(9.5, 0.33))
 
 
 def test_shadow_board_recompute_readonly():

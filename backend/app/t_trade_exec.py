@@ -953,13 +953,29 @@ def refresh_tbuild_plan_expected(dry_run: bool = False) -> Dict:
                 space_mult = float((fp or {}).get("space_atr_mult") or 0)
         new_text = _tbuild_expected_text(new_shares, buy, ratio,
                                         space_pct or 0, space_mult or 0)
+        # ★★ 2026-12-26（复核项 6 之后的二次刷新）：`t_base_shadow` 已有首刷记录时，
+        #   **保留最初的「旧建议」快照**（300 股 / 旧文案），只更新 new_* 与刷新时间 ——
+        #   否则"新旧对照榜"的旧值会被上一次的新值覆盖掉。
+        snap = None
+        try:
+            snap = db.fetch_one(
+                f"SELECT old_shares, old_amount, old_expected FROM {_T_SHADOW_TABLE} "
+                f"WHERE id=%s", (pid,))
+        except Exception as e:
+            print(f"[t-trade] shadow snapshot lookup {pid} failed: {str(e)[:60]}")
+        if snap and snap.get("old_shares") is not None:
+            old_shares = int(snap["old_shares"])
+            old_amount = snap.get("old_amount")
+            old_expected_saved = str(snap.get("old_expected") or old)
+        else:
+            old_amount = round(old_shares * buy, 2) if old_shares else None
+            old_expected_saved = old
         item = {
             "id": pid, "code": c, "name": name, "plan_status": st,
             "buy_price": round(buy, 3), "ratio": round(ratio, 6),
-            "old_shares": old_shares,
-            "old_amount": round(old_shares * buy, 2) if old_shares else None,
+            "old_shares": old_shares, "old_amount": old_amount,
             "new_shares": new_shares, "new_amount": round(new_shares * buy, 2),
-            "old_expected": old, "new_expected": new_text,
+            "old_expected": old_expected_saved, "new_expected": new_text,
         }
         items.append(item)
         if dry_run:
@@ -970,9 +986,9 @@ def refresh_tbuild_plan_expected(dry_run: bool = False) -> Dict:
             db.upsert(_T_SHADOW_TABLE, {
                 "id": pid, "code": c, "name": name, "plan_status": st,
                 "buy_price": round(buy, 3), "ratio": round(ratio, 6),
-                "old_shares": old_shares, "old_amount": item["old_amount"],
+                "old_shares": old_shares, "old_amount": old_amount,
                 "new_shares": new_shares, "new_amount": item["new_amount"],
-                "old_expected": old, "new_expected": new_text,
+                "old_expected": old_expected_saved, "new_expected": new_text,
                 "refreshed_at": ts,
             }, conflict_columns=["id"])
             changed += 1
@@ -1719,6 +1735,20 @@ def open_trades(day: str = None) -> List[Dict]:
     return [dict(r) for r in rows]
 
 
+def stale_open_trades(day: str = None) -> List[Dict]:
+    """★ 2026-12-26（复核项 2）：**跨日残留**的未平 T（`trade_date < day AND status='open'`）。
+
+    正常应 14:50 强平；若那一轮进程重启/异常没跑到，这笔会永远停在 open
+    （`open_trades(day)` 只查当天 ⇒ 永远不会被处理）。调度器盘中第一轮用实时价补平。
+    """
+    ensure_tables()
+    d = str(day or _today())[:10]
+    rows = db.fetch(
+        f"SELECT * FROM {_T_TRADE_TABLE} WHERE status='open' AND trade_date < %s "
+        f"ORDER BY trade_date, open_time", (d,)) or []
+    return [dict(r) for r in rows]
+
+
 def _net_pnl(t: Dict) -> float:
     """一笔T 的**净利**（毛利 − 费用）。
 
@@ -1750,6 +1780,10 @@ def daily_summary(day: str = None) -> Dict:
     trades = [dict(r) for r in rows]
     closed = [t for t in trades if t.get("status") in ("closed", "stopped")]
     opened = [t for t in trades if t.get("status") == "open"]
+    # ★★ 2026-12-26（复核项 5）：`t0_invalid`（T+1 无效历史行）不计入 `trades` 总数，
+    #   单独给 `invalid` 计数 —— 否则"总笔数"对不上「已平 + 未平」。
+    invalid = [t for t in trades if t.get("status") == "t0_invalid"]
+    valid = [t for t in trades if t.get("status") != "t0_invalid"]
     pnl = round(sum(_net_pnl(t) for t in closed), 2)      # ★ 净利（含费用）
     win = sum(1 for t in closed if _net_pnl(t) > 0)
     return {
@@ -1758,7 +1792,8 @@ def daily_summary(day: str = None) -> Dict:
         "open": opened,
         "closed": closed,
         "stats": {
-            "trades": len(trades),
+            "trades": len(valid),
+            "invalid": len(invalid),
             "closed": len(closed),
             "open": len(opened),
             "win": win,
@@ -1803,13 +1838,18 @@ def history(limit: int = 200, day_from: Optional[str] = None) -> Dict:
     trades = [dict(r) for r in rows]
     closed = [t for t in trades if t.get("status") in ("closed", "stopped")]
     opened = [t for t in trades if t.get("status") == "open"]
+    # ★★ 2026-12-26（复核项 5）：`t0_invalid`（历史 T+1 无效行）不计入 `trades` 总数，
+    #   单独给 `invalid` 计数（实测 13 笔，导致页面"70 笔 / 已平 57 · 未平 0"对不上）。
+    invalid = [t for t in trades if t.get("status") == "t0_invalid"]
+    valid = [t for t in trades if t.get("status") != "t0_invalid"]
     pnl = round(sum(_net_pnl(t) for t in closed), 2)      # ★ 净利（含费用）
     win = sum(1 for t in closed if _net_pnl(t) > 0)
     days = len({t.get("trade_date") for t in trades if t.get("trade_date")})
     return {
         "data": trades,
         "stats": {
-            "trades": len(trades),
+            "trades": len(valid),
+            "invalid": len(invalid),
             "closed": len(closed),
             "open": len(opened),
             "win": win,

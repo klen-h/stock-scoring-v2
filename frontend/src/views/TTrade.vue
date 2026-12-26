@@ -503,7 +503,9 @@
           <div class="bg-card border border-border rounded-lg p-3">
             <div class="text-[11px] text-muted">笔数</div>
             <div class="text-lg font-semibold mt-0.5">{{ historyData.stats.trades }}</div>
-            <div class="text-[10px] text-muted">已平 {{ historyData.stats.closed }} · 未平 {{ historyData.stats.open }}</div>
+            <div class="text-[10px] text-muted">
+              已平 {{ historyData.stats.closed }} · 未平 {{ historyData.stats.open }}<template v-if="historyData.stats.invalid"> · 无效 {{ historyData.stats.invalid }}</template>
+            </div>
           </div>
           <div class="bg-card border border-border rounded-lg p-3">
             <div class="text-[11px] text-muted">胜率</div>
