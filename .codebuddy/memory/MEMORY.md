@@ -26,7 +26,9 @@
 - **研究侧三条线全部封闭，结论都是"无预测力"，别重复挖**（§7）：消息面（快讯→题材/行业 3 构造 + 马后炮）、
   资金面（行业净流入）、阶段（题材层不可测 / 行业层 KILL）。
 - `pick_signals` 统一选股台账已建（`app/pick_signals.py`，`GET /api/market/pick-signals/compare`）；
-  表 **0 行**、前端 **0 消费** ⇒ 周一起攒数据，一周后再做界面。
+  **2026-12-26 新增信源 `top50_tbuild`**（评分 Top50×建仓计划影子选票：真实支撑 + `pattern_hit=0`+`vol_ratio≤1.2`；
+  日批任务 `top50_tbuild_shadow` 紧随 stock_facts_wide；**只记账不决策**，收益由 update_shadow 次日开盘
+  T+1/3/5 跟踪；12-25 首记 3 只（002517/300358/600884）；攒 ≥30 交易日再判，模块 `app/top50_tbuild_shadow.py`）。
 - `lidaxiao_comment_sentiment` 已接（跨仓 xiaopage → 本项目），0 行，等每日 21:00 首跑。
 - 评分分市况 H2'/H3 已上线；**H2' 影子期自 2026-10-23**，需前瞻阴跌段 ≥10 才可判（月度自动）。
 - 评分排序权重**不动**（V0/V1/V2 全 KILL，根因在池构造不在权重）。
