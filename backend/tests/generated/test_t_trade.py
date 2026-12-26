@@ -533,3 +533,52 @@ def test_buy_check_does_not_take_regime_or_risk_params():
     for banned in ("regime", "risk_frozen", "cooldown", "cooldown_until",
                    "trade_gate", "position_gate"):
         assert banned not in params, "做T 不该被 %s 拦住" % banned
+
+
+# ── 2026-12-26：改善 1（单笔成交额下限）/ 改善 2（动态空间门槛）──────────────
+
+def test_min_space_pct_dynamic():
+    """空间门槛按「费用 ÷ 预期成交额」动态算：小额单门槛更高，大额单落到 1% 下限。"""
+    # 1390 元单（100 股×13.9）：费用 10.72 → 0.771% ×4 = 3.08%
+    assert t_trade.min_space_pct(1390) == 3.08
+    # 5000 元单：费用 12.60 → 0.252% ×4 = 1.01%
+    assert t_trade.min_space_pct(5000) == 1.01
+    # 未传金额 ⇒ 按 T_MIN_TRADE_AMOUNT 估算
+    assert t_trade.min_space_pct() == t_trade.min_space_pct(t_trade.T_MIN_TRADE_AMOUNT)
+    # 费用率再低也不能低于绝对下限
+    assert t_trade.min_space_pct(1_000_000) >= t_trade.T_MIN_SPACE_PCT
+
+
+def test_min_base_shares_for_turnover_actual_trade_meets_amount():
+    """★ 闭环：按新建议股数建底仓，calc_shares 算出的单笔成交额真的 ≥ 5000。"""
+    for price in (2.7, 4.69, 10.0, 18.71, 39.07):
+        for ratio in (1 / 3, 0.333, 0.25):
+            base = t_trade.min_base_shares_for_turnover(price, ratio)
+            sh = t_trade.calc_shares("long_t", price, base, base * price, ratio)
+            amt = sh * price
+            assert amt >= t_trade.T_MIN_TRADE_AMOUNT - 1e-6, (
+                "price=%.2f ratio=%.3f base=%d ⇒ shares=%d amount=%.0f < %.0f"
+                % (price, ratio, base, sh, amt, t_trade.T_MIN_TRADE_AMOUNT))
+            assert sh >= 100
+
+
+def test_min_base_shares_for_turnover_invalid_inputs():
+    assert t_trade.min_base_shares_for_turnover(0, 1 / 3) == t_trade.min_base_shares(1 / 3)
+    assert t_trade.min_base_shares_for_turnover(10.0, 0) == 0
+
+
+def test_build_plan_uses_dynamic_min_space():
+    """build_plan 门槛随 est_amount 变化：小额预期成交额时空间要求更高。"""
+    bars = _mild(80)          # space=1.6%，ATR 倍数 0.67（临时关掉倍数门槛以走到空间门槛判定）
+    old_atr = t_trade.T_MIN_SPACE_ATR
+    try:
+        t_trade.T_MIN_SPACE_ATR = 0.0
+        big = t_trade.build_plan("000429", "x", bars, est_amount=1_000_000)
+        small = t_trade.build_plan("000429", "x", bars, est_amount=1000)
+    finally:
+        t_trade.T_MIN_SPACE_ATR = old_atr
+    assert big.get("min_space_pct") == t_trade.min_space_pct(1_000_000)
+    assert small.get("min_space_pct") == t_trade.min_space_pct(1000)
+    assert small["min_space_pct"] > big["min_space_pct"]
+    assert big["feasible"] is True          # 1.6% ≥ 1.0% 下限
+    assert small["feasible"] is False       # 1.6% < 3.08% 动态门槛 ⇒ 小额单被挡

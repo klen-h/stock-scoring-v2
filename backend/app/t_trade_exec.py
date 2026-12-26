@@ -858,7 +858,9 @@ def build_plan_row(p: Dict, uid: int = None) -> Dict:
     pid = (exist or {}).get("id") or ("tp_%d_%s" % (int(_t.time() * 1000), c))
 
     ratio = float(p.get("ratio") or 0)
-    suggest_shares = max(300, TT.min_base_shares(ratio))
+    # ★★ 2026-12-26（改善 1）：底仓建议股数要同时满足「≥100 股可做T」和「单笔成交额 ≥
+    #   T_MIN_TRADE_AMOUNT 摊薄固定佣金」（300 股 × 1/3 = 100 股小额单净胜率仅 20.5%）。
+    suggest_shares = max(300, TT.min_base_shares_for_turnover(sup, ratio))
     suggest_cash = round(suggest_shares * sup, 2)
     try:
         db.upsert("user_trade_plans", {

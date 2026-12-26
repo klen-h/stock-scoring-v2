@@ -36,6 +36,7 @@
   两者共享"候选位 + 择优"的算法思想，但**不共用代码**（指数与个股的口径不同）。
 ================================================================================
 """
+import math
 import os
 from typing import Dict, List, Optional
 
@@ -108,6 +109,51 @@ def calc_fee(buy_amount: float, sell_amount: float) -> Dict:
         "total": round(cb + cs + stamp + transfer, 2),
     }
 
+
+def min_space_pct(amount: Optional[float] = None) -> float:
+    """★ 2026-12-26（改善 2）：动态空间门槛（%）= max(固定下限, 费用率 × T_COST_MULT)。
+
+    费用率 = 一次做T（双边同额）的总费用 ÷ 成交额 × 100。
+      · 1390 元单（100 股×13.9）：费用 10.39 元 → 0.75% × 3 = 2.24% ⇒ 小单门槛自动抬高
+      · 5000 元单：费用 12.60 元 → 0.25% × 3 = 0.76% → 仍受 1% 固定下限约束
+    `amount` 未传时按 `T_MIN_TRADE_AMOUNT` 估算（调用方拿不到金额时用默认假设）。
+    """
+    amt = float(amount or T_MIN_TRADE_AMOUNT or 0)
+    floor = float(T_MIN_SPACE_PCT)
+    if amt <= 0:
+        return floor
+    fee_pct = calc_fee(amt, amt)["total"] / amt * 100
+    return round(max(floor, fee_pct * T_COST_MULT), 2)
+
+
+def min_base_shares_for_turnover(price: float, ratio: float,
+                                 min_amount: Optional[float] = None) -> int:
+    """★ 2026-12-26（改善 1）：按「单笔成交额 ≥ T_MIN_TRADE_AMOUNT」反算底仓最小股数。
+
+    单笔成交额 = `calc_shares` 算出的股数 × price（`calc_shares` 向下取整到 100 股）⇒
+      先求所需股数 `ceil(amount/(price×100))×100`，再反推底仓并**用 calc_shares 实算校验**
+      （`1/3` 这类比例在浮点/存库下会少取一手）。
+    与 `min_base_shares(ratio)` 取大，保证「建完仓既做得了 ≥100 股、又摊得薄佣金」。
+    """
+    base = min_base_shares(ratio)
+    amt = float(min_amount if min_amount is not None else T_MIN_TRADE_AMOUNT)
+    if not price or price <= 0 or not ratio or ratio <= 0 or amt <= 0:
+        return base
+    need_shares = int(math.ceil(amt / (float(price) * 100.0) - 1e-9)) * 100
+    need_base = int(math.ceil(need_shares / float(ratio) / 100.0 - 1e-9)) * 100
+    b = max(base, need_base)
+    for _ in range(100):        # 实算校验（比例存库精度/浮点取整会把股数少算一手）
+        sh = calc_shares("long_t", float(price), b, b * float(price), float(ratio))
+        if sh * float(price) >= amt - 1e-6:
+            return b
+        b += 100
+    return b
+
+
+def trade_amount(shares: float, price: float) -> float:
+    """单笔做T 的成交额（元，买入/卖出同额近似）。"""
+    return float(shares or 0) * float(price or 0)
+
 # ★★ 2026-11-16（用户："价格到位，系统自动处理"）：**建仓点命中时自动建模拟底仓**。
 #
 #   【它到底做了什么】建仓计划（`plan_type='t_build'`）的买价被触发时，
@@ -154,6 +200,22 @@ T_MIN_SPACE_ATR = float(os.environ.get("T_MIN_SPACE_ATR") or 0.8)
 # 空间绝对下限（%）。做T 双边成本约 0.1%，再留出利润 ⇒ 低于 1% 的来回不值得动手
 #   （ATR% 0.5% 的股票 space 只有 ~0.4%，扣成本剩 0.3%，却要承担方向风险）。
 T_MIN_SPACE_PCT = float(os.environ.get("T_MIN_SPACE_PCT") or 1.0)
+
+# ★★ 2026-12-26（用户："做T 胜率低下原因" 分析后 "1,2即可"）：
+#   实测 57 笔已平做T：净胜率仅 26.3%（毛利胜率 43.9%），费用合计 577 元吃光 519 元毛利。
+#   根因是「固定每边最低 5 元佣金」对小额单是名义费率的 ~14 倍（100 股均成交 1390 元、
+#   均费用 9.48 元、净胜率仅 20.5%）。两条改善：
+#   ① 单笔成交额下限（T_MIN_TRADE_AMOUNT，默认 5000 元）：
+#        · 反算底仓股数建议（min_base_shares_for_turnover）：底仓要够大到
+#          `底仓×ratio×price ≥ 5000`，否则建完仓也做不了划算的 T；
+#        · 开仓时若实际成交额仍低于下限 ⇒ 跳过（不开注定被佣金吃掉的 100 股小单）。
+#   ② 空间门槛动态化（min_space_pct）：不再固定 1%，改为
+#        `max(T_MIN_SPACE_PCT, 双边费用率 × T_COST_MULT)`（默认 ×3，覆盖成本+留 2 倍利润）。
+#        小额单费用率自动把门槛抬高，单笔成交额越大门槛越接近 1%。
+T_MIN_TRADE_AMOUNT = float(os.environ.get("T_MIN_TRADE_AMOUNT") or 5000)
+# 费用率 × T_COST_MULT：5000 元单费用率 0.252% ×4 = 1.01%（与旧 1% 下限相当）；
+# 1390 元单 0.77% ×4 = 3.09%（小额单门槛抬到 3%+，从源头过滤掉「做了给券商打工」的 T）。
+T_COST_MULT = float(os.environ.get("T_COST_MULT") or 4.0)
 
 # 高波动自动缩量：ATR% ≥ 此值时，仓位比例乘以 SCALE（为未来高波动股铺路）
 T_HIGH_VOL_ATR_PCT = float(os.environ.get("T_HIGH_VOL_ATR_PCT") or 4.0)
@@ -710,13 +772,17 @@ def check_trigger(plan: Dict, price: float, open_side: Optional[str] = None) -> 
 
 def build_plan(code: str, name: str, bars: List[Dict],
                price: Optional[float] = None,
-               ratio: Optional[float] = None) -> Dict:
+               ratio: Optional[float] = None,
+               est_amount: Optional[float] = None) -> Dict:
     """生成一只股票的做T 预案（支撑/阻力 + 可行性 + 建议仓位）。
 
     `feasible=True` 的三个条件（缺一不可）：
       1. 支撑、阻力都找到了；
       2. 空间 ≥ `T_MIN_SPACE_ATR × ATR`（日内振幅盖不过一个 ATR，做T 没肉）；
       3. 空间百分比 ≥ `2 × T_MIN_DIST_PCT`（否则买在支撑、卖在阻力还不够覆盖门槛）。
+    ★ 2026-12-26（改善 2）：第 3 条门槛由固定 1% → `min_space_pct(est_amount)`
+      （费用 ÷ 预期成交额 × T_COST_MULT，下限 T_MIN_SPACE_PCT）。
+      `est_amount` 为预期单笔成交额（元），不传按 T_MIN_TRADE_AMOUNT 估算。
     """
     lv = compute_levels(bars, price)
     a, px = lv["atr"], lv["price"]
@@ -752,9 +818,12 @@ def build_plan(code: str, name: str, bars: List[Dict],
         return plan
     # ★ 绝对下限：倍数门槛会被 `ATR×m` 候选"自我满足"（space≈1×ATR 恒 ≥0.8×ATR），
     #   所以必须再卡一道百分比 —— 这一条才是"扣完成本还剩多少"的真正判据。
-    if space_pct < T_MIN_SPACE_PCT:
-        plan["reason"] = ("空间 %.2f%% < %.1f%% ⇒ 扣掉成本后太薄，不值得为这点差价"
-                          "承担方向风险" % (space_pct, T_MIN_SPACE_PCT))
+    # ★★ 2026-12-26（改善 2）：门槛动态化 = 费用率 × 成本倍数（下限 T_MIN_SPACE_PCT）。
+    _need_space = min_space_pct(est_amount)
+    plan["min_space_pct"] = _need_space
+    if space_pct < _need_space:
+        plan["reason"] = ("空间 %.2f%% < %.2f%%（费用率×%.1f 的动态门槛） ⇒ 扣掉成本后太薄，"
+                          "不值得为这点差价承担方向风险" % (space_pct, _need_space, T_COST_MULT))
         return plan
 
     plan["feasible"] = True

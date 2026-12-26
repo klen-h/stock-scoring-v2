@@ -1793,7 +1793,8 @@ def _plan_auto_build(p: dict, price: float, day: str) -> dict:
         ratio = float(pp.get("ratio") or ratio)
     except Exception as e:
         print(f"[plan-trigger] auto_build ratio {code} failed: {str(e)[:60]}")
-    shares = max(300, TT.min_base_shares(ratio))
+    # ★★ 2026-12-26（改善 1）：建模拟底仓也要够大到摊薄固定佣金（单笔成交额 ≥ 5000 元）
+    shares = max(300, TT.min_base_shares_for_turnover(price, ratio))
     r = TX.auto_build(code, p.get("name") or code, price, shares,
                       plan_id=str(p.get("id") or ""),
                       note="建仓点触发自动建（模拟）", day=day)
@@ -2213,6 +2214,22 @@ def _t_trade_tick(TT, TX, stocks: dict, now, t_min: int) -> None:
             if shares <= 0:
                 _t_skip_note(code, "反T 可卖数量不足 100 股（底仓不足或今日已买入）", day)
                 continue
+        # ★★ 2026-12-26（改善 1）：单笔成交额下限 —— 低于 T_MIN_TRADE_AMOUNT 不做
+        #   （实测 44/57 笔 100 股单均成交额 1390 元、均费用 9.48 元，净胜率仅 20.5%）
+        _amt = float(shares) * price
+        if TT.T_MIN_TRADE_AMOUNT > 0 and _amt < TT.T_MIN_TRADE_AMOUNT:
+            _need_base = TT.min_base_shares_for_turnover(price, ratio)
+            _t_skip_note(code, ("单笔成交额 %.0f 元 < 最低 %.0f 元（固定佣金摊薄不够；"
+                                "把底仓加到 ≥ %d 股再做T）"
+                                % (_amt, TT.T_MIN_TRADE_AMOUNT, _need_base)), day)
+            continue
+        # ★★ 2026-12-26（改善 2）：空间门槛动态化 —— 费用率 × T_COST_MULT（小额单门槛更高）
+        _need_space = TT.min_space_pct(_amt)
+        _sp = float(p.get("space_pct") or 0)
+        if _sp and _sp < _need_space:
+            _t_skip_note(code, ("空间 %.2f%% < 动态门槛 %.2f%%（成交额 %.0f 元的费用率 ×%.1f）"
+                                % (_sp, _need_space, _amt, TT.T_COST_MULT)), day)
+            continue
         r = TX.open_trade(code, p.get("name") or "", direction, price, shares,
                           ratio, note=sig["text_why"], day=day)
         if not r:

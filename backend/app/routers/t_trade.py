@@ -302,7 +302,7 @@ def add_sim(payload: dict = Body(...),
             ratio = float((TX.load_plan(code) or {}).get("ratio") or ratio)
         except Exception as e:
             print(f"[t-trade] add_sim ratio {code} failed: {str(e)[:60]}")
-        shares = max(300, TT.min_base_shares(ratio))
+        shares = max(300, TT.min_base_shares_for_turnover(price, ratio))
     r = TX.auto_build(code, payload.get("name") or code, price, shares,
                       note="手动建立模拟底仓")
     if not r:
