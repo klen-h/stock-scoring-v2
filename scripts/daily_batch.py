@@ -2344,6 +2344,26 @@ def task_contradiction():
     return f"{scan_txt} ｜ {rep}"
 
 
+def task_top50_tbuild_shadow():
+    """评分 Top50 × 建仓计划「影子选票」→ pick_signals 只记账（2026-12-26 用户确认）。
+
+    ★ 回测依据（当日 daily 两轮）：Top50∩真实支撑 T+5 胜率 43.2%→53.2%，
+      再叠加 `pattern_hit=0`+`vol_ratio≤1.2`（缩量+无警示形态）→ 48 笔 64.6%/+1.39%。
+    ⚠️ in-sample（45 日防御市况）⇒ **只写台账，不建计划/不建仓/不进任何决策链**；
+      收益由日批 `pick_signals.update_shadow`（次日开盘 T+1/3/5）自动跟踪。
+    ★ 排在 stock_facts_wide 之后：消费 ranking_live 当日榜单 + facts 的
+      pattern_hit/vol_ratio；数据错位（榜单日≠K线日）⇒ 整体跳过并写明原因。
+    """
+    from app.top50_tbuild_shadow import run
+    r = run()
+    if not r.get("ok"):
+        return f"Top50建仓影子: 跳过（{r.get('skipped') or r.get('error')}）"
+    drop = r.get("drop") or {}
+    drop_s = " ".join(f"{k}={v}" for k, v in drop.items() if v)
+    return (f"Top50建仓影子: 记账 {r.get('recorded')}/{r.get('top50')}"
+            + (f"（闸外 {drop_s}）" if drop_s else ""))
+
+
 TASKS = {
     "backfill": (task_backfill, "回测价格回填（近5日必补）"),
     # ★★ 2026-11-04：老缺口回填独立成任务、**排日批最后**（慢但不阻塞下游）
@@ -2450,6 +2470,8 @@ TASKS = {
     #   依赖 mainforce_state（资金面第 5 因子 flow5）与全市场行情缓存。
     "rank_live": (task_rank_live, "全量精算榜单（后端榜直接读）"),
     "stock_facts_wide": (task_stock_facts_wide, "选股事实宽表（选股工作台底座）"),
+    # ★ 2026-12-26：Top50×建仓计划影子选票（pick_signals 只记账；依赖 rank_live+facts 当日产物）
+    "top50_tbuild_shadow": (task_top50_tbuild_shadow, "Top50建仓影子选票（只记账不决策）"),
     # ★ 2026-10-19 新增：过滤版 Top50 落平行表（ranking_history_sector）——
     #   必须紧跟 rank_live（才能从 ~1000 行里"排除后递补满员"）；原表一字不动。
     "sector_linkage": (task_sector_linkage_snapshot, "板块联动过滤榜（平行表，原榜不动）"),
@@ -2624,6 +2646,8 @@ DEFAULT_ORDER = ["backfill",
                  "data_hygiene",
                  # ★ 2026-10-26：选股事实宽表（选股工作台数据底座——读当日全部产物表合成，零外呼）
     "stock_facts_wide",
+                 # ★ 2026-12-26：Top50×建仓计划影子选票（pick_signals 只记账；紧随 facts）
+                 "top50_tbuild_shadow",
                 # ★★ 2026-12-15 修正：候选池盯盘同步**不能只排在 topic_rotation 之后** ——
                 #   `rotation_candidates.constituents(day)` 读 `stock_facts_wide` 当日的
                 #   chg_pct/phase。12-14 实测：watch_rotation 19:35 跑，stock_facts_wide
