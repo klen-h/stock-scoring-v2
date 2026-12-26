@@ -9,6 +9,7 @@ URL 前缀 /api/t-trade（JWT 保护）：
   GET  /api/t-trade/plan?code=000048              → 单只预案（库里有读库，没有则实时算）
   GET  /api/t-trade/explain?code=000048           → 实时解释"为什么能做/不能做"
   GET  /api/t-trade/summary?date=                 → 当日汇总（预案 + 未平 + 已平 + 盈亏）
+  GET  /api/t-trade/shadow                        → 底仓口径影子榜（新旧对照 + 历史重算）
   POST /api/t-trade/scan                          → 手动补跑全市场扫描（后台任务）
 
 【数据流（理解这个才能看懂接口）】
@@ -451,3 +452,11 @@ def trigger_scan(background: BackgroundTasks, date: str = None,
     """
     background.add_task(TX.scan_market, date, 120, 200, True)
     return {"success": True, "note": "后台扫描已启动（约 1~2 分钟），完成后预案自动落库"}
+
+
+@router.get("/shadow")
+def get_shadow(user: dict = Depends(get_current_user)):
+    """底仓口径影子榜（只读）：① 建仓计划「旧建议 → 新建议(≥5000 元)」对照；
+    ② 历史按新口径重算的影子盈亏（不改历史数据）。
+    """
+    return TX.shadow_board()

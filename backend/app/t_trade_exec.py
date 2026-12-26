@@ -22,6 +22,7 @@
 """
 import json
 import os
+import re
 from typing import Dict, List, Optional
 
 from app.database import db
@@ -56,6 +57,12 @@ _T_POOL_TABLE = "t_watchlist"
 #     而 `user_portfolio` 是用户手工维护的真实持仓（且无 source 列可区分），
 #     自动写入会让人误以为真的买了 ⇒ 只能建在独立的模拟层。
 _T_SIM_TABLE = "t_sim_positions"
+# ★★ 2026-12-26（用户：「刷新掉，但是做个影子榜，而且我能在页面上看到」）：
+#   底仓建议「新旧对照影子榜」——刷新 user_trade_plans.expected 前把旧文案/旧股数
+#   快照落库，页面才能看到「旧建议(300 股) vs 新建议(≥5000 元口径)」。
+#   ⚠️ 只记录"刷新动作"；历史 t_sim_positions / t_trades **一律不改**，
+#      "历史按新口径重算" 在 `shadow_board()` 里只读实时算。
+_T_SHADOW_TABLE = "t_base_shadow"
 _ready = False
 
 
@@ -248,6 +255,23 @@ def ensure_tables() -> None:
                        f"AND updated_at IS NOT NULL")
         except Exception as e:
             print(f"[t-trade] backfill closed_at failed: {str(e)[:90]}")
+        # ★★ 2026-12-26：底仓建议新旧对照影子表（`refresh_tbuild_plan_expected` 写入）
+        db.execute(f"""
+            CREATE TABLE IF NOT EXISTS {_T_SHADOW_TABLE} (
+                id TEXT PRIMARY KEY,
+                code TEXT NOT NULL,
+                name TEXT DEFAULT '',
+                plan_status TEXT DEFAULT '',
+                buy_price REAL,
+                ratio REAL,
+                old_shares INTEGER,
+                old_amount REAL,
+                new_shares INTEGER,
+                new_amount REAL,
+                old_expected TEXT,
+                new_expected TEXT,
+                refreshed_at TEXT
+            )""")
         _ready = True
     except Exception as e:
         # 吞异常必须可见（GUARDRAILS #11）
@@ -828,6 +852,270 @@ AUTO_PLAN_MAX_DIST = float(os.environ.get("T_AUTO_PLAN_MAX_DIST") or 5.0)
 _REAL_SUPPORT_KINDS = ("前低", "近20日最低", "MA20", "MA60", "整数位")
 
 
+# ══════════════════════════════════════════════════════════════════════════
+#  底仓建仓建议文案（新口径 ≥5000 元）+ 新旧对照刷新 + 影子榜（2026-12-26）
+# ══════════════════════════════════════════════════════════════════════════
+# 背景：改善 1（`T_MIN_TRADE_AMOUNT=5000`）上线前建的 `t_build` 计划，其
+#   `expected` 文案还是「建议买 300 股（约 900 元）…」。实际触发建仓时
+#   `_plan_auto_build` 已按新逻辑算股数（不会真的建 300 股），但页面展示的是旧文案。
+#   用户：「刷新掉，但是做个影子榜，而且我能在页面上看到」：
+#     ① 把 waiting / holding 的 t_build 计划文案刷成新口径（`refresh_tbuild_plan_expected`）；
+#     ② 刷新前把旧→新对照快照存入 `t_base_shadow`（`shadow_board` 读它出「新旧对照榜」）；
+#     ③ 「历史重算影子榜」只读重算已平仓底仓 / 已平做T，**绝不改历史数据**。
+_TBUILD_EXPECT_RE = {
+    "shares": re.compile(r"建议买\s*(\d+)\s*股"),
+    "amount": re.compile(r"约\s*([\d.]+)\s*元"),
+    "space_pct": re.compile(r"空间\s*([\d.]+)%"),
+    "space_mult": re.compile(r"([\d.]+)×ATR"),
+    "ratio_pct": re.compile(r"仓位比例\s*(\d+)%"),
+}
+
+
+def _parse_tbuild_expected(txt: str) -> Dict:
+    """从 `expected` 文案里抠出建议股数/金额/空间/ATR 倍数/仓位比例（解析失败 = None）。"""
+    s = str(txt or "")
+    out: Dict[str, Optional[float]] = {}
+    for k, rx in _TBUILD_EXPECT_RE.items():
+        m = rx.search(s)
+        out[k] = float(m.group(1)) if m else None
+    return out
+
+
+def _tbuild_expected_text(shares: int, price: float, ratio: float,
+                          space_pct: float, space_mult: float) -> str:
+    """新口径建仓建议文案（单一口径：`min_base_shares_for_turnover` 的 ≥5000 元）。"""
+    from app import t_trade as TT
+    sh = int(shares or 0)
+    px = float(price or 0)
+    r = float(ratio or TT.T_RATIO_DEFAULT)
+    t_sh = int(TT.calc_shares("long_t", px, sh, sh * px, r)) if px > 0 and sh > 0 else 0
+    return (
+        "建议买 %d 股（约 %.0f 元），空间 %.2f%%（%.2f×ATR）；仓位比例 %.0f%%，"
+        "单笔 T 约 %d 股 / %.0f 元（需 ≥%.0f 元）"
+        % (sh, sh * px, float(space_pct or 0), float(space_mult or 0), r * 100,
+           t_sh, t_sh * px, TT.T_MIN_TRADE_AMOUNT)
+    )
+
+
+def refresh_tbuild_plan_expected(dry_run: bool = False) -> Dict:
+    """把 `t_build` 且 `waiting/holding` 的建仓计划 `expected` 刷到新口径（≥5000 元）。
+
+    - 幂等：`new_shares == old_shares` 且已是新文案（含「单笔 T」）⇒ 跳过（二次运行零改动）。
+    - 旧→新对照写入 `t_base_shadow`（主键 = plan id）；`dry_run=True` 只预览不写库。
+    - ratio 取旧文案里的「仓位比例 NN%」，缺失回退最新 feasible 预案 ratio / 默认 1/3。
+    """
+    from app import t_trade as TT
+    ensure_tables()
+    rows = db.fetch(
+        "SELECT id, code, name, buy_price, plan_type, status, expected "
+        "FROM user_trade_plans WHERE plan_type='t_build' "
+        "AND status IN ('waiting','holding') ORDER BY status, code", ()) or []
+    items: List[Dict] = []
+    changed = 0
+    ts = _now()
+    for r in rows:
+        pid = str(r.get("id") or "")
+        c = str(r.get("code") or "")
+        name = str(r.get("name") or "")
+        st = str(r.get("status") or "")
+        buy = float(r.get("buy_price") or 0)
+        if not pid or buy <= 0:
+            continue
+        old = str(r.get("expected") or "")
+        parsed = _parse_tbuild_expected(old)
+        ratio = (parsed.get("ratio_pct") or 0) / 100.0
+        if ratio <= 0:
+            try:
+                fp = db.fetch_one(
+                    "SELECT ratio FROM t_plans WHERE code=%s AND feasible=1 "
+                    "ORDER BY plan_date DESC LIMIT 1", (c,))
+                ratio = float((fp or {}).get("ratio") or TT.T_RATIO_DEFAULT)
+            except Exception as e:
+                print(f"[t-trade] refresh plan ratio {c} failed: {str(e)[:60]}")
+                ratio = TT.T_RATIO_DEFAULT
+        new_shares = max(300, TT.min_base_shares_for_turnover(buy, ratio))
+        old_shares = int(parsed["shares"]) if parsed.get("shares") else None
+        if old_shares == new_shares and "单笔 T" in old:
+            continue                       # 已是新口径（幂等）
+        space_pct = parsed.get("space_pct")
+        space_mult = parsed.get("space_mult")
+        if space_pct is None or space_mult is None:
+            try:
+                fp = db.fetch_one(
+                    "SELECT space_pct, space_atr_mult FROM t_plans "
+                    "WHERE code=%s ORDER BY plan_date DESC LIMIT 1", (c,))
+            except Exception as e:
+                print(f"[t-trade] refresh plan space {c} failed: {str(e)[:60]}")
+                fp = {}
+            if space_pct is None:
+                space_pct = float((fp or {}).get("space_pct") or 0)
+            if space_mult is None:
+                space_mult = float((fp or {}).get("space_atr_mult") or 0)
+        new_text = _tbuild_expected_text(new_shares, buy, ratio,
+                                        space_pct or 0, space_mult or 0)
+        item = {
+            "id": pid, "code": c, "name": name, "plan_status": st,
+            "buy_price": round(buy, 3), "ratio": round(ratio, 6),
+            "old_shares": old_shares,
+            "old_amount": round(old_shares * buy, 2) if old_shares else None,
+            "new_shares": new_shares, "new_amount": round(new_shares * buy, 2),
+            "old_expected": old, "new_expected": new_text,
+        }
+        items.append(item)
+        if dry_run:
+            continue
+        try:
+            db.execute("UPDATE user_trade_plans SET expected=%s WHERE id=%s",
+                       (new_text, pid))
+            db.upsert(_T_SHADOW_TABLE, {
+                "id": pid, "code": c, "name": name, "plan_status": st,
+                "buy_price": round(buy, 3), "ratio": round(ratio, 6),
+                "old_shares": old_shares, "old_amount": item["old_amount"],
+                "new_shares": new_shares, "new_amount": item["new_amount"],
+                "old_expected": old, "new_expected": new_text,
+                "refreshed_at": ts,
+            }, conflict_columns=["id"])
+            changed += 1
+        except Exception as e:
+            print(f"[t-trade] refresh plan {c} failed: {str(e)[:80]}")
+    return {"ok": True, "dry_run": bool(dry_run), "candidates": len(items),
+            "changed": changed, "items": items}
+
+
+def shadow_board() -> Dict:
+    """底仓口径影子榜（只读）：
+
+    ① `plan_compare`：`t_base_shadow` 里「旧建议(300 股) → 新建议(≥5000 元)」对照；
+    ② `history.base`：65 条已平模拟底仓 —— 假设建仓时按新口径股数，按同比例放大的
+       「影子盈亏」（**不改原表**；ratio 从原计划文案解析，缺失用 1/3）；
+    ③ `history.t`：57 笔已平做T —— 按新规则（金额 ≥ T_MIN_TRADE_AMOUNT + 开仓
+       时刻 < T_OPEN_LATEST_MIN）过滤后的「影子净值」；只读重算，不动历史。
+    """
+    from app import t_trade as TT
+    ensure_tables()
+
+    plan_items = [dict(r) for r in (
+        db.fetch(f"SELECT * FROM {_T_SHADOW_TABLE} ORDER BY plan_status, code", ()) or [])]
+
+    # ── 历史重算：已平仓模拟底仓 ──
+    rmap: Dict[str, float] = {}
+    try:
+        for x in (db.fetch("SELECT id, expected FROM user_trade_plans", ()) or []):
+            m = re.search(r"仓位比例\s*(\d+)\s*%", str(x.get("expected") or ""))
+            if m:
+                rmap[str(x.get("id"))] = int(m.group(1)) / 100.0
+    except Exception as e:
+        print(f"[t-trade] shadow ratio map failed: {str(e)[:70]}")
+    closed = db.fetch(
+        "SELECT code, name, shares, cost, open_date, close_date, close_price, "
+        "pnl, pnl_pct, close_reason, plan_id FROM t_sim_positions "
+        "WHERE status='closed' ORDER BY close_date, code", ()) or []
+    base_items: List[Dict] = []
+    old_pnl = shadow_pnl = 0.0
+    old_sh_total = shadow_sh_total = 0
+    for r in closed:
+        cost = float(r.get("cost") or 0)
+        sh = int(r.get("shares") or 0)
+        pnl = float(r.get("pnl") or 0)
+        ratio = rmap.get(str(r.get("plan_id") or "")) or TT.T_RATIO_DEFAULT
+        new_sh = max(300, TT.min_base_shares_for_turnover(cost, ratio)) if cost > 0 else sh
+        spnl = round(pnl * new_sh / sh, 2) if sh > 0 else pnl
+        old_pnl += pnl
+        shadow_pnl += spnl
+        old_sh_total += sh
+        shadow_sh_total += new_sh
+        base_items.append({
+            "code": str(r.get("code") or ""), "name": r.get("name") or "",
+            "open_date": r.get("open_date"), "close_date": r.get("close_date"),
+            "close_reason": r.get("close_reason"),
+            "cost": cost, "shares": sh, "shadow_shares": new_sh,
+            "ratio": round(ratio, 4),
+            "pnl": round(pnl, 2), "shadow_pnl": spnl,
+            "pnl_pct": r.get("pnl_pct"),
+        })
+
+    # ── 历史重算：已平做T（新规则过滤） ──
+    trades = db.fetch(
+        "SELECT id, trade_date, code, name, direction, open_price, open_shares, "
+        "open_time, close_time, pnl, pnl_net, status FROM t_trades "
+        "WHERE status IN ('closed','stopped') ORDER BY trade_date, open_time", ()) or []
+    t_items: List[Dict] = []
+    old_t_net = kept_net = drop_amt_net = drop_time_net = 0.0
+    kept_n = drop_amt_n = drop_time_n = 0
+    for r in trades:
+        rd = dict(r)
+        net = _net_pnl(rd)
+        amt = float(r.get("open_shares") or 0) * float(r.get("open_price") or 0)
+        tstr = str(r.get("open_time") or "")
+        tmin = (int(tstr[11:13]) * 60 + int(tstr[14:16])
+                if len(tstr) >= 16 and ":" in tstr[11:16] else 0)
+        reason = ""
+        if amt < TT.T_MIN_TRADE_AMOUNT:
+            reason = "单笔 %.0f 元 < %.0f" % (amt, TT.T_MIN_TRADE_AMOUNT)
+        elif TT.T_OPEN_LATEST_MIN and tmin >= TT.T_OPEN_LATEST_MIN:
+            reason = "开仓 %s 晚于 %02d:%02d" % (
+                tstr[11:16], TT.T_OPEN_LATEST_MIN // 60, TT.T_OPEN_LATEST_MIN % 60)
+        ok = not reason
+        old_t_net += net
+        if ok:
+            kept_n += 1
+            kept_net += net
+        elif amt < TT.T_MIN_TRADE_AMOUNT:
+            drop_amt_n += 1
+            drop_amt_net += net
+        else:
+            drop_time_n += 1
+            drop_time_net += net
+        t_items.append({
+            "trade_date": r.get("trade_date"), "code": str(r.get("code") or ""),
+            "name": r.get("name") or "", "direction": r.get("direction"),
+            "open_price": r.get("open_price"), "open_shares": r.get("open_shares"),
+            "amount": round(amt, 2), "open_time": tstr,
+            "net": round(net, 2), "status": r.get("status"),
+            "pass": ok, "reason": reason,
+        })
+
+    latest = TT.T_OPEN_LATEST_MIN
+    return {
+        "ok": True,
+        "rules": {
+            "min_trade_amount": TT.T_MIN_TRADE_AMOUNT,
+            "open_latest_min": latest,
+            "open_latest_label": ("%02d:%02d" % (latest // 60, latest % 60)) if latest else "不限",
+        },
+        "plan_compare": {
+            "n": len(plan_items),
+            "old_amount_total": round(sum(float(x.get("old_amount") or 0) for x in plan_items), 2),
+            "new_amount_total": round(sum(float(x.get("new_amount") or 0) for x in plan_items), 2),
+            "items": plan_items,
+        },
+        "history": {
+            "base": {
+                "n": len(base_items),
+                "old_shares_total": old_sh_total,
+                "shadow_shares_total": shadow_sh_total,
+                "old_pnl": round(old_pnl, 2),
+                "shadow_pnl": round(shadow_pnl, 2),
+                "items": base_items,
+            },
+            "t": {
+                "n": len(t_items),
+                "old_net": round(old_t_net, 2),
+                "kept_n": kept_n, "kept_net": round(kept_net, 2),
+                "dropped_amt_n": drop_amt_n,
+                "dropped_amt_net": round(drop_amt_net, 2),
+                "dropped_time_n": drop_time_n,
+                "dropped_time_net": round(drop_time_net, 2),
+                "items": t_items,
+            },
+        },
+        "note": ("影子榜只读重算，不改任何历史数据（t_sim_positions / t_trades 原样保留）。"
+                 "底仓影子 = 假设当时按新口径股数建仓（盈亏同比例放大）；"
+                 "做T 影子 = 按新规则（单笔≥5000 元 + 开新T 截止时间）过滤后的结果。"
+                 "历史 7 笔缺 fee 的旧记录仍按毛利口径计。"),
+    }
+
+
 def build_plan_row(p: Dict, uid: int = None) -> Dict:
     """由一条预案生成/更新「底仓建仓点」交易计划（**幂等**）。
 
@@ -868,12 +1156,10 @@ def build_plan_row(p: Dict, uid: int = None) -> Dict:
             "buy_price": sup, "stop_loss": stop, "target": res,
             "reason": "做T 底仓建仓点：支撑 %.2f（%s）；建完仓才能做T"
                       % (sup, p.get("support_type") or "-"),
-            "expected": "建议买 %d 股（约 %.0f 元），空间 %.2f%%（%.2f×ATR）；"
-                        "仓位比例 %.0f%%，少于 %d 股则不足 100 股，做不了 T"
-                        % (suggest_shares, suggest_cash,
-                           float(p.get("space_pct") or 0),
-                           float(p.get("space_atr_mult") or 0),
-                           ratio * 100, suggest_shares),
+            "expected": _tbuild_expected_text(
+                suggest_shares, sup, ratio,
+                float(p.get("space_pct") or 0),
+                float(p.get("space_atr_mult") or 0)),
             # `plan_type='t_build'` 是 `trade_plan_trigger_loop` 识别
             # "命中买点要自动建模拟底仓"的契约（不要改成中文匹配）
             "status": "waiting", "plan_type": "t_build", "user_id": u,

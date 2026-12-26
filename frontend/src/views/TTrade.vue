@@ -595,6 +595,184 @@
       </div>
     </div>
 
+    <!-- ── ⑥ 影子榜（只读）：底仓口径新旧对照 + 历史按新口径重算 ── -->
+    <div v-show="tab === 'shadow'" class="space-y-2">
+      <div class="text-[11px] text-muted bg-card border border-border rounded-lg px-3 py-2 leading-relaxed">
+        影子榜：<b class="text-gray-200">只读重算，不改任何历史数据</b>。
+        新口径 = 单笔做T成交额 ≥ {{ shadowRules.min_trade_amount || 5000 }} 元、开新T 截止 {{ shadowRules.open_latest_label || '10:30' }}。
+        ① 建仓计划「旧建议 → 新建议」对照（刷新前快照）；② 历史已平做T 按新规则过滤的影子净值；③ 历史已平模拟底仓按新口径股数放大的影子盈亏。
+      </div>
+      <div v-if="shadowBusy"
+           class="bg-card border border-border rounded-lg p-6 text-center text-[11px] text-muted">
+        加载中…
+      </div>
+      <template v-else-if="shadowData">
+        <!-- ① 新旧对照榜 -->
+        <div class="bg-card border border-border rounded-lg p-3 space-y-2">
+          <div class="flex items-center justify-between flex-wrap gap-2">
+            <div class="text-xs font-semibold">
+              ① 建仓计划 · 新旧对照榜
+              <span class="text-muted font-normal">({{ shadowData.plan_compare.n }} 条)</span>
+            </div>
+            <div class="text-[11px] text-muted">
+              旧建议合计 {{ Number(shadowData.plan_compare.old_amount_total || 0).toFixed(0) }} 元
+              → 新建议合计 {{ Number(shadowData.plan_compare.new_amount_total || 0).toFixed(0) }} 元
+            </div>
+          </div>
+          <div v-if="!shadowData.plan_compare.items.length"
+               class="text-[11px] text-muted py-3 text-center">还没有刷新记录。</div>
+          <div v-else class="overflow-x-auto">
+            <table class="w-full text-xs">
+              <thead class="text-muted border-b border-border">
+                <tr>
+                  <th class="text-left px-2 py-1">股票</th>
+                  <th class="text-left px-2 py-1">计划状态</th>
+                  <th class="text-right px-2 py-1">买点价</th>
+                  <th class="text-right px-2 py-1">仓位比例</th>
+                  <th class="text-right px-2 py-1">旧建议</th>
+                  <th class="text-right px-2 py-1">新建议</th>
+                  <th class="text-left px-2 py-1">刷新时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="x in shadowData.plan_compare.items" :key="x.id" class="border-b border-border/50">
+                  <td class="px-2 py-1"><StockName :code="x.code" :name="x.name" /></td>
+                  <td class="px-2 py-1">{{ x.plan_status === 'waiting' ? '等待触发' : (x.plan_status === 'holding' ? '持仓中' : x.plan_status) }}</td>
+                  <td class="px-2 py-1 text-right font-mono">{{ fmt(x.buy_price) }}</td>
+                  <td class="px-2 py-1 text-right font-mono">{{ x.ratio == null ? '—' : Math.round(Number(x.ratio) * 100) + '%' }}</td>
+                  <td class="px-2 py-1 text-right font-mono text-muted">
+                    {{ x.old_shares == null ? '—' : x.old_shares + ' 股' }}
+                    <span v-if="x.old_amount != null"> / {{ Number(x.old_amount).toFixed(0) }} 元</span>
+                  </td>
+                  <td class="px-2 py-1 text-right font-mono text-accent">
+                    {{ x.new_shares }} 股 / {{ Number(x.new_amount).toFixed(0) }} 元
+                  </td>
+                  <td class="px-2 py-1 text-muted font-mono">{{ String(x.refreshed_at || '').slice(5, 16) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ② 历史做T · 新口径影子榜 -->
+        <div class="bg-card border border-border rounded-lg p-3 space-y-2">
+          <div class="text-xs font-semibold">
+            ② 历史做T · 新口径影子榜
+            <span class="text-muted font-normal">
+              (原口径 {{ shadowData.history.t.n }} 笔 / 净 {{ fmtSigned(shadowData.history.t.old_net) }} 元
+              → 新口径保留 {{ shadowData.history.t.kept_n }} 笔 / 净 {{ fmtSigned(shadowData.history.t.kept_net) }} 元)
+            </span>
+          </div>
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
+            <div class="border border-border rounded p-2">
+              <div class="text-[10px] text-muted">原口径（{{ shadowData.history.t.n }} 笔）</div>
+              <div class="text-base font-mono" :class="pnlCls(shadowData.history.t.old_net)">{{ fmtSigned(shadowData.history.t.old_net) }}</div>
+            </div>
+            <div class="border border-border rounded p-2">
+              <div class="text-[10px] text-muted">新口径保留（{{ shadowData.history.t.kept_n }} 笔）</div>
+              <div class="text-base font-mono text-accent">{{ fmtSigned(shadowData.history.t.kept_net) }}</div>
+            </div>
+            <div class="border border-border rounded p-2">
+              <div class="text-[10px] text-muted">被金额闸剔除（{{ shadowData.history.t.dropped_amt_n }} 笔）</div>
+              <div class="text-base font-mono" :class="pnlCls(shadowData.history.t.dropped_amt_net)">{{ fmtSigned(shadowData.history.t.dropped_amt_net) }}</div>
+            </div>
+            <div class="border border-border rounded p-2">
+              <div class="text-[10px] text-muted">被时间窗剔除（{{ shadowData.history.t.dropped_time_n }} 笔）</div>
+              <div class="text-base font-mono" :class="pnlCls(shadowData.history.t.dropped_time_net)">{{ fmtSigned(shadowData.history.t.dropped_time_net) }}</div>
+            </div>
+          </div>
+          <div class="overflow-x-auto max-h-[420px] overflow-y-auto">
+            <table class="w-full text-xs">
+              <thead class="text-muted border-b border-border sticky top-0 bg-card">
+                <tr>
+                  <th class="text-left px-2 py-1">日期</th>
+                  <th class="text-left px-2 py-1">股票</th>
+                  <th class="text-right px-2 py-1">开仓时刻</th>
+                  <th class="text-right px-2 py-1">股数</th>
+                  <th class="text-right px-2 py-1">成交额</th>
+                  <th class="text-right px-2 py-1">净利</th>
+                  <th class="text-left px-2 py-1">新口径</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(x, i) in shadowData.history.t.items" :key="x.trade_date + x.code + i" class="border-b border-border/50">
+                  <td class="px-2 py-1 text-muted font-mono">{{ x.trade_date }}</td>
+                  <td class="px-2 py-1"><StockName :code="x.code" :name="x.name" /></td>
+                  <td class="px-2 py-1 text-right font-mono">{{ String(x.open_time || '').slice(11, 16) || '—' }}</td>
+                  <td class="px-2 py-1 text-right font-mono">{{ x.open_shares }}</td>
+                  <td class="px-2 py-1 text-right font-mono">{{ Number(x.amount || 0).toFixed(0) }}</td>
+                  <td class="px-2 py-1 text-right font-mono" :class="pnlCls(x.net)">{{ fmtSigned(x.net) }}</td>
+                  <td class="px-2 py-1">
+                    <span v-if="x.pass" class="px-1.5 rounded text-[10px] bg-accent/15 text-accent">保留</span>
+                    <span v-else class="px-1.5 rounded text-[10px] bg-amber-500/15 text-amber-300" :title="x.reason">剔除 · {{ x.reason }}</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ③ 历史已平底仓 · 新口径影子盈亏 -->
+        <div class="bg-card border border-border rounded-lg p-3 space-y-2">
+          <div class="text-xs font-semibold">
+            ③ 历史已平底仓 · 新口径影子盈亏
+            <span class="text-muted font-normal">
+              ({{ shadowData.history.base.n }} 只；假设当时按新口径股数建仓，不改原表)
+            </span>
+          </div>
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
+            <div class="border border-border rounded p-2">
+              <div class="text-[10px] text-muted">旧底仓合计股数</div>
+              <div class="text-base font-mono">{{ shadowData.history.base.old_shares_total }}</div>
+            </div>
+            <div class="border border-border rounded p-2">
+              <div class="text-[10px] text-muted">影子底仓合计股数</div>
+              <div class="text-base font-mono text-accent">{{ shadowData.history.base.shadow_shares_total }}</div>
+            </div>
+            <div class="border border-border rounded p-2">
+              <div class="text-[10px] text-muted">旧实现盈亏</div>
+              <div class="text-base font-mono" :class="pnlCls(shadowData.history.base.old_pnl)">{{ fmtSigned(shadowData.history.base.old_pnl) }}</div>
+            </div>
+            <div class="border border-border rounded p-2">
+              <div class="text-[10px] text-muted">影子盈亏（同比例放大）</div>
+              <div class="text-base font-mono text-accent">{{ fmtSigned(shadowData.history.base.shadow_pnl) }}</div>
+            </div>
+          </div>
+          <div class="overflow-x-auto max-h-[420px] overflow-y-auto">
+            <table class="w-full text-xs">
+              <thead class="text-muted border-b border-border sticky top-0 bg-card">
+                <tr>
+                  <th class="text-left px-2 py-1">平仓日</th>
+                  <th class="text-left px-2 py-1">股票</th>
+                  <th class="text-right px-2 py-1">成本</th>
+                  <th class="text-right px-2 py-1">原股数</th>
+                  <th class="text-right px-2 py-1">影子股数</th>
+                  <th class="text-right px-2 py-1">原盈亏</th>
+                  <th class="text-right px-2 py-1">影子盈亏</th>
+                  <th class="text-left px-2 py-1">平仓原因</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(x, i) in shadowData.history.base.items" :key="x.code + x.close_date + i" class="border-b border-border/50">
+                  <td class="px-2 py-1 text-muted font-mono">{{ x.close_date }}</td>
+                  <td class="px-2 py-1"><StockName :code="x.code" :name="x.name" /></td>
+                  <td class="px-2 py-1 text-right font-mono">{{ fmt(x.cost) }}</td>
+                  <td class="px-2 py-1 text-right font-mono">{{ x.shares }}</td>
+                  <td class="px-2 py-1 text-right font-mono text-accent">{{ x.shadow_shares }}</td>
+                  <td class="px-2 py-1 text-right font-mono" :class="pnlCls(x.pnl)">{{ fmtSigned(x.pnl) }}</td>
+                  <td class="px-2 py-1 text-right font-mono" :class="pnlCls(x.shadow_pnl)">{{ fmtSigned(x.shadow_pnl) }}</td>
+                  <td class="px-2 py-1 text-muted">{{ closeReasonLabel(x.close_reason) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </template>
+      <div v-else class="bg-card border border-border rounded-lg p-6 text-center text-[11px] text-muted">
+        切到本页会自动加载影子榜。
+      </div>
+    </div>
+
     <!-- ── ⑤ 单只诊断 ── -->
     <div v-show="tab === 'explain'" class="space-y-2">
       <div class="bg-card border border-border rounded-lg p-3 space-y-2">
@@ -648,6 +826,7 @@ import {
   getTTradePool, addTTradePool, delTTradePool, triggerTTradeScan,
   getBatchPricesCached, testTTradePush, buildTTradePlan,
   getTTradeSim, delTTradeSim, autoTTradePool, getTTradeHistory,
+  getTTradeShadow,
 } from '../api'
 // ★ 2026-11-15（用户："点击代码跳转雪球，名称跳转个股详情页"）：
 //   雪球链接复用项目唯一实现 `xqUrl`（`composables/displayMeta`），
@@ -680,6 +859,9 @@ const tabs = [
   // ★ 2026-11-22（用户："做t明明有交易，但是我看不到历史及收益情况"）：
   //   「今日成交」只查当天 ⇒ 隔天/周末打开历史的 T 就消失了。补一个跨日的历史页。
   { key: 'history', label: '历史成交' },
+  // ★★ 2026-12-26（用户："刷新掉，但是做个影子榜，而且我能在页面上看到"）：
+  //   只读影子榜：建仓计划新旧对照 + 历史按新口径重算（不改任何历史数据）。
+  { key: 'shadow', label: '影子榜' },
   { key: 'explain', label: '单只诊断' },
 ]
 
@@ -694,6 +876,10 @@ const summary = ref(null)
 // ★ 2026-11-22：历史成交（跨日）+ 累计收益，切到 tab 时懒加载
 const historyData = ref(null)
 const historyBusy = ref(false)
+// ★★ 2026-12-26：影子榜（只读）——切到 tab 时懒加载
+const shadowData = ref(null)
+const shadowBusy = ref(false)
+const shadowRules = computed(() => (shadowData.value && shadowData.value.rules) || {})
 const poolPlans = ref([])
 const marketPlans = ref([])
 const marketTotal = ref(0)
@@ -1048,10 +1234,46 @@ async function loadHistory() {
   }
 }
 
+// ── 影子榜（只读）─────────────────────────────────────────────────────────
+function fmtSigned(v) {
+  const n = Number(v || 0)
+  return (n > 0 ? '+' : '') + n.toFixed(2)
+}
+function pnlCls(v) {
+  const n = Number(v || 0)
+  if (!Number.isFinite(n) || n === 0) return 'text-muted'
+  return n > 0 ? 'text-rose-300' : 'text-emerald-300'
+}
+function closeReasonLabel(r) {
+  const m = { target: '达目标', stop: '破止损', manual: '手动平仓', expire: '过期' }
+  return m[r] || r || '—'
+}
+let _shadowTs = 0
+async function loadShadow() {
+  shadowBusy.value = true
+  err.value = ''
+  try {
+    const { data } = await getTTradeShadow()
+    shadowData.value = data || null
+    _shadowTs = Date.now()
+  } catch (e) {
+    err.value = '影子榜加载失败：' + (e.response?.data?.detail || e.message)
+    shadowData.value = null      // 失败清空 ⇒ 下次切回会重试
+  } finally {
+    shadowBusy.value = false
+  }
+}
+
 watch(tab, (v) => {
-  if (v !== 'history') return
-  if (historyData.value && Date.now() - _historyTs < 60000) return
-  loadHistory()
+  if (v === 'history') {
+    if (historyData.value && Date.now() - _historyTs < 60000) return
+    loadHistory()
+    return
+  }
+  if (v === 'shadow') {
+    if (shadowData.value && Date.now() - _shadowTs < 60000) return
+    loadShadow()
+  }
 })
 
 onMounted(loadAll)

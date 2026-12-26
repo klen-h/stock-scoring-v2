@@ -131,6 +131,10 @@ export const delTTradeSim = (code) => http.delete(`/t-trade/sim/${code}`)
 //   平时由盘后扫描自动触发；这个用于手动重跑。
 //   ⚠️ 只替换 `source='auto'` 的行，手动加的票不会被清。
 export const autoTTradePool = (params = {}) => http.post('/t-trade/pool/auto', null, { params })
+// ★★ 2026-12-26（用户：「刷新掉，但是做个影子榜，而且我能在页面上看到」）：
+//   底仓口径影子榜（只读）：① 建仓计划旧建议 → 新建议(≥5000 元) 对照；
+//   ② 历史按新口径重算的影子盈亏（不改历史数据）。
+export const getTTradeShadow = () => http.get('/t-trade/shadow', { timeout: 30000 })
 
 export const getCoachReviewSummary = (date = '', days = 20) =>
   http.get('/coach/review-summary', { params: { date, days } })
