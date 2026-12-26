@@ -26,6 +26,11 @@ export const watchRadarLlmReview = (code) =>
 export const getRotationCandidates = (params = {}) =>
   http.get('/market/rotation-candidates', { params, timeout: 60000 })
 
+// ★ 2026-12-26：选股台账明细（评分页「影子选票」卡片数据源；
+//   top50_tbuild 的 detail 含 买点=support / 目标=resistance / 止损=stop_loss）
+export const getPickSignalsList = (params = {}) =>
+  http.get('/market/pick-signals/list', { params, timeout: 15000 })
+
 // ★ 2026-11-29：情报行批量数据（消息面+主力行为）；新闻模块内 300s/只 缓存
 export const getWatchRadarExtras = (codes) =>
   http.get('/market/watch-radar/extras', { params: { codes: codes.join(',') }, timeout: 60000 })

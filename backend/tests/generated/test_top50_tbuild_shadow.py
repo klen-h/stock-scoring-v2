@@ -26,6 +26,10 @@ def test_gate_pass_and_blocks():
     assert d["support"] == 9.9 and d["vol_ratio"] == 0.8 and d["pattern_hit"] == 0
     # 距支撑 = (price/support-1)% = 1.01
     assert abs(d["dist_pct"] - 1.01) < 0.02
+    # 买卖点三元组：买点=support、目标=resistance、止损=support−0.5×ATR=9.8
+    assert d["resistance"] == 10.4 and d["stop_loss"] == 9.8
+    # rank 缺省 None；run() 里传榜位
+    assert d["rank"] is None
 
     # 拦截各分支（原因标签可断言）
     for fact, exp in (({"pattern_hit": None, "vol_ratio": 0.8}, "pattern_hit"),
@@ -135,3 +139,28 @@ def test_run_drops_on_missing_bars_or_facts(monkeypatch):
     r = S.run(day=day)
     assert r["ok"] and r["drop"]["bars"] == 1 and r["drop"]["facts"] == 1
     assert r["recorded"] == 0
+
+
+def test_list_rows_parses_detail_and_tolerates_bad_json():
+    import json as _json
+    from app.database import db
+    ps.ensure_table()
+    db.execute("DELETE FROM pick_signals WHERE source='top50_tbuild'")
+    r1 = ps.record("2026-12-20", "top50_tbuild", [{
+        "code": "600000", "name": "A", "reason": "r1",
+        "detail": _json.dumps({"support": 9.9, "stop_loss": 9.8, "rank": 6})}])
+    assert r1["ok"] and r1["stored"] == 1
+    r = ps.list_rows(days=30, source="top50_tbuild")
+    assert r["ok"] and r["n"] == 1
+    row = r["rows"][0]
+    assert row["code"] == "600000" and row["detail"]["support"] == 9.9
+    assert row["detail"]["stop_loss"] == 9.8 and row["detail"]["rank"] == 6
+    # 脏 detail 降级为 _raw，不丢行
+    db.execute("UPDATE pick_signals SET detail_json='not-json' "
+               "WHERE source='top50_tbuild'")
+    r2 = ps.list_rows(days=30, source="top50_tbuild")
+    assert r2["ok"] and r2["n"] == 1 and "not-json" in r2["rows"][0]["detail"].get("_raw", "")
+    # 未知 source 明确报错
+    assert not ps.list_rows(days=10, source="bogus")["ok"]
+    # source 过滤
+    assert ps.list_rows(days=30, source="")["n"] >= 1

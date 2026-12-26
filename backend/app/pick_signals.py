@@ -33,6 +33,7 @@ from __future__ import annotations
   它的价值是"事后能算清谁有用"，而不是"自动按它下单"。
 ================================================================================
 """
+import json
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
@@ -245,6 +246,45 @@ def update_shadow(day: str = None, limit_days: int = 45) -> Dict:
         except Exception as e:
             print(f"[picks] shadow {code} failed: {str(e)[:70]}")
     return {"ok": True, "date": d, "filled": filled, "checked": len(rows)}
+
+
+def list_rows(days: int = 10, source: str = "") -> Dict:
+    """台账**明细**（最近 N 天逐条）：`detail_json` 解析为 dict 并入行。
+
+    ★ 2026-12-26（用户："Top50 建仓计划影子选票的买卖点能看到吗"）：前端
+      「影子选票」卡片的数据源 —— `top50_tbuild` 的 detail 含
+      support（买点）/ resistance（目标）/ stop_loss（支撑−0.5×ATR）。
+    ⚠️ 只读；`detail_json` 解析失败降级为 `{"_raw": ...}`，绝不因脏数据丢整行。
+    """
+    ensure_table()
+    d = datetime.now(_BJ).strftime("%Y-%m-%d")
+    since = (datetime.strptime(d, "%Y-%m-%d")
+             - timedelta(days=max(1, int(days)))).strftime("%Y-%m-%d")
+    sql = f"SELECT * FROM {_T} WHERE date >= %s"
+    params: list = [since]
+    src = str(source or "").strip()
+    if src:
+        if src not in SOURCES:
+            return {"ok": False, "error": f"unknown source: {src}", "rows": []}
+        sql += " AND source=%s"
+        params.append(src)
+    sql += " ORDER BY date DESC, code"
+    try:
+        rows = db.fetch(sql, tuple(params)) or []
+    except Exception as e:
+        print(f"[picks] list read failed: {str(e)[:70]}")   # ASCII
+        return {"ok": False, "error": str(e)[:70], "rows": []}
+    out = []
+    for r in rows:
+        x = dict(r)
+        raw = x.pop("detail_json", None)
+        try:
+            x["detail"] = json.loads(raw) if raw else {}
+        except Exception:
+            x["detail"] = {"_raw": str(raw)[:200]}
+        out.append(x)
+    return {"ok": True, "days": int(days), "source": src,
+            "n": len(out), "rows": out}
 
 
 def compare(days: int = 60) -> Dict:

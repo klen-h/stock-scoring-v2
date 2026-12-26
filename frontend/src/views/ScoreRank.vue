@@ -188,6 +188,61 @@
       </div>
     </div>
 
+    <!-- ★ 2026-12-26：Top50×建仓计划「影子选票」（pick_signals 只记账不决策）——
+         买卖点一览：买点=支撑（回踩限价，t_build 语义）/ 目标=阻力 / 止损=支撑−0.5×ATR。
+         t1/t3/t5 = 信号日**次日开盘**口径，后端 update_shadow 自动回填（未到期显示 —）。
+         ⚠️ 影子纪律：不构成买卖建议；攒 ≥30 交易日再判该条件 GO/KILL。 -->
+    <div v-if="activeTab === 'top' && tbuildRows.length"
+      class="bg-card border border-border rounded-lg overflow-hidden">
+      <div class="px-3 py-2 text-xs text-muted border-b border-border bg-white/[0.02] flex items-center justify-between flex-wrap gap-2">
+        <span>影子选票 · Top50∩建仓计划（真实支撑 + 无警示形态 + 缩量）
+          <span class="text-[10px] opacity-70">· 只记账，不构成建议</span></span>
+        <span class="font-mono">近 {{ TBUILD_DAYS }} 天 {{ tbuildRows.length }} 条</span>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-xs">
+          <thead>
+            <tr class="text-left text-muted border-b border-border">
+              <th class="py-1.5 px-3 font-normal">日期</th>
+              <th class="py-1.5 px-3 font-normal">榜位</th>
+              <th class="py-1.5 px-3 font-normal">代码</th>
+              <th class="py-1.5 px-3 font-normal">名称</th>
+              <th class="py-1.5 px-3 font-normal text-right">买点(支撑)</th>
+              <th class="py-1.5 px-3 font-normal text-right">目标(阻力)</th>
+              <th class="py-1.5 px-3 font-normal text-right">止损</th>
+              <th class="py-1.5 px-3 font-normal text-right">距买点</th>
+              <th class="py-1.5 px-3 font-normal text-right">量比</th>
+              <th class="py-1.5 px-3 font-normal text-right">T+1</th>
+              <th class="py-1.5 px-3 font-normal text-right">T+3</th>
+              <th class="py-1.5 px-3 font-normal text-right">T+5</th>
+              <th class="py-1.5 px-3 font-normal">支撑类型</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in tbuildRows" :key="r.date + r.code"
+              class="border-b border-border/50 hover:bg-white/3 cursor-pointer transition-colors"
+              @click="goDetail(r.code)">
+              <td class="py-1.5 px-3 text-muted font-mono">{{ r.date }}</td>
+              <td class="py-1.5 px-3 text-muted font-mono">#{{ (r.detail && r.detail.rank) || '—' }}</td>
+              <td class="py-1.5 px-3 font-mono text-accent">
+                <a :href="xqUrl(r.code)" target="_blank" rel="noopener" @click.stop>{{ r.code }}</a>
+              </td>
+              <td class="py-1.5 px-3 text-gray-300">{{ r.name }}</td>
+              <td class="py-1.5 px-3 text-right font-mono text-accent">{{ r.detail?.support ?? '—' }}</td>
+              <td class="py-1.5 px-3 text-right font-mono">{{ r.detail?.resistance ?? '—' }}</td>
+              <td class="py-1.5 px-3 text-right font-mono text-fall">{{ r.detail?.stop_loss ?? '—' }}</td>
+              <td class="py-1.5 px-3 text-right font-mono text-muted">{{ r.detail?.dist_pct != null ? r.detail.dist_pct.toFixed(2) + '%' : '—' }}</td>
+              <td class="py-1.5 px-3 text-right font-mono text-muted">{{ r.detail?.vol_ratio ?? '—' }}</td>
+              <td class="py-1.5 px-3 text-right font-mono" :class="pctCls(r.t1_pct)">{{ fmtPct(r.t1_pct) }}</td>
+              <td class="py-1.5 px-3 text-right font-mono" :class="pctCls(r.t3_pct)">{{ fmtPct(r.t3_pct) }}</td>
+              <td class="py-1.5 px-3 text-right font-mono" :class="pctCls(r.t5_pct)">{{ fmtPct(r.t5_pct) }}</td>
+              <td class="py-1.5 px-3 text-muted">{{ r.detail?.support_type || '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
     <!-- 盘中警示条（12s 轮询市场总览：指数急跌/涨跌比/跌停，秒级滞后） -->
     <div v-if="activeTab === 'top' && marketAlerts.length" class="mb-3 space-y-1.5">
       <div v-for="(a, i) in marketAlerts" :key="i"
@@ -1510,7 +1565,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { upsertUserWatch, getUserWatchlist } from '../api'
 import { getScoreTop, getScoreBottom, getScoreBySignal, getBatchPrices, getBacktest, getSectorIndustry, getIndustryFlow, getWeightAdvice, getAnomalies, getRankingPersistence, checkExitAlerts, getKlineCacheStatus, triggerDailyBatch, getSnapshots, captureScoreSnapshot, getShadowRank, getShadowDefensive, getDefensiveGroup, getGateWatch, getBatchIndustry, getPortfolioRadar, getPushLog, getRadarAnalysis,
   getPatternScan, getPatternWatch, addPatternWatch, updatePatternWatch, deletePatternWatch,
-  getPatternConfig, getPatternHighlightCodes, getSectorStrength } from '../api'
+  getPatternConfig, getPatternHighlightCodes, getSectorStrength, getPickSignalsList } from '../api'
 // ★ 2026-12-06（H4）：市场状态共享缓存（同名函数，调用处零改动）
 //   ⚠️ `getMarketOverview` 此前曾漏 import 导致 `checkMarketAlerts` 静默失效，
 //      现在从本模块导入，**不要再删这一行**。
@@ -1603,6 +1658,20 @@ async function loadPatternWatch() {
 async function loadPatternConfig() {
   try { patternConfig.value = (await getPatternConfig()) || {} } catch (e) {}
 }
+
+// ── Top50×建仓计划「影子选票」（2026-12-26，pick_signals 只记账不决策）──
+//   detail：买点=support（回踩限价，t_build 语义）/ 目标=resistance / 止损=support−0.5×ATR；
+//   t1/t3/t5 = 信号日次日开盘口径，由后端 update_shadow 自动回填（未到期显示 —）。
+const tbuildRows = ref([])
+const TBUILD_DAYS = 10
+async function loadTbuildShadow() {
+  try {
+    const r = await getPickSignalsList({ source: 'top50_tbuild', days: TBUILD_DAYS })
+    tbuildRows.value = r?.rows || []
+  } catch (e) { tbuildRows.value = [] }
+}
+function pctCls(v) { return v == null ? 'text-muted' : (v > 0 ? 'text-rise' : (v < 0 ? 'text-fall' : 'text-muted')) }
+function fmtPct(v) { return v == null ? '—' : (v > 0 ? '+' : '') + v.toFixed(2) + '%' }
 async function addPattern(code) { try { await addPatternWatch(code); await loadPatternWatch() } catch (e) { console.warn(e) } }
 async function removePattern(code) { try { await deletePatternWatch(code); await loadPatternWatch() } catch (e) { console.warn(e) } }
 async function setPatternStatus(code, status) { try { await updatePatternWatch(code, { status }) } catch (e) {} }
@@ -2939,6 +3008,7 @@ onMounted(() => {
   loadSnapshots()
   loadPatternCodes()          // 预取当日形态命中集合（供榜单醒目标注）
   loadPatternConfig()
+  loadTbuildShadow()          // 影子选票（Top50×建仓计划，只记账）
   autoSaveTimer = setInterval(autoSaveCheck, 60000)
   startAutoRefresh()
   // ★ 直达指定 tab：**必须放最后** —— `switchTab` 会触发该 tab 的首拉（观察池要先拿

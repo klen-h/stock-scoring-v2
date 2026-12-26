@@ -42,11 +42,14 @@ SOURCE = "top50_tbuild"
 VOL_RATIO_MAX = 1.2
 
 
-def _gate(plan: Dict, fact: Dict) -> Tuple[Optional[Dict], str]:
+def _gate(plan: Dict, fact: Dict, rank: Optional[int] = None) -> Tuple[Optional[Dict], str]:
     """纯函数：单票过闸判定。
 
     通过 → (台账 item, "")；不过 → (None, 原因标签)。
     原因标签（供日批日志与测试断言）：not_feasible / atr_support / pattern_hit / vol_ratio
+    ★ detail 含**买卖点三元组**（前端「影子选票」卡片直接消费）：
+      买点=support（回踩限价，t_build 语义）、目标=resistance、止损=support−0.5×ATR
+      （与做T `check_trigger` 破位下界同语义；atr 缺失时 None）。
     """
     if not plan.get("feasible"):
         return None, "not_feasible"
@@ -70,6 +73,8 @@ def _gate(plan: Dict, fact: Dict) -> Tuple[Optional[Dict], str]:
     px = float(plan.get("price") or 0)
     dist = (px / sup - 1) * 100 if (sup > 0 and px > 0) else None
     dist_s = ("%.1f" % dist) if dist is not None else "?"
+    atr_abs = float(plan.get("atr") or 0)
+    stop = round(sup - 0.5 * atr_abs, 3) if (sup > 0 and atr_abs > 0) else None
     code = str(plan.get("code") or "")
     item = {
         "code": code,
@@ -78,9 +83,11 @@ def _gate(plan: Dict, fact: Dict) -> Tuple[Optional[Dict], str]:
                    % (sup, kind, dist_s, plan.get("space_pct"),
                       plan.get("atr_pct"), vol)),
         "detail": json.dumps({
+            "rank": rank,
             "support": sup, "support_type": kind,
-            "resistance": plan.get("resistance"),
-            "atr_pct": plan.get("atr_pct"), "space_pct": plan.get("space_pct"),
+            "resistance": plan.get("resistance"), "stop_loss": stop,
+            "atr": atr_abs or None, "atr_pct": plan.get("atr_pct"),
+            "space_pct": plan.get("space_pct"),
             "ratio": plan.get("ratio"), "dist_pct": dist,
             "vol_ratio": vol, "pattern_hit": ph,
         }, ensure_ascii=False),
@@ -140,7 +147,7 @@ def run(day: str = None) -> Dict:
             continue
         p.setdefault("code", code)
         p.setdefault("name", str(r.get("name") or code))
-        item, why = _gate(p, fr)
+        item, why = _gate(p, fr, rank=r.get("rank_pos"))
         if item is None:
             drop[why] = drop.get(why, 0) + 1
             continue

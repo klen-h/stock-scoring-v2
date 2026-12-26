@@ -3605,6 +3605,20 @@ def pick_signals_compare(days: int = Query(60, ge=1, le=365,
     return ps.compare(days)
 
 
+@router.get("/pick-signals/list")
+def pick_signals_list(days: int = Query(10, ge=1, le=90, description="回溯天数"),
+                      source: str = Query("", description="信源过滤；空=全部")):
+    """选股台账**明细**（最近 N 天逐条，`detail_json` 解析并入行）。
+
+    ★ 2026-12-26：前端评分页「影子选票」卡片数据源 —— `top50_tbuild` 的
+      detail 含 买点=support / 目标=resistance / 止损=support−0.5×ATR。
+    ⚠️ 只读小表 + 无外呼 + 不写库 ⇒ 匿名可读（同 /pick-signals/compare，
+      已登记 AUTH_POLICY.md §2）。
+    """
+    from app import pick_signals as ps
+    return ps.list_rows(days, source)
+
+
 @router.post("/watch-radar/scan")
 def watch_radar_scan(push: bool = Query(False, description="是否真推企微（手动调试默认不推）"),
                      _user: dict = Depends(get_current_user)):

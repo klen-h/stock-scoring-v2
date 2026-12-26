@@ -48,7 +48,8 @@
 - **个股读**（stock）：kline/realtime/search/technical/fundamental/finance*/news*/anomal*、
   **POST /finance/batch**（POST 形态只读：1 次 SQL + 30 分钟缓存，上限 1000 只）。
 - **杂项读**：market/verification、score/{symbol} 行业映射、batch/industry-map、gate-watch、
-  portfolio-radar。
+  portfolio-radar、**GET /market/pick-signals/list**（★ 2026-12-26：选股台账明细小表
+  ≤90 天逐条，detail_json 解析只读返回；无外呼无写库——评分页「影子选票」卡片数据源）。
 
 ## 3. 维护约定（新增/改动路由时）
 
