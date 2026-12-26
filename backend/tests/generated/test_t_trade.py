@@ -582,3 +582,92 @@ def test_build_plan_uses_dynamic_min_space():
     assert small["min_space_pct"] > big["min_space_pct"]
     assert big["feasible"] is True          # 1.6% ≥ 1.0% 下限
     assert small["feasible"] is False       # 1.6% < 3.08% 动态门槛 ⇒ 小额单被挡
+
+
+# ── 2026-12-26：开新T 时间窗（默认仅 09:30–10:30，T_OPEN_LATEST 可调）──────────
+
+def test_parse_open_latest_env_formats():
+    assert t_trade._parse_open_latest("10:30") == 630
+    assert t_trade._parse_open_latest("09:45") == 585
+    assert t_trade._parse_open_latest("630") == 630
+    assert t_trade._parse_open_latest("") == 0
+    assert t_trade._parse_open_latest("off") == 0
+    assert t_trade._parse_open_latest("0") == 0
+    assert t_trade._parse_open_latest("garbage") == 630       # 非法回退默认
+    assert t_trade._parse_open_latest("25:00") == 630
+
+
+def test_open_window_default_1030():
+    """默认截止 10:30：09:30~10:29 可开、10:30 起不可开；0 = 不限制。"""
+    old = t_trade.T_OPEN_LATEST_MIN
+    try:
+        t_trade.T_OPEN_LATEST_MIN = 630
+        assert t_trade.open_window_ok(570) is True       # 09:30
+        assert t_trade.open_window_ok(629) is True       # 10:29
+        assert t_trade.open_window_ok(630) is False      # 10:30
+        assert t_trade.open_window_ok(700) is False      # 11:40
+        t_trade.T_OPEN_LATEST_MIN = 0
+        assert t_trade.open_window_ok(700) is True       # off ⇒ 不限制
+    finally:
+        t_trade.T_OPEN_LATEST_MIN = old
+
+
+def test_t_trade_tick_blocks_new_open_after_window_but_still_closes(monkeypatch):
+    """★ 时间窗只拦「开新T」：10:30 后已开仓的平仓照常，不再进入开仓分支（不调 list_plans）。"""
+    from datetime import datetime
+    from app.flash import scheduler
+    from app.flash import wechat
+
+    monkeypatch.setattr(wechat, "notify", lambda *a, **k: None)
+    monkeypatch.setattr(scheduler, "_t_live_price", lambda code: 10.0)
+    monkeypatch.setattr(scheduler, "_t_trade_watch_codes", lambda: {"000001"})
+
+    closed, opened = [], []
+
+    class FakeTX:
+        @staticmethod
+        def open_trades(day):
+            return [{"id": "t1", "code": "000001", "name": "测试", "direction": "long_t"}]
+
+        @staticmethod
+        def plan_for_trading(code, day):
+            return {}
+
+        @staticmethod
+        def close_trade(tid, price, status="closed", note=""):
+            closed.append((tid, status))
+            return {"pnl": 1.0, "pnl_pct": 0.1}
+
+        @staticmethod
+        def list_plans(feasible_only=True):
+            opened.append("list_plans")
+            return []
+
+        @staticmethod
+        def holdings():
+            return {}
+
+    class FakeTT:
+        T_CASH_ASSUMED = 50000
+
+        @staticmethod
+        def open_window_ok(t_min):
+            return t_trade.open_window_ok(t_min)
+
+        @staticmethod
+        def check_trigger(plan, price, open_side=None):
+            return {"kind": "close", "text_why": "test"} if open_side else None
+
+    old = t_trade.T_OPEN_LATEST_MIN
+    t_trade.T_OPEN_LATEST_MIN = 630
+    try:
+        # 10:10 窗内 ⇒ 会进入开仓分支（调 list_plans）
+        scheduler._t_trade_tick(FakeTT, FakeTX, {}, datetime(2026, 12, 26, 10, 10), 610)
+        assert opened == ["list_plans"]
+        # 10:40 窗口外 ⇒ 只平仓、不进开仓分支
+        opened.clear()
+        scheduler._t_trade_tick(FakeTT, FakeTX, {}, datetime(2026, 12, 26, 10, 40), 640)
+        assert opened == []
+        assert closed == [("t1", "closed"), ("t1", "closed")]
+    finally:
+        t_trade.T_OPEN_LATEST_MIN = old

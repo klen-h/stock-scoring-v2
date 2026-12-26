@@ -217,6 +217,34 @@ T_MIN_TRADE_AMOUNT = float(os.environ.get("T_MIN_TRADE_AMOUNT") or 5000)
 # 1390 元单 0.77% ×4 = 3.09%（小额单门槛抬到 3%+，从源头过滤掉「做了给券商打工」的 T）。
 T_COST_MULT = float(os.environ.get("T_COST_MULT") or 4.0)
 
+# ★★ 2026-12-26（用户：「限制开盘后开新T的时间窗（如仅 09:30-10:30），避开 10:30 后低胜率区间」）：
+#   实盘 57 笔已平：10:30 前 46 笔净 +182.85（净胜率 30.4%），10:30 后 11 笔净 −240.97（净胜率 9.1%）；
+#   5 分钟回测 1039 笔同向：10:30 前净胜率 23.1%/47.8%，10:30 后 4.6%/27.2%。
+#   ⇒ **只限制「开新T」的截止时刻**（默认 10:30），已开仓的平仓/止损照常；
+#     env `T_OPEN_LATEST` 可写 "HH:MM" 或分钟数；"0"/"off"/空 = 不限制（回到全天可开）。
+def _parse_open_latest(raw: Optional[str]) -> int:
+    """把 `T_OPEN_LATEST` 解析成分钟数；off/0/空 = 0（不限制）；非法值回退 630（10:30）。"""
+    s = str(raw if raw is not None else "").strip().lower()
+    if s in ("", "0", "off", "none", "false"):
+        return 0
+    try:
+        if ":" in s:
+            h, m = s.split(":", 1)
+            v = int(h) * 60 + int(m)
+        else:
+            v = int(float(s))
+    except ValueError:
+        return 630
+    return v if 0 <= v <= 24 * 60 else 630
+
+
+T_OPEN_LATEST_MIN = _parse_open_latest(os.environ.get("T_OPEN_LATEST", "10:30"))
+
+
+def open_window_ok(t_min: int) -> bool:
+    """当前分钟数是否允许**开新T**（平仓/止损不受此限）。0 = 不限制。"""
+    return (not T_OPEN_LATEST_MIN) or int(t_min) < T_OPEN_LATEST_MIN
+
 # 高波动自动缩量：ATR% ≥ 此值时，仓位比例乘以 SCALE（为未来高波动股铺路）
 T_HIGH_VOL_ATR_PCT = float(os.environ.get("T_HIGH_VOL_ATR_PCT") or 4.0)
 T_HIGH_VOL_RATIO_SCALE = float(os.environ.get("T_HIGH_VOL_RATIO_SCALE") or 0.6)

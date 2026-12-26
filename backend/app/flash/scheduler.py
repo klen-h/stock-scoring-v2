@@ -2150,6 +2150,11 @@ def _t_trade_tick(TT, TX, stocks: dict, now, t_min: int) -> None:
     # ── ② 未开过的：找开仓（只限关注列表） ──
     if t_min >= _T_TRADE_CLOSE_MIN:
         return                    # 尾盘不开新T（接不回来）
+    # ★★ 2026-12-26：开新T 时间窗（默认仅 09:30–10:30，`T_OPEN_LATEST` 可调）
+    #   10:30 前 46 笔净 +182.85（净胜率 30.4%）vs 10:30 后 11 笔 −240.97（9.1%）；
+    #   5 分钟回测同向 ⇒ 只拦「开新」，上面 ① 已开仓的平仓/止损照常。
+    if not TT.open_window_ok(t_min):
+        return
     watch = _t_trade_watch_codes()
     if not watch:
         return
