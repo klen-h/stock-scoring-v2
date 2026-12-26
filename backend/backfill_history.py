@@ -270,7 +270,8 @@ def _collect_strategy_codes(days: int = 30) -> list:
     """提取需回填的个股代码（含名称，去重）：
     1. strategy_results 中全部战法选股；
     2. 近 days 天 ranking_history 中出现过的评分股票；
-    3. ★ 2026-11-13：`user_portfolio` 里的**用户持仓**。
+    3. ★ 2026-11-13：`user_portfolio` 里的**用户持仓**；
+    4. ★ 2026-12-27：`pick_signals` 台账近 45 天的票（各影子信源收益跟踪刚需）。
 
     评分 TopN 每日变动，很多不在战法池中；若只回填战法个股，
     regime_review 分层复盘会因无行情跳过 90%+ 的评分记录、结论失真，
@@ -315,6 +316,22 @@ def _collect_strategy_codes(days: int = 30) -> list:
                 codes.setdefault(c, r.get("name") or c)
     except Exception as e:
         print(f"[backfill] 持仓并入回填池失败（不影响其余）: {str(e)[:60]}")
+    # ★★ 2026-12-27（第 4 条）：pick_signals 台账（各影子信源）并入回填池。
+    #   【实测缺口】rotation_high_conf 18 行仅 3 行有 t1、t3 全空——001270/603311/
+    #   688322 等 8 只**既不是战法信号、也不在评分上榜/持仓**，backtest_prices 0 行
+    #   ⇒ `pick_signals.update_shadow` 无价可填（kline_cache 快照末日也早于信号日）。
+    #   台账票是影子收益跟踪（T+1/3/5）的标的，与"上榜股"同级刚需。
+    #   ⚠️ 只取近 45 天（= update_shadow 的回访窗口），存量老台账不扩池。
+    try:
+        _ps_since = (rules.beijing_now() - timedelta(days=45)).strftime("%Y-%m-%d")
+        for r in (db.fetch(
+                "SELECT code, MAX(name) AS name FROM pick_signals "
+                "WHERE date >= %s GROUP BY code", (_ps_since,)) or []):
+            c = str(r["code"] or "").strip()
+            if len(c) == 6:
+                codes.setdefault(c, r.get("name") or c)
+    except Exception as e:
+        print(f"[backfill] pick_signals 并入回填池失败（不影响其余）: {str(e)[:60]}")
     return list(codes.items())
 
 

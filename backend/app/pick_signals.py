@@ -36,6 +36,7 @@ from __future__ import annotations
 """
 import json
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
@@ -188,6 +189,50 @@ def _trading_day_after(day: str, n: int) -> Optional[str]:
         return None
 
 
+# ── kline_cache 取价兜底（★★ 2026-12-27，用户："把这个回填缺口修"）──────────
+# 【缺口】pick_signals 各信源的票**不都在 backtest_prices 回填池里**：
+#   实测 rotation_high_conf 18 行仅 3 行有 t1、t3 全空——001270/603311 等票
+#   缺 12-12 之后的价 ⇒ update_shadow 无价可填（与"Top50 K线不足 12"同根因）。
+# 【兜底】backtest_prices 缺价时读 `kline_cache` 全量快照（750 根 OHLC，
+#   2023-11 起）——末日可能落后信号日几天，**能填多少填多少**，剩余留 NULL
+#   待下次重访（重访条件 `entry_price IS NULL OR t20_pct IS NULL` 保证不会漏）。
+# 【缓存】进程内 10 分钟 TTL——同一次 update_shadow 里同票多持有期共用一次解析
+#   （kline_data ~130KB/只）。
+_KC_CACHE: Dict = {"ts": 0.0, "data": {}}
+_KC_TTL = 600.0
+
+
+def _kline_px(code: str, day: str) -> Dict:
+    """kline_cache 兜底取价：返回 {"open": x, "close": y} 或 {}（无行/解析失败/缺该日）。"""
+    now = time.time()
+    if now - _KC_CACHE["ts"] > _KC_TTL:
+        _KC_CACHE["ts"] = now
+        _KC_CACHE["data"] = {}
+    data = _KC_CACHE["data"]
+    if code in data:
+        return data[code].get(day) or {}
+    m: Dict = {}
+    try:
+        r = db.fetch_one("SELECT kline_data FROM kline_cache WHERE code=%s", (code,))
+        arr = json.loads((r or {}).get("kline_data") or "[]")
+        if isinstance(arr, dict):
+            arr = arr.get("data") or arr.get("klines") or []
+        for x in (arr if isinstance(arr, list) else []):
+            if not isinstance(x, dict):
+                continue
+            d = str(x.get("date") or "")[:10]
+            try:
+                o, c = float(x.get("open")), float(x.get("close"))
+            except (TypeError, ValueError):
+                continue
+            if d and o > 0 and c > 0:
+                m[d] = {"open": o, "close": c}
+    except Exception as e:
+        print(f"[picks] kline_cache fallback {code} failed: {str(e)[:70]}")   # ASCII
+    data[code] = m
+    return data[code].get(day) or {}
+
+
 def update_shadow(day: str = None, limit_days: int = 45) -> Dict:
     """补影子跟踪：入场价（次日开盘）+ 各持有期收益（个股 T+1/3/5，E2 T+20）。
 
@@ -216,6 +261,7 @@ def update_shadow(day: str = None, limit_days: int = 45) -> Dict:
         return {"ok": False, "error": str(e)[:70]}
 
     filled = 0
+    fallback_filled = 0
     for r in rows:
         code, sig = str(r.get("code")), str(r.get("date"))[:10]
         src = str(r.get("source"))
@@ -230,6 +276,11 @@ def update_shadow(day: str = None, limit_days: int = 45) -> Dict:
                     "SELECT open FROM backtest_prices WHERE code=%s AND date=%s", (code, nxt))
                 entry = _f((q or {}).get("open"))
                 if not entry or entry <= 0:
+                    # ★ 兜底：backtest_prices 缺价（票不在回填池）⇒ 读 kline_cache 快照
+                    entry = _f(_kline_px(code, nxt).get("open"))
+                    if entry:
+                        fallback_filled += 1
+                if not entry or entry <= 0:
                     continue
                 sets["entry_price"] = entry
             for n in HOLDS + _HOLDS_EXTRA.get(src, ()):
@@ -239,6 +290,11 @@ def update_shadow(day: str = None, limit_days: int = 45) -> Dict:
                 c = db.fetch_one(
                     "SELECT close FROM backtest_prices WHERE code=%s AND date=%s", (code, td))
                 close = _f((c or {}).get("close"))
+                if not close or close <= 0:
+                    # ★ 兜底：同上（能填多少填多少，快照末日之后留 NULL 待重访）
+                    close = _f(_kline_px(code, td).get("close"))
+                    if close:
+                        fallback_filled += 1
                 if close and close > 0:
                     sets[f"t{n}_pct"] = round((close / entry - 1) * 100, 2)
             if not sets:
@@ -249,7 +305,10 @@ def update_shadow(day: str = None, limit_days: int = 45) -> Dict:
             filled += 1
         except Exception as e:
             print(f"[picks] shadow {code} failed: {str(e)[:70]}")
-    return {"ok": True, "date": d, "filled": filled, "checked": len(rows)}
+    return {"ok": True, "date": d, "filled": filled, "checked": len(rows),
+            "fallback_filled": fallback_filled,
+            "note": ("backtest_prices 缺价时用 kline_cache 快照兜底"
+                     if fallback_filled else "")}
 
 
 def list_rows(days: int = 10, source: str = "") -> Dict:
