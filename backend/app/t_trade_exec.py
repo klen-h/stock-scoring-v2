@@ -63,6 +63,14 @@ _T_SIM_TABLE = "t_sim_positions"
 #   ⚠️ 只记录"刷新动作"；历史 t_sim_positions / t_trades **一律不改**，
 #      "历史按新口径重算" 在 `shadow_board()` 里只读实时算。
 _T_SHADOW_TABLE = "t_base_shadow"
+# ★★ 2026-12-26（用户：「或者你加一个按钮…盘前大利空主观上会禁止买入，
+#   你同时保留我的动作和现在的交易逻辑，作为对照」）：
+#   · `t_manual_gate`：按日「今日禁止买入」手动闸（block_buy=1 ⇒ 当日暂停自动建模拟底仓 + 做T开新）
+#   · `t_manual_shadow`：被闸拦下的「建仓计划自动建模拟底仓」按**系统原逻辑**记的对照影子仓
+#     （同价/同股数/同计划；之后该计划的 target/stop 触发会把它照常平掉）
+#     ⇒ 事后可对比「我的动作（没买） vs 系统原逻辑（本会买）」。
+_T_MANUAL_GATE_TABLE = "t_manual_gate"
+_T_MANUAL_SHADOW_TABLE = "t_manual_shadow"
 _ready = False
 
 
@@ -272,6 +280,40 @@ def ensure_tables() -> None:
                 new_expected TEXT,
                 refreshed_at TEXT
             )""")
+        # ★★ 2026-12-26：手动「今日禁止买入」按日闸 + 对照影子（见文件顶常量说明）
+        db.execute(f"""
+            CREATE TABLE IF NOT EXISTS {_T_MANUAL_GATE_TABLE} (
+                date TEXT PRIMARY KEY,
+                block_buy INTEGER DEFAULT 0,
+                note TEXT DEFAULT '',
+                created_at TEXT, updated_at TEXT
+            )""")
+        db.execute(f"""
+            CREATE TABLE IF NOT EXISTS {_T_MANUAL_SHADOW_TABLE} (
+                id TEXT PRIMARY KEY,
+                gate_date TEXT,
+                code TEXT NOT NULL,
+                name TEXT DEFAULT '',
+                plan_id TEXT DEFAULT '',
+                plan_type TEXT DEFAULT '',
+                open_price REAL DEFAULT 0,
+                shares INTEGER DEFAULT 0,
+                ratio REAL,
+                buy_price REAL,
+                stop_loss REAL,
+                target REAL,
+                open_date TEXT,
+                status TEXT DEFAULT 'holding',
+                close_price REAL,
+                close_date TEXT,
+                close_reason TEXT,
+                pnl REAL,
+                pnl_pct REAL,
+                note TEXT DEFAULT '',
+                created_at TEXT, updated_at TEXT, closed_at TEXT
+            )""")
+        db.execute(f"CREATE INDEX IF NOT EXISTS idx_t_mshadow_plan "
+                   f"ON {_T_MANUAL_SHADOW_TABLE} (plan_id, status)")
         _ready = True
     except Exception as e:
         # 吞异常必须可见（GUARDRAILS #11）
@@ -1592,6 +1634,138 @@ def close_sim(code: str, note: str = "") -> bool:
     except Exception as e:
         print(f"[t-trade] close_sim failed: {str(e)[:80]}")
         return False
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  手动「今日禁止买入」闸 + 对照影子（2026-12-26，用户需求）
+# ══════════════════════════════════════════════════════════════════════════
+# 【为什么是"按日"】
+#   用户盘前看消息主观判断"今天大利空、不买"⇒ 需要**当天生效**的开关；次日自动失效
+#   （不残留），避免忘记关导致长期停摆。
+# 【为什么要留对照影子】
+#   被闸拦下的建仓如果只是"什么都不记"，就无法回答"如果我今天没拦，系统会赚还是亏"。
+#   ⇒ 把本应建的仓（同价/同股数/同计划）写进 `t_manual_shadow`，之后同一条计划的
+#     target/stop 触发会把影子一并平掉（`close_shadow_by_plan`）。
+#   ⚠️ 影子**不参与** `holdings()` / 做T / 页面模拟仓计数（独立表），只是对照账本。
+
+def manual_gate_get(day: str = None) -> Dict:
+    """某日的手动「禁止买入」闸状态（缺省今天）。"""
+    ensure_tables()
+    d = str(day or _today())[:10]
+    try:
+        r = db.fetch_one(f"SELECT * FROM {_T_MANUAL_GATE_TABLE} WHERE date=%s", (d,))
+    except Exception as e:
+        print(f"[t-trade] manual_gate_get failed: {str(e)[:70]}")
+        r = None
+    r = dict(r) if r else {}
+    return {"date": d, "block_buy": bool(r.get("block_buy")),
+            "note": str(r.get("note") or ""),
+            "updated_at": str(r.get("updated_at") or "")}
+
+
+def manual_gate_set(block_buy: bool, note: str = "", day: str = None) -> Dict:
+    """设/取消某日「今日禁止买入」（幂等 upsert；保留记录作审计）。"""
+    ensure_tables()
+    d = str(day or _today())[:10]
+    now = _now()
+    try:
+        old = db.fetch_one(
+            f"SELECT created_at FROM {_T_MANUAL_GATE_TABLE} WHERE date=%s", (d,)) or {}
+        db.upsert(_T_MANUAL_GATE_TABLE, {
+            "date": d, "block_buy": 1 if block_buy else 0,
+            "note": str(note or ""),
+            "created_at": str(dict(old).get("created_at") or now),
+            "updated_at": now,
+        }, conflict_columns=["date"])
+    except Exception as e:
+        print(f"[t-trade] manual_gate_set failed: {str(e)[:70]}")
+        return {"date": d, "block_buy": bool(block_buy), "note": str(note or ""),
+                "error": str(e)[:80]}
+    return manual_gate_get(d)
+
+
+def manual_buy_blocked(day: str = None) -> bool:
+    """当天是否手动「禁止买入」（DB 异常 ⇒ fail-open False，不会误停交易）。"""
+    return bool(manual_gate_get(day).get("block_buy"))
+
+
+def open_shadow(code: str, name: str, price: float, shares: int, *,
+                plan_id: str = "", plan_type: str = "", ratio: float = 0.0,
+                buy_price: float = 0.0, stop_loss: float = 0.0, target: float = 0.0,
+                day: str = None, note: str = "") -> Optional[Dict]:
+    """记一条「对照影子」建仓（被手动闸拦下的建仓计划按系统原逻辑本会建的仓）。"""
+    ensure_tables()
+    c = str(code or "").strip()
+    if not c or price <= 0 or shares <= 0:
+        return None
+    d = str(day or _today())[:10]
+    sid = "msh|%s|%s" % (plan_id or c, d)
+    now = _now()
+    rec = {"id": sid, "gate_date": d, "code": c, "name": str(name or c),
+           "plan_id": str(plan_id or ""), "plan_type": str(plan_type or ""),
+           "open_price": round(float(price), 3), "shares": int(shares),
+           "ratio": float(ratio or 0), "buy_price": float(buy_price or 0),
+           "stop_loss": float(stop_loss or 0), "target": float(target or 0),
+           "open_date": d, "status": "holding", "note": str(note or ""),
+           "created_at": now, "updated_at": now}
+    try:
+        old = db.fetch_one(f"SELECT * FROM {_T_MANUAL_SHADOW_TABLE} WHERE id=%s", (sid,))
+        if old:
+            return dict(old)
+        db.upsert(_T_MANUAL_SHADOW_TABLE, rec, conflict_columns=["id"])
+        return rec
+    except Exception as e:
+        print(f"[t-trade] open_shadow {c} failed: {str(e)[:70]}")
+        return None
+
+
+def close_shadow_by_plan(plan_id: str, price: float, reason: str = "") -> Optional[Dict]:
+    """按计划 ID 平掉对照影子仓并记账（与 `close_sim_by_plan` 同口径：含 T+1 不可当日平）。"""
+    ensure_tables()
+    pid = str(plan_id or "")
+    if not pid or price <= 0:
+        return None
+    try:
+        row = db.fetch_one(
+            f"SELECT * FROM {_T_MANUAL_SHADOW_TABLE} WHERE plan_id=%s AND status='holding' "
+            f"ORDER BY created_at LIMIT 1", (pid,))
+        if not row:
+            return None
+        row = dict(row)
+        if str(row.get("open_date") or "")[:10] >= _today():
+            return {"code": row.get("code"), "skipped": True,
+                    "open_date": row.get("open_date")}
+        cost, shares = float(row.get("open_price") or 0), float(row.get("shares") or 0)
+        if cost <= 0 or shares <= 0:
+            return None
+        pnl = round((price - cost) * shares, 2)
+        pnl_pct = round((price / cost - 1) * 100, 2)
+        now = _now()
+        db.execute(
+            f"UPDATE {_T_MANUAL_SHADOW_TABLE} SET status='closed', close_price=%s, "
+            f"close_date=%s, close_reason=%s, pnl=%s, pnl_pct=%s, closed_at=%s, "
+            f"updated_at=%s, note=%s WHERE id=%s AND status='holding'",
+            (round(price, 3), _today(), reason or "", pnl, pnl_pct, now, now,
+             reason or "", str(row.get("id"))))
+        return {"code": row.get("code"), "shares": shares, "cost": cost,
+                "close": round(price, 3), "pnl": pnl, "pnl_pct": pnl_pct,
+                "reason": reason or ""}
+    except Exception as e:
+        print(f"[t-trade] close_shadow_by_plan {pid} failed: {str(e)[:70]}")
+        return None
+
+
+def shadow_positions(limit: int = 200) -> List[Dict]:
+    """对照影子列表（新的在前）。"""
+    ensure_tables()
+    try:
+        rows = db.fetch(
+            f"SELECT * FROM {_T_MANUAL_SHADOW_TABLE} "
+            f"ORDER BY open_date DESC, created_at DESC LIMIT %s", (int(limit),)) or []
+        return [dict(r) for r in rows]
+    except Exception as e:
+        print(f"[t-trade] shadow_positions failed: {str(e)[:70]}")
+        return []
 
 
 def today_bought(code: str, day: str = None) -> float:

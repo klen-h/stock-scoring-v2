@@ -460,3 +460,39 @@ def get_shadow(user: dict = Depends(get_current_user)):
     ② 历史按新口径重算的影子盈亏（不改历史数据）。
     """
     return TX.shadow_board()
+
+
+@router.get("/manual-gate")
+def get_manual_gate(date: str = None, user: dict = Depends(get_current_user)):
+    """手动「今日禁止买入」闸 + 对照影子（★ 2026-12-26 用户需求）。
+
+    · `block_buy=1` ⇒ 当天**建仓计划自动建模拟底仓**与**做T 开新仓**暂停
+      （已持仓的止盈/止损/平仓照常；次日自动失效）。
+    · 被拦下的建仓按系统原逻辑记入对照影子 `t_manual_shadow`（同价/同股数/同计划），
+      之后该计划到 target/stop 会照常把影子平掉 ⇒ 可对比「我的主观禁止 vs 系统原逻辑」。
+    · 返回：`{date, block_buy, note, updated_at, shadow:{open, closed, win, total_pnl, items}}`
+    """
+    g = TX.manual_gate_get(date)
+    items = TX.shadow_positions(200)
+    closed = [x for x in items if str(x.get("status")) == "closed"]
+    total = sum(float(x.get("pnl") or 0) for x in closed)
+    return {
+        **g,
+        "shadow": {
+            "open": len([x for x in items if str(x.get("status")) == "holding"]),
+            "closed": len(closed),
+            "win": sum(1 for x in closed if float(x.get("pnl") or 0) > 0),
+            "total_pnl": round(total, 2),
+            "items": items[:60],
+        },
+    }
+
+
+@router.post("/manual-gate")
+def set_manual_gate(payload: dict = Body(...),
+                    user: dict = Depends(get_current_user)):
+    """开关「今日禁止买入」：body `{block_buy: true/false, note?: str, date?: YYYY-MM-DD}`。"""
+    out = TX.manual_gate_set(bool(payload.get("block_buy")),
+                             note=str(payload.get("note") or ""),
+                             day=payload.get("date"))
+    return out

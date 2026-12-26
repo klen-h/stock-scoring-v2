@@ -49,6 +49,51 @@
       </div>
     </div>
 
+    <!-- ★★ 2026-12-26（用户：「或者你加一个按钮…盘前大利空主观上会禁止买入，
+         你同时保留我的动作和现在的交易逻辑，作为对照」）：手动按日闸 + 对照影子 -->
+    <div class="bg-card border rounded-lg p-3 flex items-start justify-between gap-3 flex-wrap"
+         :class="gate.block_buy ? 'border-rose-500/50' : 'border-border'">
+      <div class="space-y-1 min-w-0">
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="text-xs font-semibold">今日手动闸</span>
+          <span v-if="gate.block_buy" class="text-[11px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300">
+            ⛔ 今日禁止买入（已生效 · {{ gate.date }}）
+          </span>
+          <span v-else class="text-[11px] text-muted">未开启（{{ gate.date || '今日' }}）：自动建仓 / 做T开新照常</span>
+        </div>
+        <div class="text-[10px] text-muted leading-relaxed">
+          开启后：今日 <b>建仓计划自动建模拟底仓</b> 与 <b>做T 开新仓</b> 暂停（已持仓的止盈/止损/平仓照常；次日自动失效）。
+          被拦下的建仓按系统原逻辑记入<b>对照影子</b>（同价/同股数/同计划，后续 target/stop 照常平影子）⇒ 事后对比「我的禁止 vs 系统原逻辑」。
+        </div>
+        <div v-if="gateShadow && (gateShadow.open || gateShadow.closed)" class="text-[11px]">
+          对照影子：持有 <b>{{ gateShadow.open }}</b> 笔 · 已平 <b>{{ gateShadow.closed }}</b> 笔
+          <span v-if="gateShadow.closed">（胜 {{ gateShadow.win }}/{{ gateShadow.closed }}，合计
+            <b :class="Number(gateShadow.total_pnl) >= 0 ? 'text-rose-300' : 'text-emerald-300'">{{ Number(gateShadow.total_pnl) > 0 ? '+' : '' }}{{ gateShadow.total_pnl }} 元</b>）</span>
+        </div>
+        <div v-if="gateShadow && gateShadow.items && gateShadow.items.length"
+             class="text-[10px] text-muted space-y-0.5 max-h-28 overflow-y-auto">
+          <div v-for="s in gateShadow.items.slice(0, 12)" :key="s.id">
+            {{ s.open_date }} {{ s.name }}（{{ s.code }}）{{ s.shares }}股 @{{ s.open_price }}
+            <template v-if="s.status === 'closed'">
+              → {{ s.close_reason === 'target' ? '达目标' : (s.close_reason === 'stop' ? '破止损' : s.close_reason) }}
+              <span :class="Number(s.pnl) >= 0 ? 'text-rose-300' : 'text-emerald-300'">{{ Number(s.pnl) > 0 ? '+' : '' }}{{ s.pnl }} 元（{{ s.pnl_pct }}%）</span>
+            </template>
+            <template v-else>· 持有中</template>
+          </div>
+        </div>
+      </div>
+      <div class="flex flex-col items-end gap-1 shrink-0">
+        <button type="button" @click="toggleManualGate" :disabled="gateBusy"
+          :class="gate.block_buy
+            ? 'bg-rose-500/20 text-rose-300 hover:bg-rose-500/30'
+            : 'bg-white/5 text-muted hover:text-gray-200'"
+          class="px-3 py-1.5 rounded text-xs border border-border disabled:opacity-50">
+          {{ gateBusy ? '...' : (gate.block_buy ? '取消今日禁止买入' : '⛔ 今日禁止买入') }}
+        </button>
+        <span v-if="gateErr" class="text-[10px] text-rose-400">{{ gateErr }}</span>
+      </div>
+    </div>
+
     <!-- ★★★ 2026-12-05（用户："实现模拟持仓与做T记录的展示，整体呈现为线性时间流程，
          每笔成交需标注具体时和分；页面需提供筛选入口"）：**视图切换**
          原来只有「计划列表」，模拟仓和做T流水割裂在两个页面 ⇒ 看不到时间上的因果。 -->
@@ -354,7 +399,8 @@
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { getStockRealtime, searchStock, getTTradeSim, getTTradeTimeline } from '../api'
+import { getStockRealtime, searchStock, getTTradeSim, getTTradeTimeline,
+  getTTradeManualGate, setTTradeManualGate } from '../api'
 import {
   useTradePlans, addPlan, removePlan, evaluatePlanStatus,
   calcRiskReward, calcDistanceToBuy, calcT1Performance,
@@ -384,6 +430,42 @@ const tradingNow = ref(isTradingTime())
 let timer = null
 
 const summary = usePlansSummary(realtimeMap)
+
+// ── 手动「今日禁止买入」闸 + 对照影子（★ 2026-12-26 用户需求）──
+const gate = ref({ date: '', block_buy: false, note: '', updated_at: '' })
+const gateShadow = ref({ open: 0, closed: 0, win: 0, total_pnl: 0, items: [] })
+const gateBusy = ref(false)
+const gateErr = ref('')
+
+async function loadGate() {
+  try {
+    const { data } = await getTTradeManualGate()
+    if (data) {
+      gate.value = data
+      if (data.shadow) gateShadow.value = data.shadow
+    }
+  } catch (e) {
+    // 手动闸加载失败不影响交易计划列表（静默保留上次值）
+  }
+}
+
+async function toggleManualGate() {
+  gateBusy.value = true
+  gateErr.value = ''
+  try {
+    const next = !gate.value.block_buy
+    const { data } = await setTTradeManualGate({
+      block_buy: next,
+      note: next ? '盘前主观判断大利空·今日禁止买入' : '',
+    })
+    if (data) gate.value = { ...gate.value, ...data }
+    await loadGate()
+  } catch (e) {
+    gateErr.value = (e && e.message) || '操作失败'
+  } finally {
+    gateBusy.value = false
+  }
+}
 
 // ══════════════════════════════════════════════════════════════════════════
 //  时间线（模拟持仓 + 做T 的统一事件流）—— 2026-12-05
@@ -635,6 +717,7 @@ const tableRows = computed(() => {
 
 // ── 刷新：拉行情 + 状态机判定 + 通知检查 ──
 async function refresh() {
+  loadGate()
   if (!plans.value.length) return
   loading.value = true
   countdown.value = 0

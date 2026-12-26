@@ -135,6 +135,10 @@ export const autoTTradePool = (params = {}) => http.post('/t-trade/pool/auto', n
 //   底仓口径影子榜（只读）：① 建仓计划旧建议 → 新建议(≥5000 元) 对照；
 //   ② 历史按新口径重算的影子盈亏（不改历史数据）。
 export const getTTradeShadow = () => http.get('/t-trade/shadow', { timeout: 30000 })
+// ★★ 2026-12-26（用户：「盘前大利空主观上会禁止买入，保留我的动作与系统逻辑作对照」）：
+//   手动「今日禁止买入」按日闸 + 对照影子（被拦下的建仓按系统原逻辑记影子仓，后续 target/stop 照常平）
+export const getTTradeManualGate = (params = {}) => http.get('/t-trade/manual-gate', { params })
+export const setTTradeManualGate = (payload) => http.post('/t-trade/manual-gate', payload)
 
 export const getCoachReviewSummary = (date = '', days = 20) =>
   http.get('/coach/review-summary', { params: { date, days } })

@@ -1752,6 +1752,16 @@ def _calc_vol_ratios(codes: list, quotes: dict) -> dict:
 _PLAN_TRIGGER_DEDUPE = {"date": None, "keys": set()}
 
 
+def _t_manual_buy_blocked(day: str) -> bool:
+    """是否手动「今日禁止买入」（读 `t_manual_gate`；异常 fail-open=False，不误停交易）。"""
+    try:
+        from app import t_trade_exec as TX
+        return bool(TX.manual_buy_blocked(day))
+    except Exception as e:
+        print(f"[plan-trigger] manual gate check failed: {str(e)[:60]}")
+        return False
+
+
 def _plan_auto_build(p: dict, price: float, day: str) -> dict:
     """建仓点命中 ⇒ **自动建一笔模拟底仓**（用户：价格到位，系统自动处理）。
 
@@ -1795,6 +1805,20 @@ def _plan_auto_build(p: dict, price: float, day: str) -> dict:
         print(f"[plan-trigger] auto_build ratio {code} failed: {str(e)[:60]}")
     # ★★ 2026-12-26（改善 1）：建模拟底仓也要够大到摊薄固定佣金（单笔成交额 ≥ 5000 元）
     shares = max(300, TT.min_base_shares_for_turnover(price, ratio))
+    # ★★ 2026-12-26（用户：「今日禁止买入」按钮 + 对照）：
+    #   手动闸开启 ⇒ **不建真模拟底仓**，改记「对照影子」`t_manual_shadow`
+    #   （同价/同股数/同计划；后续该计划的 target/stop 会把影子一并平掉）。
+    if _t_manual_buy_blocked(day):
+        sh = TX.open_shadow(code, p.get("name") or code, price, shares,
+                            plan_id=str(p.get("id") or ""),
+                            plan_type=str(p.get("plan_type") or ""),
+                            ratio=ratio, buy_price=float(p.get("buy_price") or 0),
+                            stop_loss=float(p.get("stop_loss") or 0),
+                            target=float(p.get("target") or 0),
+                            day=day, note="手动禁止买入｜对照影子")
+        print(f"[plan-trigger] manual gate ON {day}: skip build {code} → 记对照影子")
+        return {"built": False, "shadow": True, "shares": shares, "price": price,
+                "shadow_id": (sh or {}).get("id")}
     r = TX.auto_build(code, p.get("name") or code, price, shares,
                       plan_id=str(p.get("id") or ""),
                       note="建仓点触发自动建（模拟）", day=day)
@@ -1979,6 +2003,11 @@ async def trade_plan_trigger_loop():
                                 elif built.get("skipped"):
                                     text = (text + "\n（已有模拟底仓 %.0f 股，不重复建）"
                                             % float(built.get("shares") or 0))
+                                elif built.get("shadow"):
+                                    text = (text + "\n⛔ **今日手动禁止买入** ⇒ 未建模拟底仓；"
+                                            "已记「对照影子」%d 股 @ %.2f"
+                                            "（按系统原逻辑本会建仓，之后到目标/止损照常平影子作对照）"
+                                            % (int(built["shares"]), built["price"]))
                             # ★★ 2026-11-15（用户："重新审视…交易计划的交易逻辑，
                             #   有可能已经落后项目了"）：**按语义分流**，原来 5 种全走 risk。
                             #   · `stop` = 要认错，**真风险** ⇒ `risk` 群（必须立刻看到）
@@ -1999,15 +2028,22 @@ async def trade_plan_trigger_loop():
                                 #   到目标/止损 ⇒ **自动平掉模拟仓并记账**，
                                 #   把真实盈亏写进推送（不是只把状态改成"达目标✓"）。
                                 closed = TX.close_sim_by_plan(p["id"], price, kind)
+                                # ★★ 2026-12-26：手动禁止买入期间的「对照影子」也按同一
+                                #   target/stop 平掉（有影子没模拟仓时也能闭环）
+                                sh_closed = TX.close_shadow_by_plan(p["id"], price, kind)
+                                _skip = ((closed and closed.get("skipped"))
+                                         or (sh_closed and sh_closed.get("skipped")))
                                 # ★★★ 2026-12-05（用户：\"当天建底仓、当天卖出，而市场是 T+1\"）：
                                 #   今日建的仓**当天不能卖** ⇒ 不平仓、**不置终态**。
                                 #   ⚠️ 不置终态是关键：若置成 targeted/stopped，上层就再也
                                 #      不会捞到它 ⇒ 仓位永远挂着没人管。保持 holding，
                                 #      明天 `_PLAN_TRIGGER_DEDUPE` 的 key 带日期会重新触发。
-                                if closed and closed.get("skipped"):
+                                if _skip:
+                                    _od = ((closed or {}).get("open_date")
+                                           or (sh_closed or {}).get("open_date"))
                                     text = (
                                         text + "\n⚠️ **T+1 不可当日平仓**（今日刚建仓 "
-                                        "%s）—— 保持模拟持仓，明日再判" % closed.get("open_date"))
+                                        "%s）—— 保持持仓，明日再判" % _od)
                                 else:
                                     if closed:
                                         _sg = "+" if closed["pnl"] >= 0 else ""
@@ -2018,12 +2054,20 @@ async def trade_plan_trigger_loop():
                                             % (int(closed["shares"]), closed["cost"],
                                                closed["close"], _sg, closed["pnl"],
                                                _sg, closed["pnl_pct"]))
+                                    if sh_closed:
+                                        _sg = "+" if sh_closed["pnl"] >= 0 else ""
+                                        text = (
+                                            text + "\n**对照影子已平**（手动禁止买入期间本会建仓）"
+                                            " %d股 %.2f→%.2f，对照盈亏 %s%.2f 元（%s%.2f%%）"
+                                            % (int(sh_closed["shares"]), sh_closed["cost"],
+                                               sh_closed["close"], _sg, sh_closed["pnl"],
+                                               _sg, sh_closed["pnl_pct"]))
                                     # 闭环成终态（不再被上层的 waiting/holding 查询捞到）
                                     _end = "targeted" if kind == "target" else "stopped"
                                     db.execute(
                                         "UPDATE user_trade_plans SET status=%s, hit_at=%s "
                                         "WHERE id=%s", (_end, now.isoformat(), p["id"]))
-                            elif built.get("built") or built.get("skipped"):
+                            elif built.get("built") or built.get("skipped") or built.get("shadow"):
                                 # ★ 2026-11-18：建仓后进入 `holding`（**不是 filled**）。
                                 #   原用 filled 是死路：上层只查 waiting ⇒ 目标/止损
                                 #   永远不会触发，模拟仓建了就没人管。
@@ -2208,6 +2252,15 @@ def _t_trade_tick(TT, TX, stocks: dict, now, t_min: int) -> None:
     #   5 分钟回测同向 ⇒ 只拦「开新」，上面 ① 已开仓的平仓/止损照常。
     if not TT.open_window_ok(t_min):
         return
+    # ★★ 2026-12-26（用户：「今日禁止买入」按钮 + 对照）：手动闸开启 ⇒ 今日**不开新T**
+    #   （① 已开仓的平仓/止损在上面照常执行；建仓计划自动建仓同一开关、并记对照影子）。
+    #   读不到闸状态（异常/旧库）⇒ fail-open 不拦。
+    try:
+        if TX.manual_buy_blocked(day):
+            _t_skip_note("--", "今日手动『禁止买入』⇒ 不开新T（已持仓平仓/止损照常）", day)
+            return
+    except Exception as e:
+        print(f"[t-trade] manual gate check failed: {str(e)[:60]}")
     watch = _t_trade_watch_codes()
     if not watch:
         return
