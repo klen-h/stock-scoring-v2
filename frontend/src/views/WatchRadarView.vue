@@ -868,6 +868,20 @@
         </template>
       </div>
 
+      <!-- ★ 2026-12-27：建仓计划位（build_plan 同口径：买点/止损/目标）——
+           与上一行「日内提醒线（阻力=昨收/支撑=min(昨收,5日低)）」是**两套口径**，别混用 -->
+      <div v-if="t.plan && (t.plan.buy || t.plan.stop || t.plan.target)"
+        class="flex items-center gap-2 text-[11px] mb-2 flex-wrap">
+        <span class="px-1.5 py-0.5 rounded text-[10px] border border-violet-500/30 bg-violet-500/10 text-violet-300">建仓计划位</span>
+        <span class="text-muted">买点 <b class="font-mono text-gray-100">{{ fmtP(t.plan.buy) }}</b></span>
+        <span v-if="t.plan.stop != null" class="text-muted">止损 <b class="font-mono text-fall">{{ fmtP(t.plan.stop) }}</b></span>
+        <span v-if="t.plan.target != null" class="text-muted">目标 <b class="font-mono text-rise">{{ fmtP(t.plan.target) }}</b></span>
+        <span v-if="snapOf(t.code) && Number(t.plan.buy) > 0" class="text-muted">
+          距买点 <b class="font-mono" :class="Number(distPct(t.plan.buy, snapOf(t.code).price)) >= 0 ? 'text-rise' : 'text-fall'">{{ fmtSigned(distPct(t.plan.buy, snapOf(t.code).price)) }}%</b>
+        </span>
+        <span class="text-[10px] text-muted/70">{{ planTitle(t.plan) }}</span>
+      </div>
+
       <!-- ★★ 2026-12-02（用户："个股盯盘更希望看到仓位管理指导"）：
            A/B/C 三条件（A 主力根据 / B 不追高 / C 市况）+ 档位 + 被谁压制。
            关键区分：「只等市况」= 转档就能买，值得盯；「个股自身缺口」= 转档也白搭。
@@ -1392,6 +1406,21 @@ function toNum(v) { const n = Number(v); return Number.isFinite(n) ? n : null }
 //   一条 DISTINCT ON SQL，代替原 /t-trade/plans?limit=500 全市场慢请求）。
 //   有 feasible 预案 ⇒ 卡片标「可做T」+ 图上 T支撑/T阻力 点线与分时买卖点标记。
 function tPlanOf(code) { return extraOf(code)?.t_plan || null }
+// ★ 2026-12-27：建仓计划位（status.plan，build_plan 同口径）；与「阻力=昨收」的日内提醒线是两套口径
+function planTitle(p) {
+  if (!p) return ''
+  const bits = []
+  if (p.src === 'user_trade_plans') {
+    bits.push(`交易计划 ${p.plan_date || ''}`)
+    bits.push(p.status === 'holding' ? '已建仓' : '等待买点')
+  } else {
+    bits.push(`build_plan ${p.plan_date || ''}`)
+  }
+  if (p.support_type) bits.push(p.support_type)
+  if (p.space_pct != null) bits.push(`空间 ${p.space_pct}%`)
+  if (p.ratio != null) bits.push(`仓位 ${Math.round(Number(p.ratio) * 100)}%`)
+  return '· ' + bits.join(' · ')
+}
 function tPlanTitle(code) {
   const p = tPlanOf(code)
   if (!p) return ''

@@ -1883,6 +1883,113 @@ _STATUS_CACHE = {"ts": 0.0, "key": "", "data": None}
 _STATUS_TTL = 10.0
 
 
+def _pf(v) -> Optional[float]:
+    """安全转正 float（None/0/负/非法 → None，不编造价位）。"""
+    try:
+        x = float(v)
+        return x if x > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _plan_levels_map(codes: List[str], day: str) -> Dict[str, Dict]:
+    """★ 2026-12-27：批量取「建仓计划」价位（口径 = `t_trade.build_plan` / `t_trade_exec`），
+    供盯盘卡在「日内提醒线（阻力=昨收 / 支撑=min(昨收,近5日低)）」之外**并列展示**：
+      ① `user_trade_plans` 的活跃计划（waiting/holding，取主用户）
+         → buy（买点=支撑）/ stop（止损=支撑−0.5×ATR）/ target（目标=阻力）
+      ② 无活跃计划的票：`t_plans` 最新 plan_date 的 feasible `build_plan` 位
+         → support / resistance；止损按 `build_plan_row` 同式 `support − 0.5×ATR`
+      （无 ATR 时回退 support×0.97，同 `build_plan_row`）
+    返回 {code: plan}；只读、失败静默（缺 = 不显示，不编造）。
+    优先级 ①（建仓/交易计划，含 `t_build`）> ②（当日 feasible 预案）。
+    ⚠️ 与日内提醒线是**两套口径**：这里才是「买点/止损/目标」——不要拿昨收当建仓阻力。
+    """
+    out: Dict[str, Dict] = {}
+    cs = list(dict.fromkeys([str(c) for c in (codes or []) if c]))[:80]
+    if not cs:
+        return out
+    ph = ",".join(["%s"] * len(cs))
+
+    # ① 活跃建仓/交易计划（user_trade_plans）
+    try:
+        uid = None
+        try:
+            from app.portfolio_scope import primary_user_id
+            uid = primary_user_id()
+        except Exception:
+            uid = None
+        sql = ("SELECT id, code, plan_type, buy_price, stop_loss, target, status, created_at "
+               "FROM user_trade_plans WHERE code IN (" + ph + ") "
+               "AND status IN ('waiting','holding')")
+        params: List = list(cs)
+        if uid is not None:
+            sql += " AND user_id=%s"
+            params.append(uid)
+        sql += " ORDER BY created_at DESC"
+        rows = db.fetch(sql, tuple(params)) or []
+        for r in rows:
+            c = str(r.get("code") or "")
+            if not c or c in out:
+                continue
+            buy = _pf(r.get("buy_price"))
+            stop = _pf(r.get("stop_loss"))
+            tgt = _pf(r.get("target"))
+            if not (buy or stop or tgt):
+                continue
+            out[c] = {
+                "src": "user_trade_plans",
+                "plan_id": str(r.get("id") or ""),
+                "plan_type": str(r.get("plan_type") or ""),
+                "status": str(r.get("status") or ""),
+                "plan_date": str(r.get("created_at") or "")[:10],
+                "buy": buy, "stop": stop, "target": tgt,
+                "support_type": "", "space_pct": None, "ratio": None,
+            }
+    except Exception as e:
+        print(f"[watch-radar] plan(user_trade_plans) failed: {str(e)[:70]}")     # ASCII
+
+    # ② t_plans 最新 plan_date 的 feasible 预案（build_plan 同口径；缺 ① 的票才补）
+    miss = [c for c in cs if c not in out]
+    if miss:
+        try:
+            r = db.fetch_one(
+                "SELECT MAX(plan_date) AS d FROM t_plans WHERE plan_date <= %s",
+                (str(day or "")[:10],))
+            pd = str((r or {}).get("d") or "")[:10]
+            if pd:
+                ph2 = ",".join(["%s"] * len(miss))
+                rows = db.fetch(
+                    "SELECT code, plan_date, support, support_type, resistance, atr, "
+                    "space_pct, ratio FROM t_plans "
+                    "WHERE plan_date=%s AND feasible=1 AND code IN (" + ph2 + ")",
+                    (pd,) + tuple(miss)) or []
+                for x in rows:
+                    c = str(x.get("code") or "")
+                    if not c or c in out:
+                        continue
+                    sup = _pf(x.get("support"))
+                    res = _pf(x.get("resistance"))
+                    atr = _pf(x.get("atr"))
+                    if not (sup or res):
+                        continue
+                    stop = (round(sup - atr * 0.5, 2) if (sup and atr)
+                            else (round(sup * 0.97, 2) if sup else None))
+                    out[c] = {
+                        "src": "t_plans",
+                        "plan_id": "",
+                        "plan_type": "",
+                        "status": "feasible",
+                        "plan_date": str(x.get("plan_date") or pd)[:10],
+                        "buy": sup, "stop": stop, "target": res,
+                        "support_type": str(x.get("support_type") or ""),
+                        "space_pct": _pf(x.get("space_pct")),
+                        "ratio": _pf(x.get("ratio")),
+                    }
+        except Exception as e:
+            print(f"[watch-radar] plan(t_plans) failed: {str(e)[:70]}")          # ASCII
+    return out
+
+
 def status(day: str = None) -> Dict:
     """清单 + 当日关键位 + 已触发信号（接口/前端用，**10 秒缓存**）。"""
     ensure_tables()
@@ -1927,6 +2034,14 @@ def status(day: str = None) -> Dict:
         + [str(n.get("code")) for n in news]
         + [str(p.get("code")) for p in patt]
         + [str(b.get("code")) for b in built], d)
+    # ★ 2026-12-27：并列下发「建仓计划位」（build_plan 同口径：买点/止损/目标），
+    #   与上面的日内提醒线（阻力=昨收/支撑=min(昨收,近5日低)）是两套口径，绝不混用
+    _plan_map = _plan_levels_map(
+        [str(t.get("code")) for t in targets]
+        + [str(r.get("code")) for r in rot]
+        + [str(n.get("code")) for n in news]
+        + [str(p.get("code")) for p in patt]
+        + [str(b.get("code")) for b in built], d)
     out = []
     for t in targets:
         code = str(t.get("code"))
@@ -1934,6 +2049,7 @@ def status(day: str = None) -> Dict:
         out.append({"code": code, "name": t.get("name") or "",
                     "support": lv.get("support"), "resistance": lv.get("resistance"),
                     "s_src": lv.get("s_src"), "r_src": lv.get("r_src"),
+                    "plan": _plan_map.get(code),
                     # ★ source: manual（用户自定义）/ portfolio（默认跟随持仓）
                     "source": t.get("source") or "manual"})
     # 候选池 targets（带题材/到期/影子收益，前端 tab 用）
@@ -1944,7 +2060,8 @@ def status(day: str = None) -> Dict:
         rot_out.append({**r,
                         "support": lv.get("support"),
                         "resistance": lv.get("resistance"),
-                        "s_src": lv.get("s_src"), "r_src": lv.get("r_src")})
+                        "s_src": lv.get("s_src"), "r_src": lv.get("r_src"),
+                        "plan": _plan_map.get(code)})
     # ★ 2026-12-20：消息映射候选池 targets（带「消息映射」/方向/主线标记 + 到期）
     # ★ 同日：与手动/题材卡一样下发撑/阻（WatchChartPane 画线 + 已突破/已跌破/距关键位）
     news_out = []
@@ -1954,7 +2071,8 @@ def status(day: str = None) -> Dict:
         news_out.append({**n,
                          "support": lv.get("support"),
                          "resistance": lv.get("resistance"),
-                         "s_src": lv.get("s_src"), "r_src": lv.get("r_src")})
+                         "s_src": lv.get("s_src"), "r_src": lv.get("r_src"),
+                         "plan": _plan_map.get(code)})
     _news_date = max((x.get("signal_date") or "" for x in news_out), default="")
     # ★ 2026-12-22：形态候选池 targets（带日报形态字段 + 撑/阻），无到期
     patt_out = []
@@ -1964,7 +2082,8 @@ def status(day: str = None) -> Dict:
         patt_out.append({**p,
                          "support": lv.get("support"),
                          "resistance": lv.get("resistance"),
-                         "s_src": lv.get("s_src"), "r_src": lv.get("r_src")})
+                         "s_src": lv.get("s_src"), "r_src": lv.get("r_src"),
+                         "plan": _plan_map.get(code)})
     # ★★ 2026-12-26：建仓个股 targets（带买点 buy_price/buy_date/shares + 撑/阻）
     built_out = []
     for b in built:
@@ -1973,7 +2092,8 @@ def status(day: str = None) -> Dict:
         built_out.append({**b,
                           "support": lv.get("support"),
                           "resistance": lv.get("resistance"),
-                          "s_src": lv.get("s_src"), "r_src": lv.get("r_src")})
+                          "s_src": lv.get("s_src"), "r_src": lv.get("r_src"),
+                          "plan": _plan_map.get(code)})
     try:
         logs = [dict(r) for r in (db.fetch(
             f"SELECT * FROM {_T_LOG} WHERE date=%s ORDER BY pushed_at DESC", (d,)) or [])]
@@ -2023,6 +2143,11 @@ def status(day: str = None) -> Dict:
                "wall_abs": WALL_ABS, "wall_ratio": WALL_RATIO,
                "interval_sec": CHECK_INTERVAL,
                "push_kinds": list(PUSH_KINDS),
+               # ★ 2026-12-27：建仓计划位（与上面日内提醒线是两套口径）
+               "plan": ("建仓计划位（build_plan 同口径）：user_trade_plans 活跃计划优先，"
+                        "其次 t_plans 最新 feasible；买点=支撑 / 目标=阻力 / "
+                        "止损=支撑−0.5×ATR。与日内提醒线（昨收/近5日低）不是一套，"
+                        "不要拿昨收当建仓阻力"),
            }}
     _STATUS_CACHE.update({"ts": _now, "key": d, "data": res})
     return res
