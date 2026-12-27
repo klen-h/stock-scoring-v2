@@ -142,6 +142,14 @@ export const setTTradeManualGate = (payload) => http.post('/t-trade/manual-gate'
 // ★ 2026-12-26（用户：「把模拟底仓这套绩效统计…做成页面卡片」）：
 //   已平仓胜率/盈亏比/持有期/target vs stop + 持有中浮盈（按最新 t_plans.price_ref）
 export const getTTradeSimPerf = () => http.get('/t-trade/sim-perf', { timeout: 30000 })
+// ★★ 2026-12-27（P0）：建仓计划绩效复核看板（扣费净期望 + 按开仓日聚类 CI +
+//   切片 OOS/规模/规则版本/月/市况 + 组合风控护栏 + 周快照 + 预登记台账）
+export const getTTradePerf = (params = {}) =>
+  http.get('/t-trade/perf', { params, timeout: 30000 })
+export const getTTradePerfExperiments = (params = {}) =>
+  http.get('/t-trade/perf/experiments', { params, timeout: 30000 })
+export const createTTradePerfExperiment = (payload) =>
+  http.post('/t-trade/perf/experiments', payload)
 
 export const getCoachReviewSummary = (date = '', days = 20) =>
   http.get('/coach/review-summary', { params: { date, days } })

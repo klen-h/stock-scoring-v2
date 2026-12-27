@@ -579,11 +579,21 @@ def scan_market(day: str = None, min_bars: int = 120,
         # 建计划失败同样不能毁掉预案与选池结果
         print(f"[t-trade] auto_build_plans after scan failed: {str(e)[:80]}")
 
+    # ★★ 2026-12-27（P0）：每周绩效快照 + 预登记台账到期判定（fail-soft，失败不影响扫描）
+    weekly = {}
+    try:
+        from app import t_sim_review as SR
+        weekly = SR.record_weekly(d)
+        SR.evaluate_experiments(d)
+    except Exception as e:
+        print(f"[t-trade] weekly snapshot/eval failed: {str(e)[:80]}")
+
     return {"date": d, "scanned": total, "feasible": feasible,
             "stale_marked": stale,
             "pool_picked": len(pick.get("picked") or []),
             "pool_removed": pick.get("removed") or 0,
             "auto_plans": len(plans.get("built") or []),
+            "weekly_snapshot": weekly,
             "started_at": t0, "finished_at": _now(),
             "note": "只落库 feasible=True 的预案；本次未重算的旧预案标为不可行；"
                     "池子只替换自动挑选的行"}
@@ -1346,6 +1356,28 @@ def auto_build_plans(day: str = None, top: int = None,
     d = day or _latest_bar_day()
     limit = max(1, int(top or AUTO_PLAN_TOP))
 
+    # ★★ 2026-12-27（P0 组合风控护栏）：持仓数/总敞口/组合回撤触发 ⇒ 停开新计划。
+    #   护栏只管"新开"，不改任何出场逻辑；异常 fail-open（宁可建计划，也不误停交易）。
+    guard = None
+    try:
+        from app import t_sim_review as SR
+        guard = SR.guard_status()
+        if not guard.get("allow_new"):
+            why = "; ".join(guard.get("blocked_reasons") or [])
+            print(f"[t-trade] auto_plan blocked by guard: {why}")
+            return {"ok": True, "date": d, "skipped": "guard: " + why,
+                    "built": [], "guard": guard,
+                    "note": "组合风控护栏拦截：停开新仓（出场照常）"}
+        mh = int((guard.get("config") or {}).get("max_holdings") or 0)
+        if mh > 0:
+            remain = max(0, mh - int(guard.get("n_holding") or 0))
+            if remain <= 0:
+                return {"ok": True, "date": d, "skipped": "guard: 无新仓名额",
+                        "built": [], "guard": guard}
+            limit = max(1, min(limit, remain))
+    except Exception as e:
+        print(f"[t-trade] auto_plan guard failed（fail-open）: {str(e)[:70]}")
+
     try:
         rows = db.fetch(f"""
             SELECT code, name, price_ref, support, support_type, resistance,
@@ -1494,6 +1526,7 @@ def auto_build_plans(day: str = None, top: int = None,
                 print(f"[t-trade] pick_signals record failed: {str(e)[:70]}")
     return {"ok": True, "date": d, "built": built,
             "candidates": len(scored), "dropped": dropped, "top": limit,
+            "guard": guard,
             "note": "只建计划不建仓；价格到买点才自动建模拟底仓"}
 
 

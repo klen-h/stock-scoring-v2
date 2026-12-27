@@ -806,6 +806,307 @@
       </div>
     </div>
 
+    <!-- ── ⑦ 底仓绩效（★ 2026-12-27 P0 复核看板）── -->
+    <div v-show="tab === 'perf'" class="space-y-2">
+      <div class="text-[11px] text-muted bg-card border border-border rounded-lg px-3 py-2 leading-relaxed">
+        建仓计划（模拟底仓）绩效复核：主 KPI = <b class="text-gray-200">扣费净期望</b> +
+        按开仓日聚类 95% CI（同日多笔不是独立样本）；胜率仅辅助（双阈值竞速下可被参数刷高）。
+        <span v-if="perfRules.oos_start">OOS 自 {{ perfRules.oos_start }} 起算；</span>
+        <span v-if="perfRules.freeze_note">{{ perfRules.freeze_note }}；</span>
+        {{ perfData && perfData.notice }}
+      </div>
+      <div v-if="perfBusy"
+           class="bg-card border border-border rounded-lg p-6 text-center text-[11px] text-muted">
+        加载中…
+      </div>
+      <template v-else-if="perfData">
+        <!-- KPI -->
+        <div class="grid grid-cols-2 md:grid-cols-6 gap-2">
+          <div class="bg-card border border-border rounded-lg p-2.5">
+            <div class="text-[10px] text-muted">已平仓</div>
+            <div class="text-lg font-semibold font-mono">{{ perfData.closed.n }}</div>
+            <div class="text-[10px] text-muted">OOS {{ perfData.oos_n }} 笔 · 持有中 {{ perfData.portfolio.n_holding }}</div>
+          </div>
+          <div class="bg-card border border-border rounded-lg p-2.5">
+            <div class="text-[10px] text-muted">净期望（扣费·笔均）</div>
+            <div class="text-lg font-semibold font-mono" :class="pnlCls(perfData.closed.avg_net_pct)">
+              {{ Number(perfData.closed.avg_net_pct) > 0 ? '+' : '' }}{{ perfData.closed.avg_net_pct }}%
+            </div>
+            <div class="text-[10px] text-muted">
+              毛 {{ Number(perfData.closed.avg_pct) > 0 ? '+' : '' }}{{ perfData.closed.avg_pct }}% · 中位 {{ perfData.closed.median_net_pct }}%
+            </div>
+          </div>
+          <div class="bg-card border border-border rounded-lg p-2.5">
+            <div class="text-[10px] text-muted">胜率</div>
+            <div class="text-lg font-semibold font-mono">{{ perfData.closed.win_rate }}%</div>
+            <div class="text-[10px] text-muted">{{ perfData.closed.win }} / {{ perfData.closed.n }} 胜</div>
+          </div>
+          <div class="bg-card border border-border rounded-lg p-2.5">
+            <div class="text-[10px] text-muted">净盈亏（扣费）</div>
+            <div class="text-lg font-semibold font-mono" :class="pnlCls(perfData.closed.net_pnl)">
+              {{ fmtSigned(perfData.closed.net_pnl) }}
+            </div>
+            <div class="text-[10px] text-muted">毛 {{ fmtSigned(perfData.closed.pnl) }} · 费 {{ perfData.closed.fee }}</div>
+          </div>
+          <div class="bg-card border border-border rounded-lg p-2.5">
+            <div class="text-[10px] text-muted">净盈亏比（均盈÷均亏）</div>
+            <div class="text-lg font-semibold font-mono">{{ perfData.closed.pl_ratio }}</div>
+            <div class="text-[10px] text-muted">均盈 {{ perfData.closed.avg_win_pct }}% / 均亏 {{ perfData.closed.avg_loss_pct }}%</div>
+          </div>
+          <div class="bg-card border border-border rounded-lg p-2.5">
+            <div class="text-[10px] text-muted">持有期</div>
+            <div class="text-lg font-semibold font-mono">{{ (perfData.base.hold_days || {}).avg || 0 }} 天</div>
+            <div class="text-[10px] text-muted">
+              1 天 {{ (perfData.base.hold_days || {}).one_day || 0 }} 笔
+              <template v-if="perfData.concentration">· 单日最多 {{ perfData.concentration.max_same_day }} 笔</template>
+            </div>
+          </div>
+        </div>
+
+        <!-- 聚类 CI + 集中度 -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+          <div class="bg-card border border-border rounded-lg p-3 space-y-1.5">
+            <div class="text-xs font-semibold">按开仓日聚类 95% CI
+              <span class="text-muted font-normal">（{{ perfData.ci.net.clusters }} 个开仓日 · DEFF {{ perfData.ci.net.deff == null ? '—' : perfData.ci.net.deff }}）</span>
+            </div>
+            <div class="text-[11px] text-muted">
+              净期望均值 <b class="text-gray-200 font-mono">{{ perfData.ci.net.mean }}%</b>
+              · 聚类 CI <b class="font-mono" :class="Number(perfData.ci.net.ci_low) > 0 ? 'text-rose-300' : 'text-amber-300'">
+                [{{ perfData.ci.net.ci_low }}%, {{ perfData.ci.net.ci_high }}%]</b>
+              · 朴素 CI [{{ perfData.ci.net.naive_ci_low }}%, {{ perfData.ci.net.naive_ci_high }}%]
+            </div>
+            <div class="text-[11px] text-muted">
+              胜率 <b class="text-gray-200 font-mono">{{ perfData.ci.win.mean }}%</b>
+              · 聚类 CI <b class="font-mono">[{{ perfData.ci.win.ci_low }}%, {{ perfData.ci.win.ci_high }}%]</b>
+              · 朴素 CI [{{ perfData.ci.win.naive_ci_low == null ? '—' : perfData.ci.win.naive_ci_low }}%, {{ perfData.ci.win.naive_ci_high == null ? '—' : perfData.ci.win.naive_ci_high }}%]
+            </div>
+            <div v-if="perfData.ci.net.cluster_note" class="text-[10px] text-amber-300">{{ perfData.ci.net.cluster_note }}</div>
+            <div class="text-[10px] text-muted">
+              聚类 CI 下沿 ≤ 0 表示「方向为正但统计上还不能称稳」，需 OOS 样本继续累积。
+            </div>
+          </div>
+          <div class="bg-card border border-border rounded-lg p-3 space-y-1.5">
+            <div class="text-xs font-semibold">同日开仓集中度与回撤</div>
+            <div class="text-[11px] text-muted">
+              {{ perfData.concentration.open_days }} 个开仓日 · top3 日占
+              <b class="text-amber-300">{{ perfData.concentration.top3_share_pct }}%</b>
+              · 单日最多 <b class="text-gray-200">{{ perfData.concentration.max_same_day }}</b> 笔
+            </div>
+            <div class="text-[11px] text-muted flex flex-wrap gap-x-2">
+              <span v-for="t in perfData.concentration.top_days" :key="t.date" class="font-mono">
+                {{ String(t.date).slice(5) }}:{{ t.n }}笔
+              </span>
+            </div>
+            <div class="text-[11px] text-muted">
+              已平净利累计 {{ fmtSigned(perfData.portfolio.realized_net) }} 元
+              · 峰值回撤 {{ perfData.portfolio.max_dd_yuan }} 元（{{ perfData.portfolio.max_dd_pct }}%）
+              · 当前回撤 {{ perfData.portfolio.cur_dd_yuan }} 元（{{ perfData.portfolio.cur_dd_pct }}%）
+              · 利润回吐 {{ perfData.portfolio.cur_dd_giveback_pct }}%
+            </div>
+            <div class="text-[10px] text-muted">
+              峰值并发敞口 {{ Number(perfData.portfolio.peak_exposure || 0).toFixed(0) }} 元；回撤% 分母取峰值并发敞口。
+            </div>
+          </div>
+        </div>
+
+        <!-- 组合风控护栏 -->
+        <div class="bg-card border rounded-lg p-3 space-y-2"
+             :class="perfData.guard.allow_new ? 'border-border' : 'border-rose-500/60'">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="text-xs font-semibold">组合风控护栏</span>
+            <span class="text-[10px] px-1.5 py-0.5 rounded"
+                  :class="perfData.guard.allow_new ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/20 text-rose-300'">
+              {{ perfData.guard.allow_new ? '允许新开仓' : '⛔ 停开新仓' }}
+            </span>
+            <span class="text-[10px] text-muted">只拦「新开模拟底仓 / 新建建仓计划」，出场（target/stop）照常</span>
+          </div>
+          <div class="grid grid-cols-2 md:grid-cols-5 gap-2 text-[11px]">
+            <div class="border border-border rounded p-2">
+              <div class="text-[10px] text-muted">同时持有</div>
+              <div class="font-mono">{{ perfData.guard.n_holding }} / {{ perfData.guard.config.max_holdings || '关' }}</div>
+            </div>
+            <div class="border border-border rounded p-2">
+              <div class="text-[10px] text-muted">总敞口</div>
+              <div class="font-mono">{{ Number(perfData.guard.holding_cost || 0).toFixed(0) }} / {{ perfData.guard.config.max_exposure ? Number(perfData.guard.config.max_exposure).toFixed(0) : '关' }} 元</div>
+            </div>
+            <div class="border border-border rounded p-2">
+              <div class="text-[10px] text-muted">单只最大权重</div>
+              <div class="font-mono">{{ perfData.guard.max_single_weight_pct }}% / {{ perfData.guard.config.max_single_weight_pct || '关' }}%</div>
+            </div>
+            <div class="border border-border rounded p-2">
+              <div class="text-[10px] text-muted">当前回撤（敞口口径）</div>
+              <div class="font-mono">{{ perfData.guard.cur_dd_pct }}% / {{ perfData.guard.config.max_drawdown_pct || '关' }}%</div>
+            </div>
+            <div class="border border-border rounded p-2">
+              <div class="text-[10px] text-muted">利润回吐</div>
+              <div class="font-mono">{{ perfData.guard.cur_dd_giveback_pct }}% / {{ perfData.guard.config.max_dd_giveback_pct || '关' }}%</div>
+            </div>
+          </div>
+          <div v-if="perfData.guard.blocked_reasons && perfData.guard.blocked_reasons.length"
+               class="text-[11px] text-rose-300">
+            触发：{{ perfData.guard.blocked_reasons.join('；') }}
+          </div>
+        </div>
+
+        <!-- 切片 -->
+        <div class="bg-card border border-border rounded-lg p-3 space-y-3">
+          <div class="text-xs font-semibold">切片：样本外 / 规模 / 规则版本 / 月份 / 市况</div>
+          <div v-for="sec in perfSlices" :key="sec.key" class="space-y-1">
+            <div class="text-[11px] text-muted">{{ sec.title }}</div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-xs">
+                <thead class="text-muted border-b border-border">
+                  <tr>
+                    <th class="text-left px-2 py-1">分组</th>
+                    <th class="text-right px-2 py-1">n</th>
+                    <th class="text-right px-2 py-1">胜率</th>
+                    <th class="text-right px-2 py-1">净期望</th>
+                    <th class="text-right px-2 py-1">净期望聚类CI</th>
+                    <th class="text-right px-2 py-1">净盈亏</th>
+                    <th class="text-right px-2 py-1">开仓日数</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="g in sec.groups" :key="g.key" class="border-b border-border/50">
+                    <td class="px-2 py-1">{{ g.label }}</td>
+                    <td class="px-2 py-1 text-right font-mono">{{ g.n }}</td>
+                    <td class="px-2 py-1 text-right font-mono">{{ g.n ? g.win_rate + '%' : '—' }}</td>
+                    <td class="px-2 py-1 text-right font-mono" :class="pnlCls(g.avg_net_pct)">
+                      {{ g.n ? ((Number(g.avg_net_pct) > 0 ? '+' : '') + g.avg_net_pct + '%') : '—' }}
+                    </td>
+                    <td class="px-2 py-1 text-right font-mono text-muted">
+                      {{ g.ci_low == null ? '—' : '[' + g.ci_low + '%, ' + g.ci_high + '%]' }}
+                    </td>
+                    <td class="px-2 py-1 text-right font-mono" :class="pnlCls(g.net_pnl)">{{ g.n ? fmtSigned(g.net_pnl) : '—' }}</td>
+                    <td class="px-2 py-1 text-right font-mono text-muted">{{ g.clusters }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div class="text-[10px] text-muted">
+            规则版本：v1 = space×ratio（{{ perfRules.rule_v2_start }} 前）· v2 = ratio/space+资金加成（{{ perfRules.rule_v2_start }}~{{ perfRules.rule_v3_start }} 前）· v3 = 同选股 + 补大仓位（≥ {{ perfRules.rule_v3_start }}）。
+            规模：≤{{ perfRules.small_shares_max }} 股为旧口径，&gt;{{ perfRules.small_shares_max }} 股为补大后。
+          </div>
+        </div>
+
+        <!-- 周快照 -->
+        <div class="bg-card border border-border rounded-lg p-3 space-y-2">
+          <div class="text-xs font-semibold">每周快照
+            <span class="text-muted font-normal">（每周一条；盘后扫描自动写入）</span>
+          </div>
+          <div v-if="!perfData.weekly || !perfData.weekly.length" class="text-[11px] text-muted">
+            还没有周快照（下次盘后扫描/日批自动生成）。
+          </div>
+          <div v-else class="overflow-x-auto">
+            <table class="w-full text-xs">
+              <thead class="text-muted border-b border-border">
+                <tr>
+                  <th class="text-left px-2 py-1">周结束</th>
+                  <th class="text-left px-2 py-1">快照日</th>
+                  <th class="text-right px-2 py-1">已平</th>
+                  <th class="text-right px-2 py-1">OOS</th>
+                  <th class="text-right px-2 py-1">持有</th>
+                  <th class="text-right px-2 py-1">胜率</th>
+                  <th class="text-right px-2 py-1">净期望</th>
+                  <th class="text-right px-2 py-1">聚类CI下沿</th>
+                  <th class="text-right px-2 py-1">当前回撤</th>
+                  <th class="text-right px-2 py-1">敞口</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="w in perfData.weekly" :key="w.week_end" class="border-b border-border/50">
+                  <td class="px-2 py-1 font-mono">{{ w.week_end }}</td>
+                  <td class="px-2 py-1 font-mono text-muted">{{ w.as_of }}</td>
+                  <td class="px-2 py-1 text-right font-mono">{{ w.n_closed }}</td>
+                  <td class="px-2 py-1 text-right font-mono">{{ w.n_oos }}</td>
+                  <td class="px-2 py-1 text-right font-mono">{{ w.n_holding }}</td>
+                  <td class="px-2 py-1 text-right font-mono">{{ w.win_rate }}%</td>
+                  <td class="px-2 py-1 text-right font-mono" :class="pnlCls(w.avg_net_pct)">{{ Number(w.avg_net_pct) > 0 ? '+' : '' }}{{ w.avg_net_pct }}%</td>
+                  <td class="px-2 py-1 text-right font-mono" :class="Number(w.ci_low) > 0 ? 'text-rose-300' : 'text-amber-300'">{{ w.ci_low == null ? '—' : w.ci_low + '%' }}</td>
+                  <td class="px-2 py-1 text-right font-mono">{{ w.cur_dd_pct }}%</td>
+                  <td class="px-2 py-1 text-right font-mono text-muted">{{ Number(w.holding_cost || 0).toFixed(0) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 预登记台账 -->
+        <div class="bg-card border border-border rounded-lg p-3 space-y-2">
+          <div class="flex items-center justify-between flex-wrap gap-2">
+            <div class="text-xs font-semibold">预登记台账
+              <span class="text-muted font-normal">（改动前写死主指标/样本量/达标线/截止日；到截止日自动 GO/KILL）</span>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px]">
+            <div v-if="!perfExp.experiments.length" class="text-muted py-2">
+              还没有预登记实验。任何策略改动前先在这里登记判据（例如「止损宽度 0.5→0.75ATR，OOS 净期望 ≥ 1.0%，n≥40，2027-02-28」）。
+            </div>
+            <div v-for="e in perfExp.experiments" :key="e.exp_id"
+                 class="border border-border rounded p-2 space-y-1">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="font-semibold">{{ e.name }}</span>
+                <span class="px-1.5 py-0.5 rounded text-[10px]"
+                      :class="e.status === 'go' ? 'bg-emerald-500/20 text-emerald-300'
+                        : (e.status === 'kill' ? 'bg-rose-500/20 text-rose-300'
+                        : (e.status === 'inconclusive' ? 'bg-amber-500/20 text-amber-300'
+                        : 'bg-white/10 text-muted'))">
+                  {{ e.status === 'go' ? 'GO' : (e.status === 'kill' ? 'KILL' : (e.status === 'inconclusive' ? '样本不足' : '进行中')) }}
+                </span>
+                <span class="text-[10px] text-muted">{{ e.scope === 'all' ? '全样本' : 'OOS' }}</span>
+              </div>
+              <div v-if="e.hypothesis" class="text-[10px] text-muted">{{ e.hypothesis }}</div>
+              <div class="font-mono text-[11px]">
+                {{ e.metric_cn }}：当前 {{ e.progress.value == null ? '—' : e.progress.value }}
+                {{ e.progress.achieved ? '≥' : '<' }} 达标线 {{ e.target_value }}
+                · 样本 {{ e.progress.n }}/{{ e.min_n }}
+              </div>
+              <div class="text-[10px] text-muted">
+                变量：{{ e.variable || '—' }} · 截止 {{ e.deadline }}
+                <template v-if="e.days_left != null && e.status === 'open'">（剩 {{ e.days_left }} 天）</template>
+              </div>
+            </div>
+          </div>
+          <div class="border-t border-border pt-2 space-y-1.5">
+            <div class="text-[11px] text-muted">新建预登记</div>
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <input v-model.trim="expForm.name" placeholder="实验名（如 止损宽度 0.5→0.75ATR）"
+                     class="px-2 py-1 rounded bg-transparent border border-border text-xs text-gray-200 placeholder:text-muted outline-none w-56" />
+              <input v-model.trim="expForm.variable" placeholder="唯一改动变量"
+                     class="px-2 py-1 rounded bg-transparent border border-border text-xs text-gray-200 placeholder:text-muted outline-none w-36" />
+              <select v-model="expForm.metric"
+                      class="px-2 py-1 rounded bg-transparent border border-border text-xs text-gray-200 outline-none">
+                <option v-for="(cn, k) in expMetricCn" :key="k" :value="k">{{ cn }}</option>
+              </select>
+              <input v-model="expForm.target_value" type="number" step="0.01" placeholder="达标线"
+                     class="px-2 py-1 rounded bg-transparent border border-border text-xs text-gray-200 outline-none w-20" />
+              <input v-model="expForm.min_n" type="number" min="1" placeholder="最小样本"
+                     class="px-2 py-1 rounded bg-transparent border border-border text-xs text-gray-200 outline-none w-20" />
+              <input v-model="expForm.deadline" type="date"
+                     class="px-2 py-1 rounded bg-transparent border border-border text-xs text-gray-200 outline-none" />
+              <select v-model="expForm.scope"
+                      class="px-2 py-1 rounded bg-transparent border border-border text-xs text-gray-200 outline-none">
+                <option value="oos">OOS</option>
+                <option value="all">全样本</option>
+              </select>
+              <input v-model.trim="expForm.hypothesis" placeholder="假设/判据说明"
+                     class="px-2 py-1 rounded bg-transparent border border-border text-xs text-gray-200 placeholder:text-muted outline-none w-56" />
+              <button type="button" :disabled="expBusy"
+                      class="px-2.5 py-1 rounded text-xs border border-border text-accent hover:border-accent/40 disabled:opacity-40"
+                      @click="submitExperiment">
+                {{ expBusy ? '提交中…' : '预登记' }}
+              </button>
+            </div>
+            <div v-if="expErr" class="text-[11px] text-rose-300">{{ expErr }}</div>
+          </div>
+        </div>
+      </template>
+      <div v-else class="bg-card border border-border rounded-lg p-6 text-center text-[11px] text-muted">
+        切到本页会自动加载底仓绩效。
+      </div>
+    </div>
+
     <!-- ── ⑤ 单只诊断 ── -->
     <div v-show="tab === 'explain'" class="space-y-2">
       <div class="bg-card border border-border rounded-lg p-3 space-y-2">
@@ -854,12 +1155,13 @@
 
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   getTTradePlans, getTTradeExplain,
   getTTradePool, addTTradePool, delTTradePool, triggerTTradeScan,
   getBatchPricesCached, testTTradePush, buildTTradePlan,
   getTTradeSim, delTTradeSim, autoTTradePool, getTTradeHistory,
-  getTTradeShadow,
+  getTTradeShadow, getTTradePerf, createTTradePerfExperiment,
 } from '../api'
 // ★ 2026-11-15（用户："点击代码跳转雪球，名称跳转个股详情页"）：
 //   雪球链接复用项目唯一实现 `xqUrl`（`composables/displayMeta`），
@@ -895,10 +1197,15 @@ const tabs = [
   // ★★ 2026-12-26（用户："刷新掉，但是做个影子榜，而且我能在页面上看到"）：
   //   只读影子榜：建仓计划新旧对照 + 历史按新口径重算（不改任何历史数据）。
   { key: 'shadow', label: '影子榜' },
+  // ★★ 2026-12-27（P0）：底仓绩效复核看板（净期望 + 聚类 CI + 切片 + 护栏 + 周快照 + 预登记）
+  { key: 'perf', label: '底仓绩效' },
   { key: 'explain', label: '单只诊断' },
 ]
 
-const tab = ref('pool')
+// ★★ 2026-12-27：支持 `/t-trade?tab=perf` 直达（交易计划页绩效卡入口提示）
+const _route = useRoute()
+const tab = ref((_route.query && tabs.some((t) => t.key === _route.query.tab))
+  ? String(_route.query.tab) : 'pool')
 const busy = ref(false)
 const scanning = ref(false)
 const err = ref('')
@@ -1299,6 +1606,116 @@ async function loadShadow() {
   }
 }
 
+// ── 底仓绩效复核看板（★ 2026-12-27 P0）──────────────────────────────────
+const perfData = ref(null)
+const perfBusy = ref(false)
+const perfRules = computed(() => (perfData.value && perfData.value.rules) || {})
+const perfExp = computed(() => ({
+  experiments: (perfData.value && perfData.value.experiments) || [],
+}))
+const expMetricCn = {
+  net_expectation: '扣费净期望(%)',
+  win_rate: '胜率(%)',
+  gross_expectation: '毛笔均收益(%)',
+  cluster_ci_low: '聚类CI下沿(%)',
+  total_net_pnl: '扣费净盈亏(元)',
+  pl_ratio: '净盈亏比',
+}
+const expForm = ref({
+  name: '', variable: '', metric: 'net_expectation',
+  target_value: '', min_n: 40, deadline: '', scope: 'oos', hypothesis: '',
+})
+const expBusy = ref(false)
+const expErr = ref('')
+
+function sliceLabel(secKey, gKey) {
+  const fixed = {
+    'by_oos.pre_oos': '历史（< OOS 起点）',
+    'by_oos.oos': '样本外 OOS',
+    'by_scale.small_300': `≤${perfRules.value.small_shares_max || 300} 股（旧）`,
+    'by_scale.large_gt300': `>${perfRules.value.small_shares_max || 300} 股（补大后）`,
+    'by_rule.v1_space_ratio': 'v1 空间×ratio',
+    'by_rule.v2_ratio_space_flow': 'v2 ratio/space+资金',
+    'by_rule.v3_big_position': 'v3 同选股+补大',
+  }
+  return fixed[secKey + '.' + gKey] || gKey
+}
+
+const perfSlices = computed(() => {
+  const d = perfData.value
+  if (!d || !d.slices) return []
+  const defs = [
+    ['by_oos', '样本外 / 历史（OOS 起点见上）'],
+    ['by_scale', '规模口径（旧 300 股 vs 补大后）'],
+    ['by_rule', '规则版本'],
+    ['by_month', '开仓月份'],
+    ['by_regime', '开仓日市况（market_regime_history）'],
+  ]
+  return defs.map(([key, title]) => {
+    const obj = (d.slices || {})[key] || {}
+    return {
+      key, title,
+      groups: Object.entries(obj).map(([gk, m]) => ({
+        key: gk,
+        label: sliceLabel(key, gk),
+        n: m.n,
+        win_rate: m.win_rate,
+        avg_net_pct: m.avg_net_pct,
+        net_pnl: m.net_pnl,
+        ci_low: (m.ci_net || {}).ci_low,
+        ci_high: (m.ci_net || {}).ci_high,
+        clusters: (m.ci_net || {}).clusters || 0,
+      })),
+    }
+  })
+})
+
+let _perfTs = 0
+async function loadPerf() {
+  perfBusy.value = true
+  try {
+    const { data } = await getTTradePerf()
+    perfData.value = data || null
+    _perfTs = Date.now()
+  } catch (e) {
+    err.value = '底仓绩效加载失败：' + ((e.response && e.response.data && e.response.data.detail) || e.message)
+    perfData.value = null
+  } finally {
+    perfBusy.value = false
+  }
+}
+
+async function submitExperiment() {
+  expErr.value = ''
+  const f = expForm.value
+  if (!f.name.trim()) { expErr.value = '请填实验名'; return }
+  if (f.target_value === '' || f.target_value == null) { expErr.value = '请填达标线'; return }
+  expBusy.value = true
+  try {
+    const payload = {
+      name: f.name.trim(),
+      variable: f.variable.trim(),
+      hypothesis: f.hypothesis.trim(),
+      metric: f.metric,
+      target_value: Number(f.target_value),
+      min_n: Number(f.min_n || 40),
+      deadline: f.deadline || undefined,
+      scope: f.scope,
+    }
+    await createTTradePerfExperiment(payload)
+    expForm.value = {
+      name: '', variable: '', metric: 'net_expectation',
+      target_value: '', min_n: 40, deadline: '', scope: 'oos', hypothesis: '',
+    }
+    await loadPerf()
+  } catch (e) {
+    expErr.value = (e.response && e.response.data && e.response.data.detail)
+      || e.message || '预登记失败'
+  } finally {
+    expBusy.value = false
+  }
+}
+
 watch(tab, (v) => {
   if (v === 'history') {
     if (historyData.value && Date.now() - _historyTs < 60000) return
@@ -1308,8 +1725,16 @@ watch(tab, (v) => {
   if (v === 'shadow') {
     if (shadowData.value && Date.now() - _shadowTs < 60000) return
     loadShadow()
+    return
+  }
+  if (v === 'perf') {
+    if (perfData.value && Date.now() - _perfTs < 60000) return
+    loadPerf()
   }
 })
 
-onMounted(loadAll)
+onMounted(() => {
+  loadAll()
+  if (tab.value === 'perf') loadPerf()
+})
 </script>

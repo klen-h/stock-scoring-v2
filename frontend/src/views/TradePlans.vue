@@ -99,6 +99,11 @@
       <div class="flex items-center gap-2 flex-wrap">
         <span class="text-xs font-semibold">模拟底仓绩效</span>
         <span class="text-[10px] text-muted">建仓计划自动建 · 已平 {{ simPerf.closed.n }} 笔</span>
+        <router-link to="/t-trade?tab=perf"
+          class="text-[11px] text-accent hover:underline"
+          title="完整绩效复核看板：扣费净期望、按开仓日聚类 CI、OOS/规模/规则版本切片、组合风控护栏、周快照、预登记台账">
+          完整绩效看板 →
+        </router-link>
         <span v-if="simPerf.holding && simPerf.holding.n" class="text-[10px] text-muted">
           · 持有中 {{ simPerf.holding.n }} 只（成本 {{ Number(simPerf.holding.cost || 0).toFixed(0) }} 元<template v-if="simPerf.holding.float_pnl != null">，
           浮盈 <b :class="Number(simPerf.holding.float_pnl) >= 0 ? 'text-rose-300' : 'text-emerald-300'">{{ Number(simPerf.holding.float_pnl) > 0 ? '+' : '' }}{{ simPerf.holding.float_pnl }} 元（{{ Number(simPerf.holding.float_pct) > 0 ? '+' : '' }}{{ simPerf.holding.float_pct }}%）</b></template>）</span>

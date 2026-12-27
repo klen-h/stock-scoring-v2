@@ -281,6 +281,36 @@ def get_sim_perf(user: dict = Depends(get_current_user)):
     return TX.sim_performance()
 
 
+# ══════════════════════════════════════════════════════════════════════════
+#  建仓计划绩效复核看板（★ 2026-12-27 P0）
+#  主 KPI = 扣费净期望 + 按开仓日聚类 95% CI + 回撤；切片 = OOS/规模/规则版本/月/市况；
+#  另含组合风控护栏状态、周快照、预登记台账。
+# ══════════════════════════════════════════════════════════════════════════
+@router.get("/perf")
+def get_perf(day: str = None, user: dict = Depends(get_current_user)):
+    """建仓计划绩效复核看板（只读聚合 `t_sim_positions` + 市况历史 + 周快照/台账）。"""
+    from app import t_sim_review as SR
+    return SR.performance(day=day)
+
+
+@router.get("/perf/experiments")
+def get_perf_experiments(day: str = None, user: dict = Depends(get_current_user)):
+    """预登记台账列表（含当前进度与到期判定预览）。"""
+    from app import t_sim_review as SR
+    return SR.list_experiments(day=day)
+
+
+@router.post("/perf/experiments")
+def post_perf_experiment(payload: dict = Body(...),
+                         user: dict = Depends(get_current_user)):
+    """预登记一个候选改动：先写死主指标/样本量/达标线/截止日，到点自动 GO/KILL。"""
+    from app import t_sim_review as SR
+    r = SR.register_experiment(payload or {})
+    if not r.get("ok"):
+        raise HTTPException(400, r.get("error") or "预登记失败")
+    return {"success": True, "experiment": r.get("experiment")}
+
+
 @router.delete("/sim/{code}")
 def del_sim(code: str, user: dict = Depends(get_current_user)):
     """平掉/清除模拟底仓（只改 status，不删历史）。"""

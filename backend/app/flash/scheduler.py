@@ -1840,6 +1840,17 @@ def _plan_auto_build(p: dict, price: float, day: str) -> dict:
         print(f"[plan-trigger] auto_build ratio {code} failed: {str(e)[:60]}")
     # ★★ 2026-12-26（改善 1）：建模拟底仓也要够大到摊薄固定佣金（单笔成交额 ≥ 5000 元）
     shares = max(300, TT.min_base_shares_for_turnover(price, ratio))
+    # ★★ 2026-12-27（P0 组合风控护栏）：新开这笔模拟底仓前检查
+    #   「持仓数 / 总敞口 / 单只权重 / 组合回撤」——拦住的是"新开仓"，出场照常。
+    try:
+        from app import t_sim_review as SR
+        g = SR.allow_new_position(code, float(shares) * float(price), day=day)
+        if not g.get("allowed"):
+            why = "; ".join(g.get("reasons") or [])
+            print(f"[plan-trigger] guard block build {code}: {why}")
+            return {"built": False, "blocked": True, "reasons": g.get("reasons") or []}
+    except Exception as e:
+        print(f"[plan-trigger] guard check failed（fail-open）: {str(e)[:70]}")
     # ★★ 2026-12-26（用户：「今日禁止买入」按钮 + 对照）：
     #   手动闸开启 ⇒ **不建真模拟底仓**，改记「对照影子」`t_manual_shadow`
     #   （同价/同股数/同计划；后续该计划的 target/stop 会把影子一并平掉）。
