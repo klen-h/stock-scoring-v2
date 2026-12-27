@@ -1840,20 +1840,10 @@ def _plan_auto_build(p: dict, price: float, day: str) -> dict:
         print(f"[plan-trigger] auto_build ratio {code} failed: {str(e)[:60]}")
     # ★★ 2026-12-26（改善 1）：建模拟底仓也要够大到摊薄固定佣金（单笔成交额 ≥ 5000 元）
     shares = max(300, TT.min_base_shares_for_turnover(price, ratio))
-    # ★★ 2026-12-27（P0 组合风控护栏）：新开这笔模拟底仓前检查
-    #   「持仓数 / 总敞口 / 单只权重 / 组合回撤」——拦住的是"新开仓"，出场照常。
-    try:
-        from app import t_sim_review as SR
-        g = SR.allow_new_position(code, float(shares) * float(price), day=day)
-        if not g.get("allowed"):
-            why = "; ".join(g.get("reasons") or [])
-            print(f"[plan-trigger] guard block build {code}: {why}")
-            return {"built": False, "blocked": True, "reasons": g.get("reasons") or []}
-    except Exception as e:
-        print(f"[plan-trigger] guard check failed（fail-open）: {str(e)[:70]}")
     # ★★ 2026-12-26（用户：「今日禁止买入」按钮 + 对照）：
     #   手动闸开启 ⇒ **不建真模拟底仓**，改记「对照影子」`t_manual_shadow`
     #   （同价/同股数/同计划；后续该计划的 target/stop 会把影子一并平掉）。
+    #   手动闸优先于护栏：用户主动禁止时记 manual 影子，供「我的动作 vs 系统」对照。
     if _t_manual_buy_blocked(day):
         sh = TX.open_shadow(code, p.get("name") or code, price, shares,
                             plan_id=str(p.get("id") or ""),
@@ -1865,6 +1855,30 @@ def _plan_auto_build(p: dict, price: float, day: str) -> dict:
         print(f"[plan-trigger] manual gate ON {day}: skip build {code} → 记对照影子")
         return {"built": False, "shadow": True, "shares": shares, "price": price,
                 "shadow_id": (sh or {}).get("id")}
+    # ★★ 2026-12-27（P0 护栏 + P1 留档）：新开这笔模拟底仓前检查
+    #   「持仓数 / 总敞口 / 单只权重 / 组合回撤」；被拦 ⇒ 不建真仓，
+    #   按同一套 target/stop 记「护栏对照影子」(`block_source='guard'`)，
+    #   以事后对比「有护栏 vs 没护栏」到底是保护了收益还是错过行情。
+    try:
+        from app import t_sim_review as SR
+        g = SR.allow_new_position(code, float(shares) * float(price), day=day)
+        if not g.get("allowed"):
+            why = "; ".join(g.get("reasons") or [])
+            print(f"[plan-trigger] guard block build {code}: {why}")
+            sh = TX.open_shadow(code, p.get("name") or code, price, shares,
+                                plan_id=str(p.get("id") or ""),
+                                plan_type=str(p.get("plan_type") or ""),
+                                ratio=ratio, buy_price=float(p.get("buy_price") or 0),
+                                stop_loss=float(p.get("stop_loss") or 0),
+                                target=float(p.get("target") or 0),
+                                day=day, note="组合风控护栏拦截｜" + why,
+                                source="guard")
+            return {"built": False, "blocked": True, "guard_shadow": bool(sh),
+                    "shadow": False, "shares": shares, "price": price,
+                    "reasons": g.get("reasons") or [],
+                    "shadow_id": (sh or {}).get("id")}
+    except Exception as e:
+        print(f"[plan-trigger] guard check failed（fail-open）: {str(e)[:70]}")
     r = TX.auto_build(code, p.get("name") or code, price, shares,
                       plan_id=str(p.get("id") or ""),
                       note="建仓点触发自动建（模拟）", day=day)
@@ -2049,6 +2063,12 @@ async def trade_plan_trigger_loop():
                                 elif built.get("skipped"):
                                     text = (text + "\n（已有模拟底仓 %.0f 股，不重复建）"
                                             % float(built.get("shares") or 0))
+                                elif built.get("guard_shadow"):
+                                    text = (text + "\n⛔ **组合风控护栏拦截**（%s）⇒ 未建模拟底仓；"
+                                            "已记「护栏对照影子」%d 股 @ %.2f"
+                                            "（按系统原逻辑本会建仓，之后到目标/止损照常平影子作对照）"
+                                            % ("；".join(built.get("reasons") or []),
+                                               int(built["shares"]), built["price"]))
                                 elif built.get("shadow"):
                                     text = (text + "\n⛔ **今日手动禁止买入** ⇒ 未建模拟底仓；"
                                             "已记「对照影子」%d 股 @ %.2f"
@@ -2113,7 +2133,8 @@ async def trade_plan_trigger_loop():
                                     db.execute(
                                         "UPDATE user_trade_plans SET status=%s, hit_at=%s "
                                         "WHERE id=%s", (_end, now.isoformat(), p["id"]))
-                            elif built.get("built") or built.get("skipped") or built.get("shadow"):
+                            elif (built.get("built") or built.get("skipped")
+                                  or built.get("shadow") or built.get("guard_shadow")):
                                 # ★ 2026-11-18：建仓后进入 `holding`（**不是 filled**）。
                                 #   原用 filled 是死路：上层只查 waiting ⇒ 目标/止损
                                 #   永远不会触发，模拟仓建了就没人管。

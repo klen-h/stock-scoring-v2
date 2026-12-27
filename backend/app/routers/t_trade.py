@@ -293,6 +293,13 @@ def get_perf(day: str = None, user: dict = Depends(get_current_user)):
     return SR.performance(day=day)
 
 
+@router.get("/perf/stop-shadow")
+def get_perf_stop_shadow(user: dict = Depends(get_current_user)):
+    """止损宽度影子 A/B（0.5 / 0.75 / 1.0×ATR，只读重算历史已平模拟底仓）。"""
+    from app import t_stop_shadow as TS
+    return TS.stop_width_shadow()
+
+
 @router.get("/perf/experiments")
 def get_perf_experiments(day: str = None, user: dict = Depends(get_current_user)):
     """预登记台账列表（含当前进度与到期判定预览）。"""
@@ -514,7 +521,8 @@ def get_manual_gate(date: str = None, user: dict = Depends(get_current_user)):
     · 返回：`{date, block_buy, note, updated_at, shadow:{open, closed, win, total_pnl, items}}`
     """
     g = TX.manual_gate_get(date)
-    items = TX.shadow_positions(200)
+    # ★★ 2026-12-27：只取手动闸影子；护栏影子（block_source='guard'）归绩效看板
+    items = TX.shadow_positions(200, source="manual")
     closed = [x for x in items if str(x.get("status")) == "closed"]
     total = sum(float(x.get("pnl") or 0) for x in closed)
     return {

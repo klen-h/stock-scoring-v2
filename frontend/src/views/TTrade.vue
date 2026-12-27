@@ -918,7 +918,7 @@
                   :class="perfData.guard.allow_new ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/20 text-rose-300'">
               {{ perfData.guard.allow_new ? '允许新开仓' : '⛔ 停开新仓' }}
             </span>
-            <span class="text-[10px] text-muted">只拦「新开模拟底仓 / 新建建仓计划」，出场（target/stop）照常</span>
+            <span class="text-[10px] text-muted">只拦「新开模拟底仓」（建仓计划仍生成，到买点触发时拦截并记对照影子），出场（target/stop）照常</span>
           </div>
           <div class="grid grid-cols-2 md:grid-cols-5 gap-2 text-[11px]">
             <div class="border border-border rounded p-2">
@@ -945,6 +945,81 @@
           <div v-if="perfData.guard.blocked_reasons && perfData.guard.blocked_reasons.length"
                class="text-[11px] text-rose-300">
             触发：{{ perfData.guard.blocked_reasons.join('；') }}
+          </div>
+          <div v-if="perfData.guard_shadow" class="text-[11px] text-muted leading-relaxed">
+            护栏对照影子：持有 <b class="text-gray-200">{{ perfData.guard_shadow.open_n }}</b> 只
+            <template v-if="perfData.guard_shadow.open_cost">（敞口 {{ Number(perfData.guard_shadow.open_cost).toFixed(0) }} 元）</template>
+            · 已平 <b class="text-gray-200">{{ perfData.guard_shadow.n_closed }}</b> 笔
+            <template v-if="perfData.guard_shadow.n_closed">
+              （胜率 {{ perfData.guard_shadow.win_rate }}%，净期望
+              <b :class="pnlCls(perfData.guard_shadow.avg_net_pct)">{{ Number(perfData.guard_shadow.avg_net_pct) > 0 ? '+' : '' }}{{ perfData.guard_shadow.avg_net_pct }}%</b>，
+              净盈亏 <b :class="pnlCls(perfData.guard_shadow.net_pnl)">{{ fmtSigned(perfData.guard_shadow.net_pnl) }}</b> 元）
+            </template>
+            <span class="opacity-80">— 被护栏拦下时按原逻辑本会建的仓，之后 target/stop 照常平，用于对照「有护栏 vs 没护栏」</span>
+          </div>
+        </div>
+
+        <!-- 止损宽度影子 A/B -->
+        <div v-if="stopShadow && stopShadowRows.length" class="bg-card border border-border rounded-lg p-3 space-y-2">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="text-xs font-semibold">止损宽度影子 A/B（0.5 / 0.75 / 1.0×ATR）</span>
+            <span class="text-[10px] text-muted">
+              只读重算历史 {{ stopShadow.items.length }} 笔已平
+              <template v-if="stopShadow.skipped">（缺计划位跳过 {{ stopShadow.skipped }} 笔）</template>
+              · 日线截至 {{ stopShadow.as_of || '—' }}
+            </span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs">
+              <thead class="text-muted border-b border-border">
+                <tr>
+                  <th class="text-left px-2 py-1">止损宽度</th>
+                  <th class="text-right px-2 py-1">已了结</th>
+                  <th class="text-right px-2 py-1">未了结</th>
+                  <th class="text-right px-2 py-1">止损 / 目标</th>
+                  <th class="text-right px-2 py-1">胜率</th>
+                  <th class="text-right px-2 py-1">净期望</th>
+                  <th class="text-right px-2 py-1">含浮盈均%</th>
+                  <th class="text-right px-2 py-1">净盈亏</th>
+                  <th class="text-right px-2 py-1">聚类CI</th>
+                  <th class="text-right px-2 py-1">相对0.5</th>
+                  <th class="text-left px-2 py-1">变盘</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="v in stopShadowRows" :key="v.key" class="border-b border-border/50">
+                  <td class="px-2 py-1 font-mono">{{ v.label }}</td>
+                  <td class="px-2 py-1 text-right font-mono">{{ v.closed_n }}</td>
+                  <td class="px-2 py-1 text-right font-mono">{{ v.open_n }}</td>
+                  <td class="px-2 py-1 text-right font-mono">{{ v.stop_n }} / {{ v.target_n }}</td>
+                  <td class="px-2 py-1 text-right font-mono">{{ v.win_rate }}%</td>
+                  <td class="px-2 py-1 text-right font-mono" :class="pnlCls(v.avg_net_pct)">
+                    {{ Number(v.avg_net_pct) > 0 ? '+' : '' }}{{ v.avg_net_pct }}%
+                  </td>
+                  <td class="px-2 py-1 text-right font-mono" :class="pnlCls(v.avg_net_pct_all)">
+                    {{ Number(v.avg_net_pct_all) > 0 ? '+' : '' }}{{ v.avg_net_pct_all }}%
+                  </td>
+                  <td class="px-2 py-1 text-right font-mono" :class="pnlCls(v.net_pnl)">{{ fmtSigned(v.net_pnl) }}</td>
+                  <td class="px-2 py-1 text-right font-mono text-muted">
+                    {{ v.ci_low == null ? '—' : '[' + v.ci_low + '%, ' + v.ci_high + '%]' }}
+                  </td>
+                  <td class="px-2 py-1 text-right font-mono" :class="pnlCls(v.delta_avg_net_pct)">
+                    {{ v.delta_avg_net_pct == null ? '—' : ((Number(v.delta_avg_net_pct) > 0 ? '+' : '') + v.delta_avg_net_pct + '%') }}
+                  </td>
+                  <td class="px-2 py-1 text-[10px] text-muted">{{ v.trans_text || '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="text-[10px] text-muted leading-relaxed">
+            实际基线（原表 {{ stopShadow.baseline_actual.n }} 笔）：胜率 {{ stopShadow.baseline_actual.win_rate }}% ·
+            净期望 {{ Number(stopShadow.baseline_actual.avg_net_pct) > 0 ? '+' : '' }}{{ stopShadow.baseline_actual.avg_net_pct }}% ·
+            净盈亏 {{ fmtSigned(stopShadow.baseline_actual.net_pnl) }} 元。
+            <template v-if="stopShadow.reconstruct_check">
+              重建 0.5×ATR 基线与实际有 {{ stopShadow.reconstruct_check.reason_mismatch_n }} 笔出场原因不一致（均差 {{ stopShadow.reconstruct_check.avg_net_pct_diff }}%）。
+            </template>
+            {{ stopShadow.note }}
+            <template v-if="stopShadow.reconstruct_check"> {{ stopShadow.reconstruct_check.note }}</template>
           </div>
         </div>
 
@@ -1162,6 +1237,7 @@ import {
   getBatchPricesCached, testTTradePush, buildTTradePlan,
   getTTradeSim, delTTradeSim, autoTTradePool, getTTradeHistory,
   getTTradeShadow, getTTradePerf, createTTradePerfExperiment,
+  getTTradeStopShadow,
 } from '../api'
 // ★ 2026-11-15（用户："点击代码跳转雪球，名称跳转个股详情页"）：
 //   雪球链接复用项目唯一实现 `xqUrl`（`composables/displayMeta`），
@@ -1609,7 +1685,42 @@ async function loadShadow() {
 // ── 底仓绩效复核看板（★ 2026-12-27 P0）──────────────────────────────────
 const perfData = ref(null)
 const perfBusy = ref(false)
+const stopShadow = ref(null)
 const perfRules = computed(() => (perfData.value && perfData.value.rules) || {})
+const stopTransCn = {
+  stop_to_target: '止损→目标(救回)',
+  target_to_stop: '目标→止损(误杀)',
+  stop_to_open: '止损→未了结',
+  target_to_open: '目标→未了结',
+  stop_to_stop: '止损→止损',
+  target_to_target: '目标→目标',
+}
+const stopShadowRows = computed(() => {
+  const d = stopShadow.value
+  if (!d || !d.variants) return []
+  const keys = Object.keys(d.variants)
+  const order = (d.mults || keys).map((m) => String(Number(m)))
+  const out = []
+  order.forEach((k) => {
+    const v = d.variants[k]
+    if (!v) return
+    const trans = Object.entries(v.transitions || {})
+      .filter(([tk]) => tk !== 'stop_to_stop' && tk !== 'target_to_target')
+      .map(([tk, n]) => `${stopTransCn[tk] || tk} ${n}`)
+      .join(' · ')
+    out.push({
+      key: k,
+      label: k === '0.5' ? '0.5×ATR（现行）' : `${k}×ATR`,
+      closed_n: v.closed_n, open_n: v.open_n, stop_n: v.stop_n, target_n: v.target_n,
+      win_rate: v.win_rate, avg_net_pct: v.avg_net_pct,
+      avg_net_pct_all: v.avg_net_pct_all, net_pnl: v.net_pnl,
+      delta_avg_net_pct: v.delta_avg_net_pct,
+      ci_low: (v.ci_net || {}).ci_low, ci_high: (v.ci_net || {}).ci_high,
+      trans_text: trans,
+    })
+  })
+  return out
+})
 const perfExp = computed(() => ({
   experiments: (perfData.value && perfData.value.experiments) || [],
 }))
@@ -1682,6 +1793,13 @@ async function loadPerf() {
     perfData.value = null
   } finally {
     perfBusy.value = false
+  }
+  // 止损宽度影子（独立接口；失败不影响主看板）
+  try {
+    const sw = await getTTradeStopShadow()
+    stopShadow.value = (sw && sw.data) || null
+  } catch (e) {
+    stopShadow.value = null
   }
 }
 

@@ -666,6 +666,42 @@ def _metrics_for_scope(closed_norm: List[Dict], scope: str) -> Dict:
     return _summarize(oos)
 
 
+def _guard_shadow_summary() -> Dict:
+    """护栏对照影子（`t_manual_shadow.block_source='guard'`）汇总（只读）。"""
+    empty = {"n": 0, "n_closed": 0, "open_n": 0, "open_cost": 0.0,
+             "win": 0, "win_rate": 0.0, "avg_pct": 0.0, "avg_net_pct": 0.0,
+             "pnl": 0.0, "fee": 0.0, "net_pnl": 0.0,
+             "ci_net": _cluster_ci([], lambda r: 0.0)}
+    try:
+        rows = db.fetch(
+            "SELECT code, name, shares, open_price, open_date, status, close_price, "
+            "close_date, close_reason, pnl, pnl_pct FROM t_manual_shadow "
+            "WHERE block_source='guard'", None) or []
+    except Exception as e:
+        print(f"[t-sim-review] load guard shadow failed: {str(e)[:60]}")
+        return empty
+    hold = [dict(r) for r in rows if str(r.get("status") or "") == "holding"]
+    closed_raw = [dict(r) for r in rows if str(r.get("status") or "") == "closed"]
+    if not closed_raw and not hold:
+        return empty
+    norm = _normalize_rows([{
+        "shares": r.get("shares"), "cost": r.get("open_price"),
+        "close_price": r.get("close_price"), "pnl": r.get("pnl"),
+        "pnl_pct": r.get("pnl_pct"), "open_date": r.get("open_date"),
+        "close_date": r.get("close_date"), "close_reason": r.get("close_reason"),
+        "status": "closed",
+    } for r in closed_raw])
+    sm = _summarize(norm) if norm else _summarize([])
+    out = {"n": len(rows), "n_closed": sm["n"], "open_n": len(hold),
+           "open_cost": round(sum(float(r.get("shares") or 0)
+                                  * float(r.get("open_price") or 0) for r in hold), 2),
+           "win": sm["win"], "win_rate": sm["win_rate"],
+           "avg_pct": sm["avg_pct"], "avg_net_pct": sm["avg_net_pct"],
+           "pnl": sm["pnl"], "fee": sm["fee"], "net_pnl": sm["net_pnl"],
+           "ci_net": sm["ci_net"]}
+    return out
+
+
 def performance(day: str = None, weekly_limit: int = 12) -> Dict:
     """完整绩效复核看板（/perf）。"""
     ensure_tables()
@@ -688,6 +724,7 @@ def performance(day: str = None, weekly_limit: int = 12) -> Dict:
         exps.append(_exp_progress(e, m, d))
     out["experiments"] = exps
     out["weekly"] = _load_weekly(weekly_limit)
+    out["guard_shadow"] = _guard_shadow_summary()
     out["notice"] = (
         "主 KPI = 扣费净期望 + 按开仓日聚类 95% CI；胜率仅辅助（双阈值竞速下可被参数刷高）。"
         " 65 笔样本按日聚类后均值 CI 下沿≈0 ⇒ 方向为正、尚不能称稳。"

@@ -150,6 +150,9 @@ export const getTTradePerfExperiments = (params = {}) =>
   http.get('/t-trade/perf/experiments', { params, timeout: 30000 })
 export const createTTradePerfExperiment = (payload) =>
   http.post('/t-trade/perf/experiments', payload)
+// ★★ 2026-12-27（P1）：止损宽度影子 A/B（0.5 / 0.75 / 1.0×ATR，只读重算历史）
+export const getTTradeStopShadow = () =>
+  http.get('/t-trade/perf/stop-shadow', { timeout: 30000 })
 
 export const getCoachReviewSummary = (date = '', days = 20) =>
   http.get('/coach/review-summary', { params: { date, days } })

@@ -312,6 +312,20 @@ def ensure_tables() -> None:
                 note TEXT DEFAULT '',
                 created_at TEXT, updated_at TEXT, closed_at TEXT
             )""")
+        # ★★ 2026-12-27（P1 护栏留档）：区分影子来源 manual（手动禁止买入）/ guard（组合风控护栏）
+        try:
+            if db.is_postgres:
+                db.execute(f"ALTER TABLE {_T_MANUAL_SHADOW_TABLE} "
+                           f"ADD COLUMN IF NOT EXISTS block_source TEXT DEFAULT 'manual'")
+            else:
+                _cols = [x.get("name") for x in
+                         (db.fetch(f"PRAGMA table_info({_T_MANUAL_SHADOW_TABLE})") or [])]
+                if "block_source" not in _cols:
+                    db.execute(f"ALTER TABLE {_T_MANUAL_SHADOW_TABLE} "
+                               f"ADD COLUMN block_source TEXT DEFAULT 'manual'")
+        except Exception as e:
+            if "duplicate column" not in str(e).lower():
+                print(f"[t-trade] add block_source failed: {str(e)[:70]}")
         db.execute(f"CREATE INDEX IF NOT EXISTS idx_t_mshadow_plan "
                    f"ON {_T_MANUAL_SHADOW_TABLE} (plan_id, status)")
         _ready = True
@@ -1356,27 +1370,9 @@ def auto_build_plans(day: str = None, top: int = None,
     d = day or _latest_bar_day()
     limit = max(1, int(top or AUTO_PLAN_TOP))
 
-    # ★★ 2026-12-27（P0 组合风控护栏）：持仓数/总敞口/组合回撤触发 ⇒ 停开新计划。
-    #   护栏只管"新开"，不改任何出场逻辑；异常 fail-open（宁可建计划，也不误停交易）。
-    guard = None
-    try:
-        from app import t_sim_review as SR
-        guard = SR.guard_status()
-        if not guard.get("allow_new"):
-            why = "; ".join(guard.get("blocked_reasons") or [])
-            print(f"[t-trade] auto_plan blocked by guard: {why}")
-            return {"ok": True, "date": d, "skipped": "guard: " + why,
-                    "built": [], "guard": guard,
-                    "note": "组合风控护栏拦截：停开新仓（出场照常）"}
-        mh = int((guard.get("config") or {}).get("max_holdings") or 0)
-        if mh > 0:
-            remain = max(0, mh - int(guard.get("n_holding") or 0))
-            if remain <= 0:
-                return {"ok": True, "date": d, "skipped": "guard: 无新仓名额",
-                        "built": [], "guard": guard}
-            limit = max(1, min(limit, remain))
-    except Exception as e:
-        print(f"[t-trade] auto_plan guard failed（fail-open）: {str(e)[:70]}")
+    # ★★★ 2026-12-27（P1 护栏留档）：**建计划不拦、触发建仓时才拦** ——
+    #   若在这里就停建计划，就没有"本会触发的买点"可记对照影子（无法评估护栏
+    #   是保护了收益还是错过行情）。护栏拦截 + 护栏影子统一在 `_plan_auto_build`。
 
     try:
         rows = db.fetch(f"""
@@ -1526,7 +1522,6 @@ def auto_build_plans(day: str = None, top: int = None,
                 print(f"[t-trade] pick_signals record failed: {str(e)[:70]}")
     return {"ok": True, "date": d, "built": built,
             "candidates": len(scored), "dropped": dropped, "top": limit,
-            "guard": guard,
             "note": "只建计划不建仓；价格到买点才自动建模拟底仓"}
 
 
@@ -1948,17 +1943,24 @@ def manual_buy_blocked(day: str = None) -> bool:
 def open_shadow(code: str, name: str, price: float, shares: int, *,
                 plan_id: str = "", plan_type: str = "", ratio: float = 0.0,
                 buy_price: float = 0.0, stop_loss: float = 0.0, target: float = 0.0,
-                day: str = None, note: str = "") -> Optional[Dict]:
-    """记一条「对照影子」建仓（被手动闸拦下的建仓计划按系统原逻辑本会建的仓）。"""
+                day: str = None, note: str = "",
+                source: str = "manual") -> Optional[Dict]:
+    """记一条「对照影子」建仓（被手动闸/组合护栏拦下的建仓计划本会建的仓）。
+
+    `source`: `manual`（手动「今日禁止买入」）/ `guard`（组合风控护栏）——
+      同一张表、同一套 target/stop 平仓链路；`block_source` 列区分，互不污染统计。
+    """
     ensure_tables()
     c = str(code or "").strip()
     if not c or price <= 0 or shares <= 0:
         return None
+    src = "guard" if str(source or "").lower() == "guard" else "manual"
     d = str(day or _today())[:10]
-    sid = "msh|%s|%s" % (plan_id or c, d)
+    sid = ("gsh|" if src == "guard" else "msh|") + "%s|%s" % (plan_id or c, d)
     now = _now()
     rec = {"id": sid, "gate_date": d, "code": c, "name": str(name or c),
            "plan_id": str(plan_id or ""), "plan_type": str(plan_type or ""),
+           "block_source": src,
            "open_price": round(float(price), 3), "shares": int(shares),
            "ratio": float(ratio or 0), "buy_price": float(buy_price or 0),
            "stop_loss": float(stop_loss or 0), "target": float(target or 0),
@@ -2011,13 +2013,20 @@ def close_shadow_by_plan(plan_id: str, price: float, reason: str = "") -> Option
         return None
 
 
-def shadow_positions(limit: int = 200) -> List[Dict]:
-    """对照影子列表（新的在前）。"""
+def shadow_positions(limit: int = 200,
+                     source: Optional[str] = None) -> List[Dict]:
+    """对照影子列表（新的在前）。`source=manual|guard` 可按来源过滤。"""
     ensure_tables()
     try:
-        rows = db.fetch(
-            f"SELECT * FROM {_T_MANUAL_SHADOW_TABLE} "
-            f"ORDER BY open_date DESC, created_at DESC LIMIT %s", (int(limit),)) or []
+        if source:
+            rows = db.fetch(
+                f"SELECT * FROM {_T_MANUAL_SHADOW_TABLE} WHERE block_source=%s "
+                f"ORDER BY open_date DESC, created_at DESC LIMIT %s",
+                (str(source), int(limit))) or []
+        else:
+            rows = db.fetch(
+                f"SELECT * FROM {_T_MANUAL_SHADOW_TABLE} "
+                f"ORDER BY open_date DESC, created_at DESC LIMIT %s", (int(limit),)) or []
         return [dict(r) for r in rows]
     except Exception as e:
         print(f"[t-trade] shadow_positions failed: {str(e)[:70]}")
