@@ -2388,11 +2388,12 @@ def task_judgment_ledger():
     """判断台账（留档 + 事后对账）——给 4 个「L0 全缺」判断补最小闭环（★ 2026-12-27）。
 
     ★ 用户："按『L0 全缺』优先挑 3~5 处最高价值的判断补最小闭环（留档 + 事后对账表）"
-    首批 4 类（审查确认均属四环全缺：无落库/仅内存缓存）：
+    首批 5 类（审查确认均属四环全缺：无落库/仅内存缓存）：
       · exit_advice      统一出场建议（清仓/减仓½/减仓⅓/关注减仓/持有/可加仓）→ 个股自身
       · stock_tier       持仓分级观察（alert/watch/safe/unknown + 上涨质量）→ 个股自身
       · observer_digest  观察器判读摘要（5 个提取器：alert/warn/info/ok）→ 上证指数
       · copper_watch     铜裁决器（supply/demand/reflation/divergent/mixed）→ 上证指数
+      · tell_watch       危险信号（rotation/pressure/systemic，★ 2026-12-27 扩源）→ 上证指数
     ① 留档：写 `judgment_ledger` 表（date/source/target/verdict/detail_json）
     ② 对账：`update_shadow` 用 backtest_prices 收盘补 T+1/3/5/10 收益；
        `stats()` 按 source × verdict 汇总（均值/中位数/正收益占比，样本<5 标 thin）。

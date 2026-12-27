@@ -21,6 +21,7 @@ from __future__ import annotations
   · stock_tier       持仓分级观察   alert/watch/safe/unknown → 个股本尊
   · observer_digest  观察器判读摘要 alert/warn/info/ok（5 个提取器各一条）→ sh000001
   · copper_watch     铜裁决器       supply/demand/reflation/divergent/mixed/neutral → sh000001
+  · tell_watch       危险信号(tell) rotation/pressure/systemic → sh000001（★ 2026-12-27 扩源）
 
 【口径（必须与展示一起披露）】
   · 基准价 = **判断日收盘**（不是盘中价）：所有来源统一，避免同一张表里混两种价；
@@ -49,12 +50,15 @@ _READY = False
 _BJ = timezone(timedelta(hours=8))
 
 # 信源白名单（新增信源在此登记，避免拼写漂移导致统计分裂）
-SOURCES = ("exit_advice", "stock_tier", "observer_digest", "copper_watch")
+SOURCES = ("exit_advice", "stock_tier", "observer_digest", "copper_watch",
+           "tell_watch")
 _SOURCE_CN = {
     "exit_advice": "统一出场建议",
     "stock_tier": "持仓分级观察",
     "observer_digest": "观察器判读摘要",
     "copper_watch": "铜裁决器",
+    # ★ 2026-12-27 扩源：跨市场危险信号（rotation/pressure/systemic，对账基准上证）
+    "tell_watch": "危险信号(tell)",
 }
 
 # 前向收益观察窗（交易日）
@@ -467,5 +471,30 @@ def record_daily(day: str = None) -> Dict:
     except Exception as e:
         print(f"[judgment] copper_watch daily failed: {str(e)[:70]}")
         out["sources"]["copper_watch"] = {"ok": False, "error": str(e)[:80]}
+
+    # ⑤ 跨市场危险信号（tell）—— rotation/pressure/systemic，对账基准 = 上证指数
+    try:
+        from app import tell_watch as tw_tell
+        r = tw_tell.snapshot() or {}
+        lv = str(r.get("level") or "")
+        rows = []
+        if lv:
+            rows.append({
+                "target": "tell", "name": "危险信号",
+                "verdict": lv, "verdict_cn": r.get("level_label") or lv,
+                "price_code": "sh000001",
+                "detail": {
+                    "lit": r.get("lit"), "insufficient": r.get("insufficient"),
+                    "total": r.get("total"), "liq_lit": r.get("liq_lit"),
+                    "lit_ids": r.get("lit_ids") or [],
+                    "as_of": r.get("as_of") or "",
+                },
+            })
+        res = record(d, "tell_watch", rows)
+        res["n"] = len(rows)
+        out["sources"]["tell_watch"] = res
+    except Exception as e:
+        print(f"[judgment] tell_watch daily failed: {str(e)[:70]}")
+        out["sources"]["tell_watch"] = {"ok": False, "error": str(e)[:80]}
 
     return out

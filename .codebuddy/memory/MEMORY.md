@@ -29,9 +29,10 @@
   **2026-12-26 新增信源 `top50_tbuild`**（评分 Top50×建仓计划影子选票：真实支撑 + `pattern_hit=0`+`vol_ratio≤1.2`；
   日批任务 `top50_tbuild_shadow` 紧随 stock_facts_wide；**只记账不决策**，收益由 update_shadow 次日开盘
   T+1/3/5 跟踪；12-25 首记 3 只（002517/300358/600884）；攒 ≥30 交易日再判，模块 `app/top50_tbuild_shadow.py`）。
-- **判断台账 `judgment_ledger`（2026-12-27）**：给 4 个「L0 全缺」判断补最小闭环（留档+事后对账）——
+- **判断台账 `judgment_ledger`（2026-12-27）**：给 5 个「L0 全缺」判断补最小闭环（留档+事后对账）——
   `exit_advice`(清仓/减仓½/减仓⅓/关注减仓/持有/可加仓)、`stock_tier`(alert/watch/safe/unknown)、
-  `observer_digest`(5 提取器 alert/warn/info/ok)、`copper_watch`(supply/demand/reflation/…)；
+  `observer_digest`(5 提取器 alert/warn/info/ok)、`copper_watch`(supply/demand/reflation/…)、
+  `tell_watch`(rotation/pressure/systemic，12-27 扩源)；
   表 PK(date,source,target)，基准=**判断日收盘**、T+1/3/5/10 收盘收益；`stats()` 按 source×verdict 分组只给实际收益不判对错；
   日批任务 `judgment_ledger`（排 policy_watch/scenario_watch 之后）；接口 `GET /market/judgment-ledger/{stats,list}`；
   12-25 首记 22 行。模块 `app/judgment_ledger.py`。

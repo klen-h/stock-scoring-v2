@@ -33,6 +33,13 @@
           <div class="flex items-baseline gap-2">
             <span class="text-3xl font-bold" :class="biasCls.text">{{ v.bias }}</span>
             <span class="text-xs text-muted">置信度 {{ v.confidence }}</span>
+            <!-- ★ 2026-12-27：premarket_validate 的预登记判定（此前 action 从未被展示/消费） -->
+            <span v-if="v.validation?.action"
+              class="px-1.5 py-0.5 rounded text-[10px] border font-semibold"
+              :class="valCls(v.validation.action)"
+              :title="`历史检验：当日 IC ${v.validation.ic ?? '—'} · 胜率差 ${v.validation.win_diff_pt ?? '—'}pt · 次日 IC ${v.validation.next_day_ic ?? '—'}（n=${v.validation.n_days ?? '—'}）`">
+              检验判定：{{ valLabel(v.validation.action) }}
+            </span>
           </div>
           <div class="flex items-baseline gap-1">
             <span class="text-[10px] text-muted">规则分</span>
@@ -144,6 +151,15 @@ const biasCls = computed(() => {
   if (b.includes('空')) return { text: 'text-fall', border: 'border-fall/40' }
   return { text: 'text-gray-200', border: 'border-border' }
 })
+
+// ★ 2026-12-27：检验判定（premarket_validate.action）徽标——keep/downgrade/remove
+const VAL_CN = { keep: '保留', downgrade: '降级为参考', remove: '应移除' }
+function valLabel(a) { return VAL_CN[a] || a || '—' }
+function valCls(a) {
+  if (a === 'keep') return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
+  if (a === 'downgrade') return 'border-amber-500/30 bg-amber-500/10 text-amber-400'
+  return 'border-red-500/30 bg-red-500/10 text-red-400'
+}
 
 function fmtScore(x) {
   const n = Number(x)

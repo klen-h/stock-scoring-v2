@@ -261,8 +261,12 @@ def _section_domestic(day: str) -> Dict:
 
 # ── ④ 回测证据（本模块与"情绪判断"的分界线）────────────────────────────────
 
-def _section_evidence() -> Dict:
-    """引用 `signal_backfill` 的实测胜率 —— 说明「什么信号有用」。"""
+def _section_evidence(validation: Optional[Dict] = None) -> Dict:
+    """引用 `signal_backfill` 的实测胜率 —— 说明「什么信号有用」。
+
+    ★ 2026-12-27：判据检验由 `build()` 统一算一次传入（`validation`）；
+      原实现这里自己 `_pv.run(days=120)` 算一遍、verdict 又不用它 ⇒ 结果白算。
+    """
     items = []
     try:
         r = db.fetch_one("""
@@ -341,24 +345,25 @@ def _section_evidence() -> Dict:
                 "asof": "%s~%s" % (span.get("mn") or "—", span.get("mx") or "—")})
         # ★★★ 判据自身的有效性（IC）—— 让用户看到「这个偏向是怎么被检验的」，
         #   而不是只看到一个数字。检验模块 `premarket_validate` 可独立重跑。
-        try:
-            from app import premarket_validate as _pv
-            _v = _pv.run(days=120)
-            if _v.get("ok"):
-                _sc = _v.get("score") or {}
-                _nd = (_v.get("robustness") or {}).get("next_day") or {}
-                _span = _v.get("span") or []
-                items.append({
-                    "label": "本判据的历史检验（IC）",
-                    "value": "对当日 IC=%s · 胜率差 %s pt｜对次日 IC=%s" % (
-                        _sc.get("ic"), _sc.get("win_diff_pt"), _nd.get("ic")),
-                    "read": ("**只对开盘缺口有效**：当日强、次日≈0 ⇒ "
-                             "「偏向」是开盘方向，不是趋势判断"),
-                    "source": "premarket_validate.run",
-                    "asof": ("%s~%s" % (_span[0], _span[1])) if len(_span) == 2 else "",
-                })
-        except Exception as e:
-            print(f"[premarket] validate failed: {str(e)[:70]}")          # ASCII（铁律⑥）
+        # ★ 2026-12-27：改用 `build()` 传入的 `validation`（一次计算，verdict 也用同一份）；
+        #   并把 action（keep/downgrade/remove）写进读数——此前 action 算完从未被消费。
+        _v = validation or {}
+        if _v.get("ok"):
+            _sc = _v.get("score") or {}
+            _nd = (_v.get("robustness") or {}).get("next_day") or {}
+            _span = _v.get("span") or []
+            _act_cn = {"keep": "保留", "downgrade": "降级为参考",
+                       "remove": "应移除倾向"}.get(_v.get("action"), _v.get("action") or "—")
+            items.append({
+                "label": "本判据的历史检验（IC）",
+                "value": "对当日 IC=%s · 胜率差 %s pt｜对次日 IC=%s｜判定：%s" % (
+                    _sc.get("ic"), _sc.get("win_diff_pt"), _nd.get("ic"), _act_cn),
+                "read": ("预登记判据判定 **%s** —— %s；且当日强、次日≈0 ⇒ "
+                         "「偏向」只对开盘缺口有效，不是趋势判断"
+                         % (_act_cn, _v.get("verdict") or "")),
+                "source": "premarket_validate.run",
+                "asof": ("%s~%s" % (_span[0], _span[1])) if len(_span) == 2 else "",
+            })
     except Exception as e:
         print(f"[premarket] evidence failed: {str(e)[:80]}")             # ASCII（铁律⑥）
 
@@ -372,8 +377,16 @@ def _section_evidence() -> Dict:
 
 # ── ⑤ 推演：偏向 + 置信度 + 动作 + 失效条件 ─────────────────────────────────
 
-def _verdict(sections: Dict[str, Dict]) -> Dict:
-    """规则加权打分。**未回测校准** —— 只作可解释的倾向，不当胜率。"""
+def _verdict(sections: Dict[str, Dict], validation: Optional[Dict] = None) -> Dict:
+    """规则加权打分。**未回测校准** —— 只作可解释的倾向，不当胜率。
+
+    ★ 2026-12-27：`validation` = `premarket_validate.run()` 的结果（由 `build()` 传入）。
+      **首次真正消费它的 action**（keep/downgrade/remove，预登记判据产出）——
+      此前 action 算完从未被任何代码使用，结论显示与检验结果脱节：
+        · keep      → 保留（置信度照常）
+        · downgrade → 降级为「参考」：置信度不再给高/中
+        · remove    → 两项均未达标 ⇒ 无倾向（仅事实层），bias 不再呈现方向
+    """
     score, terms = 0.0, []
 
     # ★★ 2026-12-02 实测踩点（噪声被当成方向）：
@@ -431,6 +444,13 @@ def _verdict(sections: Dict[str, Dict]) -> Dict:
     else:
         bias, conf = "中性", "低"
 
+    # ★ 2026-12-27：应用 `premarket_validate` 的预登记判定（此前 action 从未被消费）
+    _va = str((validation or {}).get("action") or "")
+    if _va == "remove":
+        bias, conf = "无倾向（检验未过）", "—"
+    elif _va == "downgrade":
+        conf = "参考"          # 仅一项达标 ⇒ 降级为参考，不称倾向
+
     reasons = ["%s %s（%s）" % (t["factor"], ("%+.2f" % t["value"]), t["why"])
                for t in terms if t["weight"] != 0]
 
@@ -473,7 +493,19 @@ def _verdict(sections: Dict[str, Dict]) -> Dict:
         "target_caution": ("**不是日内趋势、也不是次日方向** —— "
                            "实测对次日 IC 仅 0.007（≈随机）；"
                            "开盘缺口补完后的日内走势，本判据不提供信息"),
-        "score_note": "**规则加权 + 已做历史检验** —— 但对次日无预测力（见 target_caution）",
+        "score_note": {
+            "keep": "**规则加权 + 历史检验：两项达标 ⇒ 保留**（仍需扩样复核；对次日无预测力，见 target_caution）",
+            "downgrade": "**规则加权 + 历史检验：仅一项达标 ⇒ 降级为「参考」**（不称倾向）",
+            "remove": "**历史检验两项均未达标 ⇒ 本偏向不应作方向依据（只留事实层）**",
+        }.get(_va, "**规则加权 + 已做历史检验** —— 但对次日无预测力（见 target_caution）"),
+        # ★ 2026-12-27：检验判定透出给前端/消费方（action 真正被使用，不再算完就扔）
+        "validation": ({"action": _va,
+                        "verdict": (validation or {}).get("verdict"),
+                        "ic": ((validation or {}).get("score") or {}).get("ic"),
+                        "win_diff_pt": ((validation or {}).get("score") or {}).get("win_diff_pt"),
+                        "next_day_ic": ((((validation or {}).get("robustness") or {})
+                                         .get("next_day") or {}).get("ic")),
+                        "n_days": (validation or {}).get("n_days")} if validation else None),
         "terms": terms, "reasons": reasons,
         "actions": actions, "invalidators": invalidators,
         "unsupported": unsupported,
@@ -497,11 +529,20 @@ def build(day: str = None, refresh: bool = False) -> Dict:
     ov = _safe("overnight", lambda: __import__("app.macro", fromlist=["x"])
                .get_overnight_change(panel), {}) or {}
 
+    # ★ 2026-12-27：判据检验只算一次（证据层与 verdict 的 action 共用同一份结果）
+    val = None
+    try:
+        from app import premarket_validate as _pv
+        _vr = _pv.run(days=120)
+        val = _vr if _vr.get("ok") else None
+    except Exception as e:
+        print(f"[premarket] validate failed: {str(e)[:70]}")          # ASCII（铁律⑥）
+
     sections = {
         "overseas": _section_overseas(panel, ov),
         "external": _section_external(ov),
         "domestic": _section_domestic(d),
-        "evidence": _section_evidence(),
+        "evidence": _section_evidence(val),
     }
 
     out = {
@@ -510,7 +551,7 @@ def build(day: str = None, refresh: bool = False) -> Dict:
         "generated_at_hhmm": _hhmm(),
         "sections": [sections["overseas"], sections["external"],
                      sections["domestic"], sections["evidence"]],
-        "verdict": _verdict(sections),
+        "verdict": _verdict(sections, val),
         "disclaimer": ("盘前检索与推演，**不是买卖建议**；"
                        "所有数字均带来源与抽取时刻，可逐条回溯。"),
     }
@@ -526,6 +567,12 @@ def text(brief: Dict) -> str:
     v = brief.get("verdict") or {}
     L.append("**倾向：%s（置信度 %s，规则分 %+.1f）**"
              % (v.get("bias"), v.get("confidence"), float(v.get("score") or 0)))
+    _val = v.get("validation") or {}
+    if _val.get("action"):
+        _cn = {"keep": "保留", "downgrade": "降级为参考", "remove": "应移除倾向"}.get(
+            _val.get("action"), _val.get("action"))
+        L.append("**历史检验判定：%s**（当日 IC=%s / 胜率差 %s pt / 次日 IC=%s）"
+                 % (_cn, _val.get("ic"), _val.get("win_diff_pt"), _val.get("next_day_ic")))
     for r in (v.get("reasons") or [])[:6]:
         L.append("· " + str(r))
     L.append("")

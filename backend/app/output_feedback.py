@@ -21,7 +21,9 @@ from app.database import db
 
 router = APIRouter()
 
-SOURCE_ALLOWED = ("radar", "brief", "diag", "daily_report")
+# ★ 2026-12-27：补 "observer" —— 工作台观察器 AI 解读卡（Workbench.vue:1001）
+#   早就在发 feedback-source="observer"，白名单没收 ⇒ save_feedback 静默拒绝（反馈全丢）。
+SOURCE_ALLOWED = ("radar", "brief", "diag", "observer", "daily_report")
 ACTION_ALLOWED = ("acted", "dismissed")
 _TABLE_READY = False
 

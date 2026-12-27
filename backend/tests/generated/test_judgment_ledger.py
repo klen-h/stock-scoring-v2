@@ -13,7 +13,8 @@ def _clear():
 
 
 def test_sources_registered():
-    assert JL.SOURCES == ("exit_advice", "stock_tier", "observer_digest", "copper_watch")
+    assert JL.SOURCES == ("exit_advice", "stock_tier", "observer_digest",
+                          "copper_watch", "tell_watch")
     assert set(JL._SOURCE_CN) == set(JL.SOURCES)
     assert JL.HOLDS == (1, 3, 5, 10)
 
@@ -132,6 +133,7 @@ def test_record_daily_collects_four_sources(monkeypatch):
     from app import stock_tier_watch as tw
     from app import observer_digest as od
     from app import copper_watch as cw
+    from app import tell_watch as tw_tell
 
     monkeypatch.setattr(ea, "build", lambda: {
         "source": "portfolio_radar + exit_alert", "items": [
@@ -150,6 +152,10 @@ def test_record_daily_collects_four_sources(monkeypatch):
         "verdict": "supply", "verdict_label": "供给驱动（D1）", "reason": "r",
         "copper": {"us": {"chg": 0.8}}, "oil": {"chg": -2.5},
         "as_of": "2026-12-25 21:00"})
+    monkeypatch.setattr(tw_tell, "snapshot", lambda: {
+        "level": "pressure", "level_label": "压力扩散", "lit": 2,
+        "insufficient": 1, "total": 7, "liq_lit": 0,
+        "lit_ids": ["a50_break", "us10y_spike"], "as_of": "2026-12-25 21:00"})
 
     r = JL.record_daily(day="2026-12-25")
     assert r["ok"] and r["date"] == "2026-12-25"
@@ -158,6 +164,7 @@ def test_record_daily_collects_four_sources(monkeypatch):
     assert s["stock_tier"]["stored"] == 1
     assert s["observer_digest"]["stored"] == 2
     assert s["copper_watch"]["stored"] == 1
+    assert s["tell_watch"]["stored"] == 1
     rows = db.fetch("SELECT * FROM judgment_ledger WHERE date=%s", ("2026-12-25",)) or []
     by = {(x["source"], x["target"]): x for x in rows}
     assert by[("exit_advice", "600000")]["verdict"] == "清仓"
@@ -165,6 +172,8 @@ def test_record_daily_collects_four_sources(monkeypatch):
     assert by[("observer_digest", "observer:keyLv")]["verdict"] == "alert"
     assert by[("observer_digest", "observer:keyLv")]["price_code"] == "sh000001"
     assert by[("copper_watch", "copper")]["verdict"] == "supply"
+    assert by[("tell_watch", "tell")]["verdict"] == "pressure"
+    assert by[("tell_watch", "tell")]["price_code"] == "sh000001"
     # 幂等：重跑同一天行数不变
     JL.record_daily(day="2026-12-25")
     n = db.fetch_one("SELECT count(*) AS n FROM judgment_ledger WHERE date=%s",

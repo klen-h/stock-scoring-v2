@@ -1120,8 +1120,15 @@ def _render_llm_json(data: dict, valid_codes: set) -> str:
     return "\n".join(lines).rstrip()
 
 
-def _llm_interpret(data_md: str) -> str:
-    """结构化 JSON 输出 + 代码层校验；JSON 失败回退纯 markdown。"""
+def _llm_interpret(data_md: str, date: str = None) -> str:
+    """结构化 JSON 输出 + 代码层校验；JSON 失败回退纯 markdown。
+
+    ★ 2026-12-27 修 bug：此前 prompt 与 `daily_report_json.date` 写死 `_today()`
+      （**运行日**）——按历史 `date` 重跑日报时（`run_daily_report(date=...)`）
+      prompt 里的日期与落库键都是错的（把旧数据写进运行日键、还错标 prompt 日期）。
+      现统一用传入的 `date`（缺省 `_today()`，与 `run_daily_report` 同口径）。
+    """
+    d = str(date or _today())[:10]
     try:
         from app.flash import llm
         blocked = llm.llm_blocked_reason()
@@ -1131,7 +1138,7 @@ def _llm_interpret(data_md: str) -> str:
         valid_codes = _valid_holdings_codes()
         codes_hint = "、".join(sorted(valid_codes)) if valid_codes else "（无持仓）"
         user = (
-            f"以下是 {_today()} A 股收盘后的系统数据。\n\n{data_md}\n\n"
+            f"以下是 {d} A 股收盘后的系统数据。\n\n{data_md}\n\n"
             f"真实持仓代码：{codes_hint}\n\n"
             "请输出 JSON（不要 Markdown），字段：\n"
             "{\n"
@@ -1158,7 +1165,7 @@ def _llm_interpret(data_md: str) -> str:
             try:
                 _ensure_report_json_table()
                 db.upsert("daily_report_json", {
-                    "date": _today(),
+                    "date": d,
                     "payload_json": json.dumps(data, ensure_ascii=False),
                     "created_at": rules.beijing_now().strftime("%Y-%m-%d %H:%M:%S"),
                 }, conflict_columns=["date"])
@@ -1171,19 +1178,20 @@ def _llm_interpret(data_md: str) -> str:
             raw = _unwrap_llm_text(json.dumps(data, ensure_ascii=False))
             if raw and not raw.lstrip().startswith("{"):
                 return "\n" + raw
-        return _llm_interpret_markdown(data_md)
+        return _llm_interpret_markdown(data_md, d)
     except Exception as e:
         print(f"[daily_report] LLM 解读失败: {e}")
         return "\n> LLM 解读失败（硬数据部分不受影响）"
 
 
-def _llm_interpret_markdown(data_md: str) -> str:
+def _llm_interpret_markdown(data_md: str, date: str = None) -> str:
     """纯 markdown 兜底（结构化 JSON 失败时使用，保留原逻辑）。"""
+    d = str(date or _today())[:10]
     try:
         from app.flash import llm
         system = _SYSTEM + "\n输出精炼的 Markdown。"
         user = (
-            f"以下是 {_today()} A 股收盘后的系统数据。\n\n{data_md}\n\n"
+            f"以下是 {d} A 股收盘后的系统数据。\n\n{data_md}\n\n"
             "请输出以下四个小节（每节 2-5 条，简练）:\n"
             "## 今日主线\n"
             "（一句话定性：分化/普跌/权重护盘/磨底等；必须区分\"指数表现\"和\"个股表现\"）\n"
@@ -1225,7 +1233,7 @@ def run_daily_report(push: bool = False, date: str = None) -> dict:
     os.makedirs(_REVIEWS_DIR, exist_ok=True)
     date = date or _today()
     data_md = build_data_md(date)
-    llm_md = _llm_interpret(data_md)
+    llm_md = _llm_interpret(data_md, date)
     md = (f"# A股日报 {date}\n> 生成：{_now()}\n\n---\n\n"
           + data_md
           + "\n\n---\n\n## 四、AI 解读\n" + llm_md + "\n")
