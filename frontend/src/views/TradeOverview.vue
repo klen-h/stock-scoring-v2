@@ -245,7 +245,8 @@
            分时图还会标出该股已发生的买卖做T点位。 -->
       <div v-if="builtBuys.length" class="mb-3 pb-3 border-b border-border/40">
         <div class="flex items-center justify-between mb-1.5">
-          <span class="text-[11px] font-semibold text-gray-200">建仓个股 · 买点与当前涨跌</span>
+          <span class="text-[11px] font-semibold text-gray-200">建仓个股 · 买点与当前涨跌
+            <span class="text-[10px] text-muted font-normal">（{{ selectedDate || latestDay || '最近交易日' }} 建仓，现价对比）</span></span>
           <router-link to="/watch-radar" class="text-[10px] text-accent hover:underline">去个股盯盘（建仓盯盘·分时买卖点）→</router-link>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
@@ -355,22 +356,27 @@ function quoteOf(code) { return (quotes.value || {})[code] || {} }
  *   切日期只重拉 timeline，不动上方的当前态（summary / 持仓 / 计划 / 行情）。
  */
 async function loadEvents() {
-  // 按个股分组需要覆盖该日全部事件（limit=30 会漏票）；day_from=day_to 精确回放某天
+  // ★ 2026-12-27（用户："回放日期以及建仓个股·买点与当前涨跌默认是最近交易日"）：
+  //   默认回填后端权威「最近交易日」（timeline.latest_day = backtest_prices MAX(date)），
+  //   而不是 selectedDate='' 拉"最近 300 条"（会跨多天，回放与建仓个股混入历史日期）。
+  //   精确 day_from=day_to=最近交易日 ⇒ 回放/建仓个股都锁定单日。
   try {
+    if (!selectedDate.value) {
+      const probe = await getTTradeTimeline({ limit: 1 })
+      const latest = String((probe?.data || probe)?.latest_day || '').slice(0, 10)
+      if (latest) {
+        latestDay.value = latest
+        selectedDate.value = latest
+      }
+    }
     const r = await getTTradeTimeline({
       day_from: selectedDate.value || undefined,
       day_to: selectedDate.value || undefined,
       limit: 300,
     })
-    const tl = (r?.data || r)?.events || []
-    events.value = tl
-    // 记住数据里最近交易日（供"回到最近交易日"按钮判定；无筛选时才会更新）
-    if (!selectedDate.value && tl.length) {
-      latestDay.value = tl.reduce((m, e) => {
-        const d = String(e.ts || '').slice(0, 10)
-        return d > m ? d : m
-      }, '')
-    }
+    const body = (r?.data || r) || {}
+    events.value = body.events || []
+    if (body.latest_day) latestDay.value = String(body.latest_day).slice(0, 10)
   } catch (e) {
     events.value = []
     err.value = e?.message || '成交回放加载失败'
@@ -460,7 +466,7 @@ async function loadAll() {
 }
 
 function clearDate() {
-  selectedDate.value = ''
+  selectedDate.value = latestDay.value || ''
   loadEvents()   // ★ 只重拉回放，不动当前态
 }
 
