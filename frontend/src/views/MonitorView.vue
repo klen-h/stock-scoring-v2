@@ -526,6 +526,89 @@
         </table>
       </div>
     </div>
+
+    <!-- ══════════ Tab 5: 判断台账（留档 + 事后对账，★ 2026-12-27） ══════════
+         来源 = exit_advice / stock_tier / observer_digest / copper_watch；
+         口径：判断日收盘为基准，T+N 收盘涨跌%；只给实际收益、不判对错。 -->
+    <div v-if="activeTab === 'judgment'" class="space-y-4">
+      <div class="bg-card border border-border rounded-lg p-3 flex items-center gap-2 flex-wrap text-xs">
+        <span class="text-sm font-semibold">判断台账（留档 + 事后对账）</span>
+        <div class="flex gap-1">
+          <button v-for="d in judgmentDayOpts" :key="d" @click="setJudgmentDays(d)"
+            class="px-2 py-0.5 rounded border transition-colors"
+            :class="judgmentDays === d ? 'bg-accent/20 text-accent border-accent/40 font-semibold'
+                                      : 'bg-white/5 text-muted hover:text-gray-200 border-transparent'">
+            近{{ d }}天
+          </button>
+        </div>
+        <button @click="loadJudgment()" :disabled="judgmentLoading"
+          class="px-2 py-0.5 rounded bg-white/5 text-muted hover:text-gray-200 disabled:opacity-40">
+          {{ judgmentLoading ? '加载中...' : '↻ 刷新' }}
+        </button>
+        <span v-if="judgmentStats.since" class="text-muted">
+          共 {{ judgmentStats.n_rows || 0 }} 条判断 · 自 {{ judgmentStats.since }}
+        </span>
+      </div>
+
+      <div v-if="judgmentErr" class="bg-card border border-border rounded-lg p-3 text-xs text-amber-400">
+        {{ judgmentErr }}
+      </div>
+
+      <div v-if="!judgmentLoading && !judgmentBlocks.length"
+        class="bg-card border border-border rounded-lg p-10 text-center text-muted text-sm">
+        暂无对账数据——日批任务 judgment_ledger 每交易日收盘后留档，
+        T+N 收益随交易日自动回填（T+5 至少需要 1 周）。
+      </div>
+
+      <div v-for="blk in judgmentBlocks" :key="blk.source"
+        class="bg-card border border-border rounded-lg overflow-hidden">
+        <div class="px-3 py-2 border-b border-border flex items-center gap-2 flex-wrap">
+          <span class="text-sm font-semibold">{{ blk.label }}</span>
+          <span class="text-[11px] text-muted font-mono">{{ blk.source }}</span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm">
+            <thead>
+              <tr class="border-b border-border text-muted text-xs">
+                <th class="text-left py-2 px-3">判断</th>
+                <th class="text-right py-2 px-3">样本</th>
+                <th v-for="k in JUDG_KEYS" :key="k" class="text-right py-2 px-3 whitespace-nowrap">
+                  T+{{ k.slice(1) }} <span class="font-normal">均值 · 正收益占比</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="g in blk.groups" :key="g.verdict" class="border-b border-border/50 hover:bg-white/3">
+                <td class="py-2 px-3">
+                  <span class="font-medium">{{ g.verdict_cn || g.verdict || '—' }}</span>
+                  <span v-if="g.verdict && g.verdict_cn && g.verdict_cn !== g.verdict"
+                    class="text-[11px] text-muted font-mono ml-1">{{ g.verdict }}</span>
+                </td>
+                <td class="py-2 px-3 text-right font-mono text-xs">{{ g.n }}</td>
+                <td v-for="k in JUDG_KEYS" :key="k"
+                  class="py-2 px-3 text-right font-mono text-xs whitespace-nowrap">
+                  <template v-if="g[k]">
+                    <span :class="g[k].mean > 0 ? 'text-rise' : g[k].mean < 0 ? 'text-fall' : 'text-gray-300'">
+                      {{ (g[k].mean > 0 ? '+' : '') + g[k].mean + '%' }}
+                    </span>
+                    <span class="text-muted ml-1">{{ g[k].pos_rate }}%</span>
+                    <span v-if="g[k].thin" class="text-amber-400 ml-1" title="样本<5，勿当结论">thin</span>
+                  </template>
+                  <span v-else class="text-muted">—</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="text-[11px] text-muted leading-relaxed">
+        口径：基准 = <b>判断日收盘</b>；T+N = T+N 收盘 / 基准 − 1。只给<b>实际收益</b>、不判对错——
+        verdict 语义各异（出场建议=动作 / 持仓分级=档位 / 观察器判读=状态 / 铜裁决=驱动类型），
+        怎么解读由人判断（例：清仓组 T+5 均值为负 = 该建议躲跌有效）。样本 &lt;5 标
+        <span class="text-amber-400">thin</span>，未扣交易成本。
+      </div>
+    </div>
   </div>
 </template>
 
@@ -533,7 +616,7 @@
 import { ref, computed, onMounted } from 'vue'
 // ★ 2026-10-11（L1）：markdown 渲染器收拢为全站唯一实例（本文件另有"剥离信号 JSON"包装）
 import { renderMd as renderMdRaw } from '../composables/markdown'
-import { getFlashStatus, getFlashEvents, getFlashSignals, getFlashAudit, triggerFlashIngest, searchFlash, reclassifyFlash } from '../api'
+import { getFlashStatus, getFlashEvents, getFlashSignals, getFlashAudit, triggerFlashIngest, searchFlash, reclassifyFlash, getJudgmentLedgerStats } from '../api'
 // ★ 2026-12-06（H4）：LLM 诊断共享缓存（工作台/数据中心/本页共用一份，TTL 120s）
 import { getFlashDiagnosisCached as getFlashDiagnosis } from '../composables/useMarketSessionState'
 // ★ 2026-12-06（M1）：复盘面板抽成共享组件（与 /report 复用同一份）
@@ -548,6 +631,7 @@ const tabs = [
   { key: 'search', label: '检索' },
   { key: 'signals', label: '信号跟踪' },
   { key: 'audit', label: '对账' },
+  { key: 'judgment', label: '判断台账' },
 ]
 // ★ 2026-12-06（M1）：`phases` 随复盘面板一起下沉到 ReviewPanel
 const activeTab = ref('diagnosis')
@@ -566,6 +650,43 @@ const eventSize = 50
 const signals = ref({})
 const audit = ref({})
 const ingesting = ref(false)
+// ★ 2026-12-27：判断台账（留档+事后对账）—— 出场建议/持仓分级/观察器判读/铜裁决
+const judgmentStats = ref({})
+const judgmentDays = ref(60)
+const judgmentDayOpts = [30, 60, 120]
+const judgmentLoading = ref(false)
+const judgmentLoaded = ref(false)
+const judgmentErr = ref('')
+const JUDG_KEYS = ['t1', 't3', 't5', 't10']
+const judgmentBlocks = computed(() => {
+  const map = new Map()
+  for (const g of (judgmentStats.value.groups || [])) {
+    if (!map.has(g.source)) {
+      map.set(g.source, { source: g.source, label: g.label || g.source, groups: [] })
+    }
+    map.get(g.source).groups.push(g)
+  }
+  return [...map.values()]
+})
+
+async function loadJudgment() {
+  judgmentLoading.value = true
+  judgmentErr.value = ''
+  try {
+    const { data } = await getJudgmentLedgerStats({ days: judgmentDays.value })
+    judgmentStats.value = data || {}
+    judgmentLoaded.value = true
+  } catch (e) {
+    judgmentErr.value = '判断台账读取失败：' + (e?.response?.data?.detail || e?.message || e)
+  } finally {
+    judgmentLoading.value = false
+  }
+}
+function setJudgmentDays(d) {
+  if (judgmentDays.value === d) return
+  judgmentDays.value = d
+  loadJudgment()
+}
 // ★ 2026-12-06（M1）：复盘相关状态/函数已下沉到 `components/ReviewPanel.vue`
 //   （reviewPhase / reviewHistory / reviewDates / selectedDate / currentReview /
 //     runningReview / runMsg / runReview / loadReviewHistory / weekendLabel 全部移除，
@@ -789,6 +910,7 @@ function switchTab(key) {
   if (key === 'search' && !searchLoaded.value) loadSearch()
   if (key === 'signals' && !signals.value.performance) loadSignals()
   if (key === 'audit' && !audit.value.summary) loadAudit()
+  if (key === 'judgment' && !judgmentLoaded.value) loadJudgment()
 }
 
 onMounted(() => {

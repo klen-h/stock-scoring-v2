@@ -31,6 +31,14 @@ export const getRotationCandidates = (params = {}) =>
 export const getPickSignalsList = (params = {}) =>
   http.get('/market/pick-signals/list', { params, timeout: 15000 })
 
+// ★ 2026-12-27：判断台账（留档+事后对账；监控页「判断台账」tab 数据源）
+//   stats = 按 source×verdict 的 T+1/3/5/10 实际收益汇总（只读小表，无外呼）
+export const getJudgmentLedgerStats = (params = {}) =>
+  http.get('/market/judgment-ledger/stats', { params, timeout: 15000 })
+//   list = 明细（最近 N 天逐条，detail 已解析）
+export const getJudgmentLedgerList = (params = {}) =>
+  http.get('/market/judgment-ledger/list', { params, timeout: 15000 })
+
 // ★ 2026-11-29：情报行批量数据（消息面+主力行为）；新闻模块内 300s/只 缓存
 export const getWatchRadarExtras = (codes) =>
   http.get('/market/watch-radar/extras', { params: { codes: codes.join(',') }, timeout: 60000 })
