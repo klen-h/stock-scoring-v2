@@ -119,7 +119,7 @@
               <template v-else-if="pdd && pdd.note">
                 · <span class="text-muted cursor-help" :title="pdd.note">周回撤 —</span>
               </template>
-              · <router-link target="_blank" to="/monitor" class="text-accent hover:underline">详情</router-link>
+              · <router-link target="_blank" to="/monitor" class="text-accent hover:underline">完整诊断 →</router-link>
             </div>
           </div>
         </div>

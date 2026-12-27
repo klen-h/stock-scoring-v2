@@ -47,17 +47,38 @@
         暂无诊断记录——需配置 FLASH_COOKIE + LLM_API_KEY，等调度器抓到新事件后自动生成。
       </div>
       <template v-else>
+        <!-- ★ 2026-12-27：历史诊断回溯（取最近 20 条，切换零后端请求） -->
+        <div v-if="diagList.length > 1" class="bg-card border border-border rounded-lg p-3">
+          <div class="flex items-center justify-between gap-2 text-xs mb-2">
+            <span class="text-muted">历史诊断（最近 {{ diagList.length }} 条，最新在前）· 点选回看</span>
+            <button v-if="diagIdx > 0" @click="diagIdx = 0"
+              class="text-accent hover:underline shrink-0">回到最新</button>
+          </div>
+          <div class="flex gap-1.5 overflow-x-auto pb-1">
+            <button v-for="(d, i) in diagList" :key="d.time + '-' + i" @click="diagIdx = i"
+              class="px-2.5 py-1 rounded text-xs whitespace-nowrap shrink-0 border transition-colors"
+              :class="diagIdx === i
+                ? 'bg-accent/20 text-accent border-accent/40 font-semibold'
+                : 'bg-white/5 text-muted hover:text-gray-200 border-transparent'">
+              {{ fmtDiagChip(d.time) }}
+              <span v-if="i === 0" class="text-[10px] opacity-70">最新</span>
+            </button>
+          </div>
+        </div>
+
         <!-- 生成时间：非今日时明确标注，避免把几天前的旧诊断当成今天的结论 -->
         <div v-if="diagTime" class="flex items-center gap-2 flex-wrap text-xs">
           <span class="text-muted">诊断生成于 {{ fmtBjTime(diagTime) }}</span>
-          <span v-if="diagIsToday"
+          <span v-if="diagIdx > 0"
+            class="px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-400 border border-sky-500/25 font-semibold">历史回看</span>
+          <span v-else-if="diagIsToday"
             class="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 font-semibold">今日</span>
           <span v-else
             class="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/25 font-semibold">
             非今日 · 今日暂无新诊断
           </span>
-          <!-- 说明为什么没有诊断：不是故障，是没达到触发门槛 -->
-          <span v-if="!diagIsToday" class="text-[11px] text-muted">
+          <!-- 说明为什么没有诊断：不是故障，是没达到触发门槛（仅最新一条且非今日时提示） -->
+          <span v-if="diagIdx === 0 && !diagIsToday" class="text-[11px] text-muted">
             诊断只在新事件簇 / 升「爆」/ 重大更新时触发，已有事件的常规更新只推进游标、不重复送 LLM；
             企微收到的复盘与信号推送与此无关
           </span>
@@ -531,8 +552,13 @@ const tabs = [
 // ★ 2026-12-06（M1）：`phases` 随复盘面板一起下沉到 ReviewPanel
 const activeTab = ref('diagnosis')
 const status = ref({})
-const diag = ref(null)
-const diagTime = ref('')   // 诊断生成时间（后端落盘为北京时间 naive ISO，无时区标记）
+// ★ 2026-12-27：诊断历史回溯——后端 /flash/diagnosis?limit≤20 已返回最近 20 条完整诊断
+//   （flash_analyses 表存 50 条），前端此前写死 limit:1 只取最新、无法回看历史。
+//   改为拉列表 + 本地切换选中项（切换零请求，全部消费同一份已缓存响应）。
+const diagList = ref([])   // [{time, model, clusters, output}] 最新在前
+const diagIdx = ref(0)     // 当前选中索引（0 = 最新）
+const diag = computed(() => diagList.value[diagIdx.value]?.output || null)
+const diagTime = computed(() => diagList.value[diagIdx.value]?.time || '')
 const events = ref([])
 const eventsTotal = ref(0)
 const eventPage = ref(1)
@@ -590,9 +616,9 @@ async function loadStatus() {
 
 async function loadDiagnosis() {
   try {
-    const { data } = await getFlashDiagnosis({ limit: 1 })
-    diag.value = data.latest?.output || null
-    diagTime.value = data.latest?.time || ''
+    const { data } = await getFlashDiagnosis({ limit: 20 })
+    diagList.value = data.data || []
+    diagIdx.value = 0
   } catch (e) { console.error(e) }
 }
 
@@ -601,6 +627,11 @@ async function loadDiagnosis() {
 function fmtBjTime(t) {
   if (!t) return '—'
   return String(t).slice(0, 16).replace('T', ' ')
+}
+
+function fmtDiagChip(t) {
+  if (!t) return '—'
+  return String(t).slice(5, 16).replace('T', ' ')
 }
 
 function todayBj() {
