@@ -1416,7 +1416,7 @@ def build_plan_row(p: Dict, uid: int = None) -> Dict:
     pid = (exist or {}).get("id") or ("tp_%d_%s" % (int(_t.time() * 1000), c))
 
     ratio = float(p.get("ratio") or 0)
-    # ★ 2026-12-27：股数走唯一口径 `TT.sim_base_shares`（单只金额封顶 8000 元，12-28 起）。
+    # ★ 2026-12-27：股数走唯一口径 `TT.sim_base_shares`（单只金额封顶 10000 元，12-28 起）。
     suggest_shares = TT.sim_base_shares(sup, ratio)
     suggest_cash = round(suggest_shares * sup, 2)
     try:

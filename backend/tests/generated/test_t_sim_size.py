@@ -11,8 +11,8 @@ def test_sim_base_shares_caps_amount():
         sh = TT.sim_base_shares(price, 1 / 3)
         assert sh >= 100 and sh % 100 == 0, (price, sh)
         assert sh * price <= TT.T_SIM_MAX_POSITION_AMOUNT + 1e-6, (price, sh)
-    # 价格 8 元：8000/(8×100)=10 手 = 1000 股
-    assert TT.sim_base_shares(8.0, 1 / 3) == 1000
+    # 价格 8 元：10000/(8×100)=12.5 → 12 手 = 1200 股
+    assert TT.sim_base_shares(8.0, 1 / 3) == 1200
     # 高价股：单只不到 100 股也要给最小手 100 股（否则买不了）
     assert TT.sim_base_shares(90.0, 1 / 3) == 100
     # 非法输入回退旧口径
@@ -23,18 +23,22 @@ def test_sim_base_shares_caps_amount():
 
 def test_sim_base_shares_rule_start_gate():
     """12-28 之前 = 旧口径（不追溯放大）；12-28 起 = 封顶新口径。"""
-    legacy = max(300, TT.min_base_shares_for_turnover(9.5, 1 / 3))
-    assert TT.sim_base_shares(9.5, 1 / 3, day="2026-12-25") == legacy
-    assert legacy > TT.T_SIM_MAX_POSITION_AMOUNT / 9.5 - 100
-    new = TT.sim_base_shares(9.5, 1 / 3, day="2026-12-28")
-    assert new == 800 and new * 9.5 <= TT.T_SIM_MAX_POSITION_AMOUNT
-    assert TT.sim_base_shares(9.5, 1 / 3) == new          # day=None ⇒ 新口径
+    # 价 20 元：旧口径 600 股（12,000 元）> 封顶，新口径封到 500 股（10,000 元）
+    legacy = max(300, TT.min_base_shares_for_turnover(20.0, 1 / 3))
+    assert legacy == 600
+    assert TT.sim_base_shares(20.0, 1 / 3, day="2026-12-25") == legacy
+    new = TT.sim_base_shares(20.0, 1 / 3, day="2026-12-28")
+    assert new == 500 and new * 20.0 <= TT.T_SIM_MAX_POSITION_AMOUNT
+    assert TT.sim_base_shares(20.0, 1 / 3) == new          # day=None ⇒ 新口径
+    # 低仓位比例（0.2）同样被封顶：目标 2500/0.2 = 12,500 元 > 10,000
+    assert TT.sim_base_shares(10.0, 0.2, day="2026-12-25") == 1500
+    assert TT.sim_base_shares(10.0, 0.2, day="2026-12-28") == 1000
 
 
 def test_conservative_defaults():
     assert TT.T_MIN_TRADE_AMOUNT == 2500
     assert TT.T_BASE_SAFETY_MULT == 1.0
-    assert TT.T_SIM_MAX_POSITION_AMOUNT == 8000
+    assert TT.T_SIM_MAX_POSITION_AMOUNT == 10000
     assert TT.T_SIM_SIZE_RULE_START == "2026-12-28"
     from app import t_sim_review as SR
     assert SR.MAX_EXPOSURE == 40000
@@ -63,7 +67,7 @@ def test_plan_auto_build_uses_capped_shares(monkeypatch):
     assert rec["shares"] == max(300, TT.min_base_shares_for_turnover(10.0, 1 / 3))
     # 12-28（周一）：新口径封顶
     scheduler._plan_auto_build(p, 10.0, "2026-12-28")
-    assert rec["shares"] == 800 and rec["shares"] * 10.0 <= 8000
+    assert rec["shares"] == 900 and rec["shares"] * 10.0 <= 10000
 
 
 def test_revert_sim_base_shares():

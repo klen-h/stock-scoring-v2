@@ -1838,7 +1838,7 @@ def _plan_auto_build(p: dict, price: float, day: str) -> dict:
         ratio = float(pp.get("ratio") or ratio)
     except Exception as e:
         print(f"[plan-trigger] auto_build ratio {code} failed: {str(e)[:60]}")
-    # ★ 2026-12-27：股数走唯一口径 `TT.sim_base_shares`（单只金额封顶 8000 元；
+    # ★ 2026-12-27：股数走唯一口径 `TT.sim_base_shares`（单只金额封顶 10000 元；
     #   12-28 之前建仓走旧口径，不追溯改股数）
     shares = TT.sim_base_shares(price, ratio, day=day)
     # ★★ 2026-12-26（用户：「今日禁止买入」按钮 + 对照）：
