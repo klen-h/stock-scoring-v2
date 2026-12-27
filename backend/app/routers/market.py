@@ -3619,6 +3619,31 @@ def pick_signals_list(days: int = Query(10, ge=1, le=90, description="回溯天�
     return ps.list_rows(days, source)
 
 
+# ══════════════════════════════════════════════════════════════════════════
+#  判断台账（★ 2026-12-27：留档 + 事后对账——出场建议/持仓分级/观察器判读/铜裁决）
+# ══════════════════════════════════════════════════════════════════════════
+@router.get("/judgment-ledger/stats")
+def judgment_ledger_stats(days: int = Query(60, ge=1, le=365, description="回溯天数"),
+                          source: str = Query("", description="来源过滤；空=全部")):
+    """判断台账**对账汇总**：按 source × verdict 分组看后续 T+1/3/5/10 实际收益。
+
+    ★ 2026-12-27：补「L0 全缺」判断类输出的最小闭环（留档 + 事后对账）。
+    ⚠️ 只读小表 + 只读聚合，无外呼无写库 ⇒ 匿名可读（已登记 AUTH_POLICY.md §2）。
+    ⚠️ 口径：判断日收盘为基准、T+N 收盘算涨跌%；**只给实际收益不判对错**
+       （verdict 语义各异：动作/档位/状态/驱动类型），样本 <5 标 thin。
+    """
+    from app import judgment_ledger as jl
+    return jl.stats(days, source)
+
+
+@router.get("/judgment-ledger/list")
+def judgment_ledger_list(days: int = Query(14, ge=1, le=90, description="回溯天数"),
+                         source: str = Query("", description="来源过滤；空=全部")):
+    """判断台账**明细**（最近 N 天逐条，`detail_json` 解析并入行）。匿名只读同 /stats。"""
+    from app import judgment_ledger as jl
+    return jl.list_rows(days, source)
+
+
 @router.post("/watch-radar/scan")
 def watch_radar_scan(push: bool = Query(False, description="是否真推企微（手动调试默认不推）"),
                      _user: dict = Depends(get_current_user)):

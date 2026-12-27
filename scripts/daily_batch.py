@@ -2384,6 +2384,41 @@ def task_top50_tbuild_shadow():
             + (f"（闸外 {drop_s}）" if drop_s else ""))
 
 
+def task_judgment_ledger():
+    """判断台账（留档 + 事后对账）——给 4 个「L0 全缺」判断补最小闭环（★ 2026-12-27）。
+
+    ★ 用户："按『L0 全缺』优先挑 3~5 处最高价值的判断补最小闭环（留档 + 事后对账表）"
+    首批 4 类（审查确认均属四环全缺：无落库/仅内存缓存）：
+      · exit_advice      统一出场建议（清仓/减仓½/减仓⅓/关注减仓/持有/可加仓）→ 个股自身
+      · stock_tier       持仓分级观察（alert/watch/safe/unknown + 上涨质量）→ 个股自身
+      · observer_digest  观察器判读摘要（5 个提取器：alert/warn/info/ok）→ 上证指数
+      · copper_watch     铜裁决器（supply/demand/reflation/divergent/mixed）→ 上证指数
+    ① 留档：写 `judgment_ledger` 表（date/source/target/verdict/detail_json）
+    ② 对账：`update_shadow` 用 backtest_prices 收盘补 T+1/3/5/10 收益；
+       `stats()` 按 source × verdict 汇总（均值/中位数/正收益占比，样本<5 标 thin）。
+    ⚠️ 只记账不改决策链（不碰评分/闸门/模拟盘/不推送），各观察器判据一字不改。
+    ★ 排在 `market_observers`（range_watch/crowding/key_level）与 `policy_watch`
+      之后：observer_digest 读它们当日产物；exit_advice 读 portfolio_radar。
+    """
+    try:
+        from app import judgment_ledger as jl
+        d = _batch_trading_day().isoformat()
+        r = jl.record_daily(day=d)
+        u = jl.update_shadow(day=d)
+        parts = []
+        for k in jl.SOURCES:
+            s = (r.get("sources") or {}).get(k) or {}
+            if s.get("ok"):
+                parts.append(f"{k}={s.get('stored', 0)}")
+            else:
+                bad = str(s.get("error") or s.get("skipped") or "?")[:14]
+                parts.append(f"{k}⚠{bad}")
+        return (f"判断台账: {d} " + " ".join(parts)
+                + f" · 对账补价 {u.get('filled', 0)}/{u.get('checked', 0)}")
+    except Exception as e:
+        return f"判断台账: WARN {str(e)[:70]}"
+
+
 TASKS = {
     "backfill": (task_backfill, "回测价格回填（近5日必补）"),
     # ★★ 2026-11-04：老缺口回填独立成任务、**排日批最后**（慢但不阻塞下游）
@@ -2579,6 +2614,9 @@ TASKS = {
     # ★★ 2026-10-26 合并：政策/国家队证据链三合一（ETF 份额 → 增持公告 → 市场底清单）。
     #   三者本是"证据 → 清单"的一条链，靠注释维持顺序不可靠 ⇒ 顺序改由代码保证。
     "policy_watch": (task_policy_watch, "政策链（ETF份额→增持公告→市场底清单）"),
+    # ★ 2026-12-27：判断台账（4 个「L0 全缺」判断补最小闭环：留档 + 事后对账；
+    #   纯记账不改决策链）。排在 market_observers/policy_watch 之后（observer_digest 读其产物）。
+    "judgment_ledger": (task_judgment_ledger, "判断台账（留档+事后对账：出场/分级/观察器/铜裁决）"),
     "daily_report": (task_daily_report, "每日日报"),
     # ★ 2026-09-12 新增：交易员决策简报（盘后）+ 企微推送 —— 此前只有前端按需生成，
     #   是 TRADER_WORKFLOW Phase 1 的收尾项。依赖前面全部任务产出，排在最后。
@@ -2690,6 +2728,10 @@ DEFAULT_ORDER = ["backfill",
                 #   位置不变（intraday_path 之后、daily_report 之前），链内顺序由代码保证。
                 "policy_watch",
                  "scenario_watch",
+                # ★ 2026-12-27：判断台账（留档+事后对账）——依赖 market_observers（区间/拥挤/
+                #   关键位）与 policy_watch（市场底清单）当日产物 ⇒ 必须排在它们之后。
+                #   exit_advice 那份读 portfolio_radar，无当日数据依赖。
+                "judgment_ledger",
                 # ★ 2026-11-22：推演复盘（依赖上面的成交额/情绪/关键位，且要 1 次 LLM
                 #   ⇒ 排在 daily_report 之前，避免与日报抢 provider 配额）
                 "thesis_review",

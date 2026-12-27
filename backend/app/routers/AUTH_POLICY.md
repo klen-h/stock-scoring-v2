@@ -49,7 +49,9 @@
   **POST /finance/batch**（POST 形态只读：1 次 SQL + 30 分钟缓存，上限 1000 只）。
 - **杂项读**：market/verification、score/{symbol} 行业映射、batch/industry-map、gate-watch、
   portfolio-radar、**GET /market/pick-signals/list**（★ 2026-12-26：选股台账明细小表
-  ≤90 天逐条，detail_json 解析只读返回；无外呼无写库——评分页「影子选票」卡片数据源）。
+  ≤90 天逐条，detail_json 解析只读返回；无外呼无写库——评分页「影子选票」卡片数据源）、
+  **GET /market/judgment-ledger/{stats,list}**（★ 2026-12-27：判断台账对账/明细，
+  只读小表聚合、无外呼无写库——出场建议/持仓分级/观察器判读/铜裁决的留档+事后对账）。
 
 ## 3. 维护约定（新增/改动路由时）
 
