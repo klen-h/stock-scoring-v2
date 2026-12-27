@@ -1595,10 +1595,40 @@ def build_diagnosis_prompt(clusters: list, panel: dict, holdings: list,
     flash_text = "\n\n---\n\n".join(flash_text)
 
     clock = quality["market_clock"]
+    # ★★ 2026-12-27（用户："快讯的LLM解读在周末或者已经休盘的静态数据错误当成实时数据"）：
+    #   `get_market_clock()` 的 `is_a_stock_trading` **只看时刻、不看交易日** ⇒ 周末/节假日
+    #   白天 13:00 照样为 True，会把静态收盘数据误报为"盘中实时"。必须与 is_trading_day
+    #   相与才是"真开市"（rules.py 注释已反复强调的口径）。
+    _is_tday = bool(clock.get("is_trading_day", True))
+    _a_live = bool(clock["is_a_stock_trading"] and _is_tday)
+    _us_live = bool(clock["is_us_trading"] and _is_tday)
     clock_desc = ("A股/港股盘中，ETF实时数据可用，可进行盘面交叉验证"
-                  if clock["is_a_stock_trading"] else
-                  "美股活跃时段，ETF已收盘，仅能进行逻辑自洽检验" if clock["is_us_trading"] else
-                  "亚盘已收盘，所有ETF无实时数据，盘面验证自动降级为逻辑自洽检验")
+                  if _a_live else
+                  "美股活跃时段，ETF已收盘，仅能进行逻辑自洽检验" if _us_live else
+                  "A股/港股与亚盘已收盘或处于休市日，所有ETF无实时数据，"
+                  "行情均为上一交易日收盘的静态数据，盘面验证自动降级为逻辑自洽检验")
+
+    # ★★ 2026-12-27：与复盘流 format_macro_snapshot 同源的「外围休市·静态旧数据」声明
+    #   置顶注入快讯诊断流 —— 杜绝 LLM 一边写"休市"、一边用旧涨跌推演"今日油价回落/
+    #   通胀降温/风险偏好回暖"。外围休市时行情源返回上一交易日收盘静态数据，
+    #   change_pct 也是上一交易日的；A股/港股/国内债/A50 按各自交易日解读。
+    try:
+        from app.macro import external_stale_note
+        _stale_note = external_stale_note()
+    except Exception as e:
+        _stale_note = ""
+        print(f"[flash] external_stale_note failed: {str(e)[:60]}")   # ASCII
+    # 周末/法定节假日 A 股同样休市：ETF、A50、国内债也是上一交易日收盘静态数据，
+    # external_stale_note 只声明欧美，补一句避免其"A股照常解读"被误用。
+    if not _is_tday:
+        _a_share_note = (
+            "⚠️【A股休市·静态旧数据】今日为周末/法定节假日，A股与港股休市，"
+            "ETF、富时A50、中国10年期国债等国内品种的价格与涨跌幅均为上一交易日"
+            "收盘的静态数据，**并非今日新发生的变化**；严禁据此推演『今日盘面』"
+            "『今日资金流向』等当日动态因果，国内相关判断必须标注数据所属交易日或降级为观察项。")
+        _stale_note = (_stale_note + "\n" + _a_share_note) if _stale_note else _a_share_note
+    _stale_block = (f"⚠️【数据时效声明】{_stale_note}\n\n" if _stale_note else "")
+
     d = panel.get("_derived", {})
     g = panel.get
 
@@ -1627,7 +1657,7 @@ def build_diagnosis_prompt(clusters: list, panel: dict, holdings: list,
 你目前是宏观交易信号过滤引擎。你的首要任务不是"给出答案"，而是"诚实地评估数据能支撑什么结论"。
 核心原则：宁可不交易，不可用残缺数据做决策。
 
-## 第一部分：数据预检（必须优先执行）
+{_stale_block}## 第一部分：数据预检（必须优先执行）
 ### 1.1 当前数据快照
 - 数据质量评估状态: {json.dumps(quality, ensure_ascii=False)}
 - 当前市场时段: {clock['beijing_time']} 北京时间 | {clock_desc}

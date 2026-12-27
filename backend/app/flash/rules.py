@@ -641,6 +641,7 @@ def evaluate_data_quality(panel: dict, holdings: list) -> dict:
         "overall_confidence": {"充足": "高", "部分缺失": "中"}.get(data_quality, "低"),
         "market_clock": {
             "beijing_time": clock["beijing_time"],
+            "is_trading_day": clock["is_trading_day"],
             "is_a_stock_trading": clock["is_a_stock_trading"],
             "is_hstech_extended": clock["is_hstech_extended"],
             "is_nikkei_trading": clock["is_nikkei_trading"],

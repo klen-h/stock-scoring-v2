@@ -64,3 +64,51 @@ def test_format_macro_snapshot_injects_stale_note(monkeypatch):
     assert txt.startswith("⚠️【外围休市·静态旧数据】")
     assert "圣诞节" in txt
     assert "87.91" in txt          # 数值保留，不填 0、不抹掉
+
+
+def test_build_diagnosis_prompt_injects_stale_note_and_clock(monkeypatch):
+    """快讯诊断流 prompt：休市日顶部注入静态数据声明，且 clock_desc 不误报盘中。"""
+    from app.flash import llm as fllm, rules
+    monkeypatch.setattr(macro, "us_market_closed", lambda day=None: {
+        "day": str(day or "2026-12-25"), "closed": True, "reason": "圣诞节"})
+    # 模拟"周末白天 13:02"：is_a_stock_trading 看时刻为 True，但 is_trading_day=False
+    monkeypatch.setattr(fllm, "_format_prev_narrative", lambda: "")
+    monkeypatch.setattr(fllm, "_internal_context", lambda: "")
+    monkeypatch.setattr(fllm, "_calendar_context", lambda n: "")
+    monkeypatch.setattr(fllm, "_format_holdings_for_llm", lambda *a, **k: "")
+    quality = {
+        "data_quality": "充足", "missing_items": [], "activated_steps": [],
+        "aborted_steps": [], "overall_confidence": "高",
+        "market_clock": {"beijing_time": "13:02", "is_trading_day": False,
+                         "is_a_stock_trading": True, "is_hstech_extended": False,
+                         "is_nikkei_trading": True, "is_us_trading": False,
+                         "is_asia_equity_closed": False},
+    }
+    prompt = fllm.build_diagnosis_prompt([], {}, [], quality, "")
+    assert "⚠️【数据时效声明】" in prompt
+    assert "圣诞节" in prompt and "并非今日" in prompt
+    assert "A股休市·静态旧数据" in prompt            # 周末 A 股也休市
+    assert "A股/港股盘中，ETF实时数据可用" not in prompt  # 不误报盘中
+    assert "已收盘或处于休市日" in prompt
+
+
+def test_build_diagnosis_prompt_open_day_no_stale_note(monkeypatch):
+    """开市交易日：不注入静态数据声明，clock_desc 正常报盘中。"""
+    from app.flash import llm as fllm
+    monkeypatch.setattr(macro, "us_market_closed", lambda day=None: {
+        "day": str(day or "2026-12-22"), "closed": False, "reason": ""})
+    monkeypatch.setattr(fllm, "_format_prev_narrative", lambda: "")
+    monkeypatch.setattr(fllm, "_internal_context", lambda: "")
+    monkeypatch.setattr(fllm, "_calendar_context", lambda n: "")
+    monkeypatch.setattr(fllm, "_format_holdings_for_llm", lambda *a, **k: "")
+    quality = {
+        "data_quality": "充足", "missing_items": [], "activated_steps": [],
+        "aborted_steps": [], "overall_confidence": "高",
+        "market_clock": {"beijing_time": "10:30", "is_trading_day": True,
+                         "is_a_stock_trading": True, "is_hstech_extended": False,
+                         "is_nikkei_trading": True, "is_us_trading": False,
+                         "is_asia_equity_closed": False},
+    }
+    prompt = fllm.build_diagnosis_prompt([], {}, [], quality, "")
+    assert "⚠️【数据时效声明】" not in prompt
+    assert "A股/港股盘中，ETF实时数据可用" in prompt

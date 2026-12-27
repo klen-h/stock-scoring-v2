@@ -280,59 +280,46 @@ def push_markdown_batched(title: str, content: str, force: bool = False,
 
 
 def push_analysis(analysis: dict, clusters: list) -> None:
-    """诊断流三段推送：诊断+情景 / 重点事件 / 策略+合规（→ brief 分类群）。"""
+    """诊断流**单条精简推送**（★ 2026-12-27，用户："简化推送解读内容，不需要分三个消息，
+    一个消息简单解读即可"）：一条消息讲清「叙事 + 关键事件 + 策略」，不再拆三段。
+
+    ⚠️ 休市/周末时附一行「静态旧数据、非实时」提示 —— 与诊断流 prompt 顶部的
+       `external_stale_note` 声明呼应，避免用户把静态收盘涨跌读成当日实时变化。
+       LLM 全文仍由 service.poll_flash_once 落盘（store.save_analysis），需要细节可回查。
+    """
     hook = _hook_for("brief") or WECHAT_WEBHOOK
-    if not hook:
+    if not hook or not BUSINESS_ALERTS_ENABLED:
         return
-    if not BUSINESS_ALERTS_ENABLED:
-        return
-    diag = analysis.get("diagnostic_status") or {}
-    corr = analysis.get("correlation_diagnosis") or {}
     narrative = analysis.get("dominant_narrative") or {}
-
-    p1 = (f"## ⚡ 宏观信号过滤引擎\n"
-          f"> 数据质量：**{diag.get('data_quality', '未知')}** (置信度:{diag.get('overall_confidence', '低')})\n"
-          f"> 诊断状态：{analysis.get('market_mood', '未明')} [{analysis.get('uncertainty_level', '中')}不确定性]\n---\n"
-          f"### 📊 核心相关性诊断\n"
-          f"- **当前阶段：** 状态 {corr.get('current_phase', '未知')} ({corr.get('correlation_state', '无法判断')})\n"
-          f"- **主导叙事：** {narrative.get('narrative', '未明')}\n"
-          f"- **叙事脆弱点：** {narrative.get('fragility', '无')}\n---\n")
-    # ★★ 2026-11-07：加来源标注。
-    #   两套都叫"情景"但完全不同：
-    #     · `scenario_watch` = **可证伪的推演记分卡**（固定三情景/确定性规则/无概率）
-    #     · 这里 = LLM **当日叙事假设**（每次自由命名、前后不可追踪）
-    #   不加区分的话，用户会把叙事假设当成推演结论（同名不同义是本项目踩过多次的坑）。
-    _scens = (analysis.get("scenarios") or [])[:3]
-    if _scens:
-        p1 += "> *以下为当日叙事假设（LLM 生成、不可证伪；推演记分卡见观察器）*\n"
-    for s in _scens:
-        _p = s.get("probability_numeric")
-        _p_txt = (f" {_p:g}%" if isinstance(_p, (int, float)) and not isinstance(_p, bool)
-                  else (f" {s.get('probability_qualitative')}" if s.get("probability_qualitative") else ""))
-        p1 += (f"> **{s.get('scenario_name')}**{_p_txt}\n"
-               f"> 路径: {s.get('oil_path', '无')} | 触发: {s.get('trigger_to_watch')}\n\n")
-    _send(p1, "诊断摘要", hook)
-
-    events = analysis.get("top_events") or []
-    if events:
-        p2 = "### 🔍 重点事件分析\n"
-        for e in events[:3]:
-            urgent = " [紧急]" if e.get("time_sensitive") else ""
-            p2 += (f"#### {urgent} {e.get('action')} {e.get('target')}\n"
-                   f"**事件：** {e.get('cluster_name')} ({e.get('value_score')}分)\n"
-                   f"**逻辑：** {e.get('why')}\n"
-                   f"**链条：** {e.get('transmission_chain')}\n\n")
-        _send(p2, "事件分析", hook)
-
     strategy = analysis.get("daily_strategy") or {}
-    comp = analysis.get("d_state_compliance") or {}
-    p3 = (f"### 📅 交易策略 [{strategy.get('max_position_confidence', '低')}置信度]\n"
-          f"> **总仓位：{strategy.get('overall_position', '观望')}**\n"
-          f"> **核心逻辑：** {strategy.get('core_logic', '无')}\n"
-          f"> **禁入标的：** {' | '.join(strategy.get('do_not_touch') or []) or '无'}\n---\n"
-          f"**D状态合规：** {comp.get('compliance_note', '已通过逻辑检查')}\n"
-          f"**数据缺失：** {' | '.join(diag.get('missing_items') or []) or '无'}")
-    _send(p3, "每日策略", hook)
+    events = analysis.get("top_events") or []
+
+    # 休市/周末静态数据提示（只读判定，零 IO）
+    _stale = ""
+    try:
+        from app.macro import external_stale_note, us_market_closed
+        from app.flash import rules as _frules
+        if us_market_closed().get("closed") or not _frules.is_trading_day():
+            _stale = "\n> ⚠️ 周末/休市·行情为上一交易日收盘静态数据，非今日实时变化\n"
+    except Exception as e:
+        print(f"[wechat] 快讯休市提示判定失败: {str(e)[:60]}")   # ASCII
+
+    lines = [f"## ⚡ 快讯解读{_stale}"]
+    lines.append(
+        f"> **状态：** {analysis.get('market_mood', '未明')}｜"
+        f"**叙事：** {narrative.get('narrative', '未明')}"
+        + (f"（脆弱点：{narrative.get('fragility')}）"
+           if narrative.get('fragility') and narrative.get('fragility') != '无' else "")
+    )
+    if events:
+        lines.append("**关键事件：**")
+        for e in events[:2]:
+            urgent = " [紧急]" if e.get("time_sensitive") else ""
+            lines.append(f"- {urgent} **{e.get('action')} {e.get('target')}**：{e.get('why', '')}")
+    lines.append(
+        f"> **策略：{strategy.get('overall_position', '观望')}**｜{strategy.get('core_logic', '无')}"
+    )
+    _send(_truncate("\n".join(lines), MAX_CONTENT_BYTES), "快讯解读", hook)
 
 
 def push_alerts(alerts: dict) -> None:
