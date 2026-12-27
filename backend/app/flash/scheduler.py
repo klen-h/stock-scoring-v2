@@ -1838,8 +1838,9 @@ def _plan_auto_build(p: dict, price: float, day: str) -> dict:
         ratio = float(pp.get("ratio") or ratio)
     except Exception as e:
         print(f"[plan-trigger] auto_build ratio {code} failed: {str(e)[:60]}")
-    # ★★ 2026-12-26（改善 1）：建模拟底仓也要够大到摊薄固定佣金（单笔成交额 ≥ 5000 元）
-    shares = max(300, TT.min_base_shares_for_turnover(price, ratio))
+    # ★ 2026-12-27：股数走唯一口径 `TT.sim_base_shares`（单只金额封顶 8000 元；
+    #   12-28 之前建仓走旧口径，不追溯改股数）
+    shares = TT.sim_base_shares(price, ratio, day=day)
     # ★★ 2026-12-26（用户：「今日禁止买入」按钮 + 对照）：
     #   手动闸开启 ⇒ **不建真模拟底仓**，改记「对照影子」`t_manual_shadow`
     #   （同价/同股数/同计划；后续该计划的 target/stop 会把影子一并平掉）。

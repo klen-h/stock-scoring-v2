@@ -160,9 +160,8 @@ def min_base_shares_for_turnover(price: float, ratio: float,
     amt = float(min_amount if min_amount is not None else T_MIN_TRADE_AMOUNT)
     if not price or price <= 0 or not ratio or ratio <= 0 or amt <= 0:
         return base
-    # ★★ 2026-12-26（复核项 6）：目标金额加安全系数（默认 1.2）——
-    #   精确卡 5000 时只比门槛高 3~22%，价格再跌 2.5~4.9% 就重新被金额闸跳过；
-    #   ×1.2 ⇒ 对原门槛有 ~17% 的价格缓冲（T_BASE_SAFETY_MULT=1.0 可关闭）。
+    # 目标金额安全系数（复核项 6 曾设 1.2；2026-12-27 用户否决"为调整而调整" ⇒ 回退 1.0）。
+    # 仍保留该系数是为了可回退实验（env `T_BASE_SAFETY_MULT`）。
     target = amt * max(1.0, float(T_BASE_SAFETY_MULT))
     need_shares = int(math.ceil(target / (float(price) * 100.0) - 1e-9)) * 100
     need_base = int(math.ceil(need_shares / float(ratio) / 100.0 - 1e-9)) * 100
@@ -173,6 +172,34 @@ def min_base_shares_for_turnover(price: float, ratio: float,
             return b
         b += 100
     return b
+
+
+def sim_base_shares(price: float, ratio: float, day: Optional[str] = None,
+                    limit: Optional[float] = None) -> int:
+    """★ 2026-12-27：**模拟底仓股数唯一口径**（`_plan_auto_build` / `build_plan_row` /
+    计划文案刷新 / 手动建仓共用，禁止再各处自己写 `max(300, min_base_shares_for_turnover)`）。
+
+    · `day < T_SIM_SIZE_RULE_START`（默认 2026-12-28）：旧口径
+      `max(300, min_base_shares_for_turnover)` —— 只为**历史复现**，新代码不要传旧日期；
+    · `day is None` 或 `day >= T_SIM_SIZE_RULE_START`：新口径
+      先取下限 `max(min_base_shares(ratio), min_base_shares_for_turnover)`
+      （保证「做得了 T」+「单笔 T 够摊薄佣金」），再按 `limit`（默认
+      `T_SIM_MAX_POSITION_AMOUNT`，8000 元）**封顶**，100 股整数倍向下取整；
+      封顶不足 100 股（高价股）时仍给 100 股最小手。
+    """
+    px = float(price or 0)
+    legacy = max(300, min_base_shares_for_turnover(px, ratio))
+    if day is not None and str(day)[:10] < str(T_SIM_SIZE_RULE_START):
+        return legacy
+    if px <= 0 or not ratio or float(ratio) <= 0:
+        return legacy
+    cap_amt = float(limit if limit is not None else T_SIM_MAX_POSITION_AMOUNT)
+    if cap_amt <= 0:
+        return legacy
+    want = max(max(100, min_base_shares(ratio)),
+               min_base_shares_for_turnover(px, ratio))
+    cap_shares = int(math.floor(cap_amt / (px * 100.0) + 1e-9)) * 100
+    return max(100, min(want, cap_shares))
 
 
 def trade_amount(shares: float, price: float) -> float:
@@ -230,22 +257,29 @@ T_MIN_SPACE_PCT = float(os.environ.get("T_MIN_SPACE_PCT") or 1.0)
 #   实测 57 笔已平做T：净胜率仅 26.3%（毛利胜率 43.9%），费用合计 577 元吃光 519 元毛利。
 #   根因是「固定每边最低 5 元佣金」对小额单是名义费率的 ~14 倍（100 股均成交 1390 元、
 #   均费用 9.48 元、净胜率仅 20.5%）。两条改善：
-#   ① 单笔成交额下限（T_MIN_TRADE_AMOUNT，默认 5000 元）：
+#   ① 单笔成交额下限（T_MIN_TRADE_AMOUNT，默认 2500 元；2026-12-27 从 5000 下调）：
 #        · 反算底仓股数建议（min_base_shares_for_turnover）：底仓要够大到
 #          `底仓×ratio×price ≥ 5000`，否则建完仓也做不了划算的 T；
 #        · 开仓时若实际成交额仍低于下限 ⇒ 跳过（不开注定被佣金吃掉的 100 股小单）。
 #   ② 空间门槛动态化（min_space_pct）：不再固定 1%，改为
 #        `max(T_MIN_SPACE_PCT, 双边费用率 × T_COST_MULT)`（默认 ×4，覆盖成本+留 3 倍利润）。
 #        小额单费用率自动把门槛抬高，单笔成交额越大门槛越接近 1%。
-T_MIN_TRADE_AMOUNT = float(os.environ.get("T_MIN_TRADE_AMOUNT") or 5000)
+# ★★ 2026-12-27（用户："25日建仓的股数不应该为了调整而调整？从周一算起，股数太多风险很大"）：
+#   底仓股数**不再由「单笔 T ≥ 5000 元」反推无限放大**，改为「单只金额封顶 + 新规从 12-28 起」：
+#     · `T_SIM_MAX_POSITION_AMOUNT`：单只模拟底仓金额上限（默认 8000 元 ≈ 假设 5 万的 16%）；
+#     · `T_SIM_SIZE_RULE_START`：新口径生效日（默认 2026-12-28，周一，与 `T_SIM_OOS_START` 对齐）；
+#       **12-28 之前的已建仓不动股数，也不追溯改**（旧口径 = `max(300, min_base_shares_for_turnover)`）。
+#     · 底仓变小 ⇒ 1/3 仓的 T 单也变小，门槛 `T_MIN_TRADE_AMOUNT` 同步从 5000 降到 2500；
+#       动态空间门槛 `min_space_pct` 仍会自动按费用率抬高（单越小门槛越高）。
+T_SIM_MAX_POSITION_AMOUNT = float(os.environ.get("T_SIM_MAX_POSITION_AMOUNT") or 8000)
+T_SIM_SIZE_RULE_START = os.environ.get("T_SIM_SIZE_RULE_START") or "2026-12-28"
+T_MIN_TRADE_AMOUNT = float(os.environ.get("T_MIN_TRADE_AMOUNT") or 2500)
+# ★ 2026-12-26 曾设 `T_BASE_SAFETY_MULT=1.2`（复核项 6：给 5000 门槛留 17% 价格缓冲），
+#   实测把底仓推到 1,300~7,000 股 / 单只 1.5~2 万元（12 只合计 26.7 万）⇒ 12-27 回退为 1.0。
+T_BASE_SAFETY_MULT = float(os.environ.get("T_BASE_SAFETY_MULT") or 1.0)
 # 费用率 × T_COST_MULT：5000 元单费用率 0.252% ×4 = 1.01%（与旧 1% 下限相当）；
 # 1390 元单 0.77% ×4 = 3.09%（小额单门槛抬到 3%+，从源头过滤掉「做了给券商打工」的 T）。
 T_COST_MULT = float(os.environ.get("T_COST_MULT") or 4.0)
-# ★★ 2026-12-26（复核项 6）：底仓目标安全系数（默认 1.2）。
-#   精确卡 5000 的目标只比门槛高 3~22%（002390 5130 / 600155 5159 / 002758 5166 /
-#   600199 5256），价格再跌 2.5~4.9% 就会重新被金额闸跳过 ⇒ 目标按 1.2 倍算
-#   （≈ 6000 元，对原门槛留 ~17% 价格缓冲）。设 `T_BASE_SAFETY_MULT=1.0` 关闭。
-T_BASE_SAFETY_MULT = float(os.environ.get("T_BASE_SAFETY_MULT") or 1.2)
 
 # ★★ 2026-12-26（用户：「限制开盘后开新T的时间窗（如仅 09:30-10:30），避开 10:30 后低胜率区间」）：
 #   实盘 57 笔已平：10:30 前 46 笔净 +182.85（净胜率 30.4%），10:30 后 11 笔净 −240.97（净胜率 9.1%）；

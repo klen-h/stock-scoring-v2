@@ -25,11 +25,11 @@ def test_parse_old_expected():
 
 def test_new_expected_text_has_turnover_rule():
     txt = TX._tbuild_expected_text(1900, 9.5, 0.33, 3.88, 0.98)
-    assert "单笔 T" in txt and "≥5000" in txt
+    assert "单笔 T" in txt and ("≥%.0f" % TT.T_MIN_TRADE_AMOUNT) in txt
     p = TX._parse_tbuild_expected(txt)
     assert p["shares"] == 1900
     assert p["ratio_pct"] == 33
-    # 1900 × 33% → 600 股 × 9.5 = 5700 ≥ 5000
+    # 1900 × 33% → 600 股 × 9.5 = 5700 ≥ 门槛
     assert TT.calc_shares("long_t", 9.5, 1900, 1900 * 9.5, 0.33) == 600
 
 
@@ -49,7 +49,7 @@ def test_refresh_tbuild_plan_expected_dry_run_and_apply():
         calls["upsert"].append((table, data))
         return True
 
-    exp_new = max(300, TT.min_base_shares_for_turnover(9.5, 0.33))
+    exp_new = TT.sim_base_shares(9.5, 0.33)
     with patch.object(TX, "ensure_tables"), \
          patch.object(TX.db, "fetch", return_value=plans), \
          patch.object(TX.db, "fetch_one", return_value=None), \
@@ -94,7 +94,7 @@ def test_refresh_preserves_first_old_snapshot_on_reapply():
     assert r["changed"] == 1
     assert up[0]["old_shares"] == 300
     assert up[0]["old_expected"] == OLD_TEXT
-    assert up[0]["new_shares"] == max(300, TT.min_base_shares_for_turnover(9.5, 0.33))
+    assert up[0]["new_shares"] == TT.sim_base_shares(9.5, 0.33)
 
 
 def test_shadow_board_recompute_readonly():
@@ -150,8 +150,8 @@ def test_shadow_board_recompute_readonly():
 
     base = b["history"]["base"]
     assert base["n"] == 2
-    exp1 = max(300, TT.min_base_shares_for_turnover(10.0, 0.33))
-    exp2 = max(300, TT.min_base_shares_for_turnover(20.0, 0.33))
+    exp1 = TT.sim_base_shares(10.0, 0.33)
+    exp2 = TT.sim_base_shares(20.0, 0.33)
     assert base["items"][0]["shadow_shares"] == exp1
     assert base["items"][1]["shadow_shares"] == exp2
     assert base["items"][0]["shadow_pnl"] == round(60.0 * exp1 / 300, 2)

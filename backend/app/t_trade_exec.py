@@ -963,6 +963,88 @@ def _tbuild_expected_text(shares: int, price: float, ratio: float,
     )
 
 
+def _actual_sim_shares(plan_id: str) -> Optional[int]:
+    """按 plan_id 取模拟底仓**实际** holding 股数（查不到 ⇒ None）。"""
+    try:
+        row = db.fetch_one(
+            "SELECT shares FROM t_sim_positions WHERE plan_id=%s AND status='holding' LIMIT 1",
+            (str(plan_id or ""),))
+        if row and row.get("shares"):
+            return int(float(row["shares"]))
+    except Exception as e:
+        print(f"[t-trade] actual sim shares {plan_id} failed: {str(e)[:60]}")
+    return None
+
+
+def revert_sim_base_shares(day_cutoff: str = "2026-12-25",
+                           codes: Optional[List[str]] = None,
+                           dry_run: bool = False) -> Dict:
+    """★ 2026-12-27（用户："25日建仓的股数不应该为了调整而调整"）：
+
+    把 `open_date <= day_cutoff` 的模拟底仓 holding 股数**回退到建仓时的原始股数**
+    （`t_base_shadow.old_shares`，300/500），并把对应建仓计划的 `expected` 文案
+    还原为 `old_expected`（原始"建议买 N 股"文案）。
+
+    - 只改 `t_sim_positions.shares`【乐观锁：当前股数仍等于读取值才改
+      才改，避免覆盖后来手工建/调过的仓】；**不改 `t_base_shadow`**（保留 12-26 补大记录作为档案）。
+    - 幂等：`shares == old_shares` 的行跳过。`dry_run=True` 只预览不写库。
+    """
+    ensure_tables()
+    cutoff = str(day_cutoff or "")[:10]
+    rows = db.fetch(
+        "SELECT p.code, p.shares, p.open_date, p.plan_id, p.cost, p.name, "
+        "s.old_shares, s.new_shares, s.old_expected, s.new_expected "
+        "FROM t_sim_positions p JOIN " + _T_SHADOW_TABLE + " s ON s.id = p.plan_id "
+        "WHERE p.status='holding' AND p.open_date <= %s "
+        "ORDER BY p.open_date, p.code", (cutoff,)) or []
+    code_set = {str(c) for c in (codes or []) if c}
+    items: List[Dict] = []
+    changed = 0
+    ts = _now()
+    for r in rows:
+        c = str(r.get("code") or "")
+        if code_set and c not in code_set:
+            continue
+        cur = int(float(r.get("shares") or 0))
+        old_sh = r.get("old_shares")
+        if not old_sh or int(old_sh) <= 0:
+            continue
+        old_sh = int(old_sh)
+        pid = str(r.get("plan_id") or "")
+        old_exp = str(r.get("old_expected") or "")
+        item = {
+            "code": c, "name": r.get("name") or "",
+            "open_date": str(r.get("open_date") or "")[:10],
+            "plan_id": pid, "cur_shares": cur, "old_shares": old_sh,
+            "cur_amount": round(cur * float(r.get("cost") or 0), 2),
+            "old_amount": round(old_sh * float(r.get("cost") or 0), 2),
+        }
+        items.append(item)
+        if cur == old_sh:
+            item["skip"] = "already_old"
+            continue
+        if dry_run:
+            continue
+        try:
+            # 乐观锁：只有股数仍是我们读到的值才改（防并发建仓/手工改动）
+            n = db.execute(
+                "UPDATE t_sim_positions SET shares=%s, updated_at=%s "
+                "WHERE code=%s AND status='holding' AND shares=%s",
+                (old_sh, ts, c, cur))
+            if pid and old_exp:
+                db.execute(
+                    "UPDATE user_trade_plans SET expected=%s "
+                    "WHERE id=%s AND plan_type='t_build'",
+                    (old_exp, pid))
+            item["updated"] = int(n or 0)
+            changed += 1
+        except Exception as e:
+            print(f"[t-trade] revert sim shares {c} failed: {str(e)[:80]}")
+            item["error"] = str(e)[:80]
+    return {"ok": True, "dry_run": bool(dry_run), "day_cutoff": cutoff,
+            "candidates": len(items), "changed": changed, "items": items}
+
+
 def refresh_tbuild_plan_expected(dry_run: bool = False) -> Dict:
     """把 `t_build` 且 `waiting/holding` 的建仓计划 `expected` 刷到新口径（≥5000 元）。
 
@@ -999,7 +1081,12 @@ def refresh_tbuild_plan_expected(dry_run: bool = False) -> Dict:
             except Exception as e:
                 print(f"[t-trade] refresh plan ratio {c} failed: {str(e)[:60]}")
                 ratio = TT.T_RATIO_DEFAULT
-        new_shares = max(300, TT.min_base_shares_for_turnover(buy, ratio))
+        # 新口径建议股数（单只封顶）；`holding` 计划以**实际持仓股数**为准（已建仓不改股数）
+        new_shares = TT.sim_base_shares(buy, ratio)
+        if st == "holding":
+            actual = _actual_sim_shares(pid)
+            if actual:
+                new_shares = actual
         old_shares = int(parsed["shares"]) if parsed.get("shares") else None
         if old_shares == new_shares and "单笔 T" in old:
             continue                       # 已是新口径（幂等）
@@ -1197,7 +1284,7 @@ def shadow_board() -> Dict:
         sh = int(r.get("shares") or 0)
         pnl = float(r.get("pnl") or 0)
         ratio = rmap.get(str(r.get("plan_id") or "")) or TT.T_RATIO_DEFAULT
-        new_sh = max(300, TT.min_base_shares_for_turnover(cost, ratio)) if cost > 0 else sh
+        new_sh = TT.sim_base_shares(cost, ratio) if cost > 0 else sh
         spnl = round(pnl * new_sh / sh, 2) if sh > 0 else pnl
         old_pnl += pnl
         shadow_pnl += spnl
@@ -1329,9 +1416,8 @@ def build_plan_row(p: Dict, uid: int = None) -> Dict:
     pid = (exist or {}).get("id") or ("tp_%d_%s" % (int(_t.time() * 1000), c))
 
     ratio = float(p.get("ratio") or 0)
-    # ★★ 2026-12-26（改善 1）：底仓建议股数要同时满足「≥100 股可做T」和「单笔成交额 ≥
-    #   T_MIN_TRADE_AMOUNT 摊薄固定佣金」（300 股 × 1/3 = 100 股小额单净胜率仅 20.5%）。
-    suggest_shares = max(300, TT.min_base_shares_for_turnover(sup, ratio))
+    # ★ 2026-12-27：股数走唯一口径 `TT.sim_base_shares`（单只金额封顶 8000 元，12-28 起）。
+    suggest_shares = TT.sim_base_shares(sup, ratio)
     suggest_cash = round(suggest_shares * sup, 2)
     try:
         db.upsert("user_trade_plans", {
