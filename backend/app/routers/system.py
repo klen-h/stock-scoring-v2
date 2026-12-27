@@ -1286,6 +1286,26 @@ def premarket_brief_endpoint(user: dict = Depends(get_current_user),
         return {"error": str(e)[:200]}
 
 
+@router.get("/premarket/brief/history")
+def premarket_brief_history(user: dict = Depends(get_current_user),
+                            days: int = Query(30, ge=1, le=120)) -> Dict:
+    """盘前研判**逐日留档**（★ 2026-12-27：scheduler 每交易日 08:55-09:30 自动写入）。
+
+    返回 `{ok, rows: [{date, bias, confidence, score, validation_action, created_at}]}`
+    （日期降序；不含 verdict 全文）。
+    """
+    from app.premarket_brief import list_daily
+    return {"ok": True, "rows": list_daily(days)}
+
+
+@router.get("/premarket/brief/daily")
+def premarket_brief_daily(user: dict = Depends(get_current_user),
+                          date: str = Query(None)) -> Dict:
+    """读某日（缺省最近）留档的完整盘前研判 verdict（含 reasons/actions/validation）。"""
+    from app.premarket_brief import load_daily
+    return load_daily(date)
+
+
 @router.get("/defect-registry")
 def defect_registry_endpoint(user: dict = Depends(get_current_user),
                              status: str = Query(None)) -> Dict:

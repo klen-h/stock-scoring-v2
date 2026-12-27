@@ -593,3 +593,98 @@ def text(brief: Dict) -> str:
     L.append("")
     L.append(brief.get("disclaimer") or "")
     return "\n".join(L)
+
+
+# ── 逐日留档（★ 2026-12-27：补「逐日 bias 无留档」缺口 + 调度器定时）─────────────
+#   此前 `build()` 只进 5 分钟内存缓存 → 不打开页面就没有当天判断、也回看不了历史。
+#   现在由 `scheduler.premarket_brief_loop` 每交易日 08:55-09:30 自动调 `save_daily`，
+#   落 `premarket_brief_daily`（date PK，幂等覆盖）；页面/接口仍可 `build(refresh=True)` 现算。
+_PB_TABLE = "premarket_brief_daily"
+_PB_READY = False
+
+
+def _ensure_daily_table() -> None:
+    global _PB_READY
+    if _PB_READY:
+        return
+    db.execute(f"""
+        CREATE TABLE IF NOT EXISTS {_PB_TABLE} (
+            date TEXT PRIMARY KEY,
+            bias TEXT,
+            confidence TEXT,
+            score REAL,
+            validation_action TEXT,
+            verdict_json TEXT,
+            created_at TEXT
+        )
+    """)
+    _PB_READY = True
+
+
+def save_daily(day: str = None, refresh: bool = True) -> Dict:
+    """把某日盘前研判的 verdict 落库（按 date 幂等覆盖）。
+
+    返回 `{ok, date, bias, confidence, score, validation_action}` 或 `{ok: False, error}`。
+    ⚠️ `refresh=True` 缺省：定时任务每次真正重算（不被 5 分钟缓存挡住）；失败不写行。
+    """
+    d = str(day or datetime.now(_BJ).strftime("%Y-%m-%d"))[:10]
+    try:
+        brief = build(day=d, refresh=refresh)
+    except Exception as e:
+        return {"ok": False, "date": d, "error": str(e)[:100]}
+    v = (brief or {}).get("verdict") or {}
+    if not v.get("bias"):
+        return {"ok": False, "date": d, "error": "无 verdict（build 失败）"}
+    val = v.get("validation") or {}
+    try:
+        _ensure_daily_table()
+        db.upsert(_PB_TABLE, {
+            "date": d,
+            "bias": str(v.get("bias") or ""),
+            "confidence": str(v.get("confidence") or ""),
+            "score": v.get("score"),
+            "validation_action": str(val.get("action") or ""),
+            "verdict_json": json.dumps(v, ensure_ascii=False),
+            "created_at": datetime.now(_BJ).strftime("%Y-%m-%d %H:%M:%S"),
+        }, conflict_columns=["date"])
+    except Exception as e:
+        print(f"[premarket] save_daily failed: {str(e)[:80]}")          # ASCII（铁律⑥）
+        return {"ok": False, "date": d, "error": str(e)[:100]}
+    return {"ok": True, "date": d, "bias": v.get("bias"),
+            "confidence": v.get("confidence"), "score": v.get("score"),
+            "validation_action": str(val.get("action") or "")}
+
+
+def load_daily(day: str = None) -> Dict:
+    """读某日（缺省最近）已留档的盘前研判（verdict_json 已解析为 verdict）。"""
+    try:
+        _ensure_daily_table()
+        if day:
+            row = db.fetch_one(f"SELECT * FROM {_PB_TABLE} WHERE date=%s", (str(day)[:10],))
+        else:
+            row = db.fetch_one(f"SELECT * FROM {_PB_TABLE} ORDER BY date DESC LIMIT 1")
+    except Exception as e:
+        print(f"[premarket] load_daily failed: {str(e)[:80]}")          # ASCII（铁律⑥）
+        return {}
+    if not row:
+        return {}
+    out = dict(row)
+    try:
+        out["verdict"] = json.loads(out.pop("verdict_json", "") or "{}")
+    except Exception:
+        out["verdict"] = {}
+    return out
+
+
+def list_daily(days: int = 30) -> List[Dict]:
+    """最近 N 天留档（日期降序；只带关键字段，不带 verdict 全文）。"""
+    try:
+        _ensure_daily_table()
+        rows = db.fetch(
+            f"SELECT date, bias, confidence, score, validation_action, created_at "
+            f"FROM {_PB_TABLE} ORDER BY date DESC LIMIT %s",
+            (max(1, int(days)),)) or []
+    except Exception as e:
+        print(f"[premarket] list_daily failed: {str(e)[:80]}")          # ASCII（铁律⑥）
+        return []
+    return [dict(r) for r in rows]

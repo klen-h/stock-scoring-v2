@@ -319,6 +319,10 @@ export const getPremarketBrief = (refresh = false, day = null) =>
     params: { ...(refresh ? { refresh: true } : {}), ...(day ? { day } : {}) },
     ...(refresh ? { timeout: 180000 } : {}) })
 
+// ★ 2026-12-27：盘前研判逐日留档（scheduler 每交易日 08:55-09:30 自动写）
+export const getPremarketBriefHistory = (days = 30) =>
+  http.get('/system/premarket/brief/history', { params: { days }, timeout: 15000 })
+
 
 export const getTimeline = (day = null) =>
   http.get('/system/timeline', { params: day ? { day } : {} })

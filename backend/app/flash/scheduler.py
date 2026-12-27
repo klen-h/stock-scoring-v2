@@ -729,6 +729,41 @@ async def daily_report_loop():
         await asyncio.sleep(120)
 
 
+# ── 盘前研判逐日留档（★ 2026-12-27：定时生成 + 落库，补「逐日 bias 无留档」）──
+#   此前 premarket_brief 只被 `GET /system/premarket/brief`（打开页面才现算、5 分钟缓存）
+#   调用 ⇒ 没人开页面 = 当天没有判断、也回查不了历史。
+#   窗口 = 08:55-09:30（与 macro_daily_loop 同起点，须在 09:30 开盘前）：
+#     · 纯计算 + 行情/宏观读取，不调 LLM ⇒ 与 macro_daily 同类，不受 READ_ONLY 约束
+#     · 非交易日跳过（build 会把休市日当"今天"生成错位记录）；schedule_state 跨重启幂等
+#     · 失败不标记完成 ⇒ 窗口内下一轮（60s）重试
+PREMARKET_BRIEF_WINDOW = (535, 570)     # 北京时间 08:55-09:30
+
+
+async def premarket_brief_loop():
+    """交易日盘前自动生成「盘前研判」并写 `premarket_brief_daily`（每日一次）。"""
+    while True:
+        try:
+            now = rules.beijing_now()
+            t = now.hour * 60 + now.minute
+            if (rules.is_trading_day(now)
+                    and PREMARKET_BRIEF_WINDOW[0] <= t < PREMARKET_BRIEF_WINDOW[1]
+                    and not store.is_schedule_done("premarket_brief")):
+                from app import premarket_brief as _pb
+                d = now.strftime("%Y-%m-%d")
+                r = await asyncio.to_thread(_pb.save_daily, d, True)
+                if r.get("ok"):
+                    store.mark_schedule_done("premarket_brief")
+                    status["last_premarket_brief"] = rules.beijing_now().isoformat()
+                    print(f"[scheduler] 盘前研判已留档: {d} {r.get('bias')} "
+                          f"({r.get('confidence')}) score={r.get('score')} "
+                          f"判定={r.get('validation_action') or '—'}")
+                else:
+                    print(f"[scheduler] 盘前研判留档失败（窗口内重试）: {r.get('error')}")
+        except Exception as e:
+            print(f"[scheduler] premarket_brief_loop 异常: {e}")         # ASCII（铁律⑥）
+        await asyncio.sleep(60)
+
+
 # ── 日批完成通知：**已改为事件驱动**（2026-09-26 二次修正）──
 #   ★ 用户原话："我的方案是日批 actions 完成的时候发到企微，**而不是轮询的方式**"。
 #   演进留档（防止日后有人"好心补回"轮询）：
@@ -4012,6 +4047,8 @@ async def start():
              asyncio.create_task(review_loop()),
              asyncio.create_task(midday_radar_loop()),
              asyncio.create_task(daily_report_loop()),
+             # ★ 2026-12-27：盘前研判逐日留档（08:55-09:30 自动生成，非重任务；只写一行）
+             asyncio.create_task(premarket_brief_loop()),
              # ★ 2026-09-12：盘前决策简报（9:10-11:30）——同为 LLM 叙事类
              asyncio.create_task(trader_brief_premarket_loop()),
              # ★ 2026-12-20：交易日内 09:10 起处理金十消息 → 归纳 → 个股映射

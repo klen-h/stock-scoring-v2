@@ -17,6 +17,20 @@
       </div>
     </div>
 
+    <!-- ★ 2026-12-27：逐日留档（scheduler 每交易日 08:55-09:30 自动写）——历史倾向一眼回看 -->
+    <div v-if="history.length"
+      class="bg-card border border-border rounded-lg px-3 py-2 flex items-center gap-2 flex-wrap text-[11px]">
+      <span class="text-muted shrink-0">近 {{ history.length }} 日倾向（自动留档）</span>
+      <span v-for="h in history" :key="h.date"
+        class="px-1.5 py-0.5 rounded border whitespace-nowrap"
+        :class="String(h.bias || '').includes('多') ? 'border-rise/30 bg-rise/10 text-rise'
+          : String(h.bias || '').includes('空') ? 'border-fall/30 bg-fall/10 text-fall'
+          : 'border-border bg-white/5 text-muted'"
+        :title="`${h.date} 置信度 ${h.confidence} 规则分 ${h.score}${h.validation_action ? ' · 检验:' + h.validation_action : ''}`">
+        {{ String(h.date).slice(5) }} {{ h.bias }}
+      </span>
+    </div>
+
     <div v-if="err" class="bg-card border border-fall/40 rounded-lg p-3 text-xs text-fall">
       {{ err }}
     </div>
@@ -137,11 +151,19 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { getPremarketBrief } from '../api/modules/system'
+import { getPremarketBrief, getPremarketBriefHistory } from '../api/modules/system'
 
 const brief = ref({})
 const loading = ref(false)
 const err = ref('')
+// ★ 2026-12-27：逐日留档（scheduler 自动写入，读最近 14 天）
+const history = ref([])
+async function loadHistory() {
+  try {
+    const { data } = await getPremarketBriefHistory(14)
+    history.value = data?.rows || []
+  } catch { history.value = [] }
+}
 
 const v = computed(() => brief.value.verdict || {})
 
@@ -189,5 +211,5 @@ async function load(refresh = false) {
   }
 }
 
-onMounted(() => load(false))
+onMounted(() => { load(false); loadHistory() })
 </script>
