@@ -356,17 +356,20 @@ function quoteOf(code) { return (quotes.value || {})[code] || {} }
  *   切日期只重拉 timeline，不动上方的当前态（summary / 持仓 / 计划 / 行情）。
  */
 async function loadEvents() {
-  // ★ 2026-12-27（用户："回放日期以及建仓个股·买点与当前涨跌默认是最近交易日"）：
-  //   默认回填后端权威「最近交易日」（timeline.latest_day = backtest_prices MAX(date)），
-  //   而不是 selectedDate='' 拉"最近 300 条"（会跨多天，回放与建仓个股混入历史日期）。
-  //   精确 day_from=day_to=最近交易日 ⇒ 回放/建仓个股都锁定单日。
+  // ★ 2026-12-28（用户："做对了没有，如果是开盘日，就默认是开盘日的日期"）：
+  //   盘中 `backtest_prices MAX(date)` 滞后一天 ⇒ 13:02 的模拟建仓看不到。
+  //   后端权威 `default_day`：开盘日=今天，非交易日=最近交易日；精确单日回放。
+  //   `latest_day` 仍独立保留给「回到最近交易日」按钮。
   try {
     if (!selectedDate.value) {
       const probe = await getTTradeTimeline({ limit: 1 })
-      const latest = String((probe?.data || probe)?.latest_day || '').slice(0, 10)
-      if (latest) {
-        latestDay.value = latest
-        selectedDate.value = latest
+      const body = (probe?.data || probe) || {}
+      const def = String(body.default_day
+        || (body.is_trading_day ? body.today : '')
+        || body.latest_day || '').slice(0, 10)
+      if (def) {
+        latestDay.value = String(body.latest_day || def).slice(0, 10)
+        selectedDate.value = def
       }
     }
     const r = await getTTradeTimeline({

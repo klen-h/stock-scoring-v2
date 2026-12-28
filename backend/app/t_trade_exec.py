@@ -2603,7 +2603,21 @@ def timeline(day_from: str = None, day_to: str = None, code: str = None,
         _latest_day = str((_lr or {}).get("d") or "")[:10] or None
     except Exception:
         _latest_day = None
+    # ★★ 2026-12-28（用户："交易总览中的做对了没有，如果是开盘日，就默认是开盘日的日期"）：
+    #   `backtest_prices MAX(date)` 在盘中滞后一天（日批收盘后才写）⇒ 13:02 的模拟建仓
+    #   在"做对了没有"看不到。开盘日（交易日）默认给**今天**，非交易日才回退最近交易日；
+    #   `latest_day` 仍返回供「回到最近交易日」按钮使用。
+    try:
+        from app.flash import rules as _fr
+        _bj = _fr.beijing_now()
+        _today_bj = _bj.strftime("%Y-%m-%d")
+        _is_open_day = bool(_fr.is_trading_day(_bj))
+    except Exception:
+        _today_bj, _is_open_day = "", False
+    _default_day = _today_bj if (_is_open_day and _today_bj) else _latest_day
 
     return {"events": evs, "stats": stats, "latest_day": _latest_day,
+            "today": _today_bj or None, "is_trading_day": _is_open_day,
+            "default_day": _default_day,
             "scope": {"day_from": day_from, "day_to": day_to, "code": code,
                       "kinds": sorted(_k) if _k else None, "limit": limit}}

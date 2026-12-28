@@ -52,10 +52,10 @@ SMALL_SHARES_MAX = int(os.environ.get("T_SIM_SMALL_SHARES_MAX") or 300)
 
 # ── 组合风控护栏（P0；0/负数 = 关闭对应项）────────────────────────────────
 MAX_HOLDINGS = int(os.environ.get("T_SIM_MAX_HOLDINGS") or 15)
-# ★ 2026-12-27（用户："股数太多风险很大，真实持仓承受不了"）：总敞口上限从 30 万
-#   收紧到 4 万（≈ 假设资金 `T_CASH_ASSUMED` 5 万的 80%），单只由 `T_SIM_MAX_POSITION_AMOUNT`
-#   （8000）封顶 ⇒ 满仓约 5 只。
-MAX_EXPOSURE = float(os.environ.get("T_SIM_MAX_EXPOSURE") or 40000)
+# ★ 2026-12-27/28（用户先收紧后手调）：总敞口上限 30 万 → 4 万 → 手改 **8 万**
+#   （≈ 假设资金 `T_CASH_ASSUMED` 5 万的 160%），单只由 `T_SIM_MAX_POSITION_AMOUNT`
+#   （10000）封顶 ⇒ 满仓约 8 只。
+MAX_EXPOSURE = float(os.environ.get("T_SIM_MAX_EXPOSURE") or 80000)
 MAX_SINGLE_WEIGHT = float(os.environ.get("T_SIM_MAX_SINGLE_WEIGHT") or 0.25)
 MAX_DRAWDOWN_PCT = float(os.environ.get("T_SIM_MAX_DRAWDOWN_PCT") or 2.0)
 MAX_DD_GIVEBACK_PCT = float(os.environ.get("T_SIM_MAX_DD_GIVEBACK_PCT") or 30.0)

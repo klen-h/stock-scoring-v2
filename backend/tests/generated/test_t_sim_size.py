@@ -41,7 +41,7 @@ def test_conservative_defaults():
     assert TT.T_SIM_MAX_POSITION_AMOUNT == 10000
     assert TT.T_SIM_SIZE_RULE_START == "2026-12-28"
     from app import t_sim_review as SR
-    assert SR.MAX_EXPOSURE == 40000
+    assert SR.MAX_EXPOSURE == 80000
 
 
 def test_plan_auto_build_uses_capped_shares(monkeypatch):
