@@ -193,12 +193,19 @@
          ② 战法定制（D3 三闸）：买点=信号日收盘 / 止损/目标=战法自带三元组。
          t1/t3/t5 = 信号日**次日开盘**口径，后端 update_shadow 自动回填（未到期显示 —）。
          ⚠️ 影子纪律：不构成买卖建议；攒 ≥30 交易日再判各条件 GO/KILL。 -->
-    <div v-if="activeTab === 'top' && (tbuildRows.length || customRows.length)"
+    <div v-if="activeTab === 'top'"
       class="bg-card border border-border rounded-lg overflow-hidden">
       <div class="px-3 py-2 text-xs text-muted border-b border-border bg-white/[0.02] flex items-center justify-between flex-wrap gap-2">
         <span>影子选票 · 买卖点一览（{{ tbuildRows.length }} 建仓影子 + {{ customRows.length }} 战法定制）
           <span class="text-[10px] opacity-70">· 只记账，不构成建议</span></span>
-        <span class="font-mono">近 {{ TBUILD_DAYS }} 天</span>
+        <span class="font-mono flex items-center gap-2">
+          近 {{ TBUILD_DAYS }} 天
+          <button @click="loadTbuildShadow" class="text-[10px] text-accent hover:underline">刷新</button>
+        </span>
+      </div>
+      <div v-if="!tbuildRows.length && !customRows.length"
+        class="px-3 py-2 text-[11px] text-muted">
+        {{ shadowErr ? '影子选票加载失败：' + shadowErr : '近 ' + TBUILD_DAYS + ' 天暂无影子记录（每日盘后由 pick_signals 记账）' }}
       </div>
       <div class="overflow-x-auto">
         <table class="w-full text-xs">
@@ -1719,14 +1726,20 @@ async function loadPatternConfig() {
 //      目标=target。t1/t3/t5 = 信号日次日开盘口径，由后端 update_shadow 自动回填（未到期 —）。
 const tbuildRows = ref([])
 const customRows = ref([])
+const shadowErr = ref('')
 const TBUILD_DAYS = 10
 async function loadTbuildShadow() {
   try {
-    const r = await getPickSignalsList({ days: TBUILD_DAYS })
+    // nocache=1：本地开发 VITE_LOCAL_CACHE=1 永不过期时，别把这张小台账冻在旧快照
+    const r = await getPickSignalsList({ days: TBUILD_DAYS, nocache: 1 })
     const rows = r?.rows || []
     tbuildRows.value = rows.filter(x => x.source === 'top50_tbuild')
     customRows.value = rows.filter(x => x.source === 'strategy_custom')
-  } catch (e) { tbuildRows.value = []; customRows.value = [] }
+    shadowErr.value = ''
+  } catch (e) {
+    tbuildRows.value = []; customRows.value = []
+    shadowErr.value = e?.message || '网络/接口异常'
+  }
 }
 function pctCls(v) { return v == null ? 'text-muted' : (v > 0 ? 'text-rise' : (v < 0 ? 'text-fall' : 'text-muted')) }
 function fmtPct(v) { return v == null ? '—' : (v > 0 ? '+' : '') + v.toFixed(2) + '%' }
@@ -2863,7 +2876,7 @@ function switchTab(tab) {
   // ★ 2026-09-23：top 榜的「候选 → 可行动」漏斗需要观察池数字（ready≥2 / 三绿）⇒
   //   顺带取一次（后端读日批快照 + 5 分钟缓存）。fire-and-forget：不阻塞榜单渲染，
   //   失败也不影响（漏斗那一格显示「—」）。
-  if (tab === 'top') loadGateWatch()
+  if (tab === 'top') { loadGateWatch(); loadTbuildShadow() }
 }
 
 // ── 板块归属（2026-09-23，用户要求：三 tab 都显示，**细分 + 悬停给归属链**）──────
