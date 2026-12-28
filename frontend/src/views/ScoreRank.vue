@@ -1732,7 +1732,9 @@ async function loadTbuildShadow() {
   try {
     // nocache=1：本地开发 VITE_LOCAL_CACHE=1 永不过期时，别把这张小台账冻在旧快照
     const r = await getPickSignalsList({ days: TBUILD_DAYS, nocache: 1 })
-    const rows = r?.rows || []
+    // http.get 返回 axios response（数据在 .data；缓存命中拦截器同样还原成 response）
+    const body = r?.data || r || {}
+    const rows = body.rows || []
     tbuildRows.value = rows.filter(x => x.source === 'top50_tbuild')
     customRows.value = rows.filter(x => x.source === 'strategy_custom')
     shadowErr.value = ''

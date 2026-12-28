@@ -299,7 +299,9 @@ app.add_middleware(
     ],
     # GitHub Pages 任意仓库 + 本地/局域网调试源（127.0.0.1 / 192.168.x.x / 10.x.x.x）
     allow_origin_regex=(r"https://[\w-]+\.github\.io"
-                        r"|http://(?:127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+):\d+"),
+                        r"|http://(?:127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+):\d+"
+                        # ★ 2026-12-28：服务器公网 IP 上不同端口的前端页访问 /api 属跨域 ⇒ 放行
+                        r"|https?://101\.201\.222\.167(?:\:\d+)?"),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
